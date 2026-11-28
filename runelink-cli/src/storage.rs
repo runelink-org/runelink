@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::{fmt, fs};
 use uuid::Uuid;
 
-use crate::cli::input::{can_prompt, read_input};
+use crate::cli::input::{can_prompt, confirm};
 use crate::error::CliError;
 
 const CONFIG_FILENAME: &str = "config.json";
@@ -197,12 +197,9 @@ fn confirm_insecure_host(host: &Host) -> Result<(), CliError> {
     eprintln!(
         "A secure connection to `{host}` failed. HTTP is available, but passwords, tokens, and messages will be sent unencrypted."
     );
-    let answer = read_input(&format!(
-        "Allow HTTP for `{host}` and remember this choice? [y/N]: "
-    ))?;
-    if !answer.is_some_and(|answer| {
-        answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
-    }) {
+    if !confirm(&format!(
+        "Allow HTTP for `{host}` and remember this choice?"
+    ))? {
         return Err(CliError::Cancellation);
     }
     Ok(())

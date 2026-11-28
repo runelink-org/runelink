@@ -53,35 +53,33 @@ pub async fn handle_user_commands(
                 list_args.host.as_deref(),
                 ctx.strict_input,
             )?;
-            if let Some(server_id) = list_args.server_id {
+            let users = if let Some(server_id) = list_args.server_id {
                 let host = match target_host {
                     Some(host) => host,
                     None => ctx.home_host()?.clone(),
                 };
-                let members = requests::memberships::fetch_members_by_server(
+                requests::memberships::fetch_members_by_server(
                     ctx.client,
                     &api_url,
                     &ServerRef::new(host, server_id),
                 )
-                .await?;
-                ctx.output(&members, || {
-                    for member in &members {
-                        println!("{}", member.user);
-                    }
-                })?;
+                .await?
+                .into_iter()
+                .map(|member| member.user)
+                .collect()
             } else {
-                let users = requests::users::fetch_all(
+                requests::users::fetch_all(
                     ctx.client,
                     &api_url,
                     target_host.as_ref(),
                 )
-                .await?;
-                ctx.output(&users, || {
-                    for user in &users {
-                        println!("{user}");
-                    }
-                })?;
-            }
+                .await?
+            };
+            ctx.output(&users, || {
+                for user in &users {
+                    println!("{user}");
+                }
+            })?;
         }
 
         UserCommands::Get(get_args) => {
