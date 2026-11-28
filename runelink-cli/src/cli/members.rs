@@ -1,0 +1,372 @@
+use runelink_client::requests;
+use runelink_types::{
+    ServerMember,
+    server::{NewServerMembership, ServerId, ServerRef, ServerRole},
+    user::UserRef,
+};
+use serde::Serialize;
+
+use crate::{error::CliError, util::parse_optional_user_ref_input};
+
+use super::{
+    context::CliContext,
+    input::{confirm, is_non_interactive, missing_argument},
+    select::{ServerSelectionType, get_server_selection, select_inline},
+};
+
+#[derive(clap::Args, Debug)]
+pub struct MemberArgs {
+    #[clap(subcommand)]
+    pub command: MemberCommands,
+}
+
+#[derive(clap::Subcommand, Debug)]
+pub enum MemberCommands {
+    /// List a server's members
+    List(MemberServerArgs),
+    /// Get a server member
+    Get(MemberRefArgs),
+    /// Change a server member's role
+    Edit(MemberEditArgs),
+    /// Remove a member from a server
+    Kick(MemberRefArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MemberServerArgs {
+    /// The ID of the server
+    #[clap(long)]
+    pub server_id: Option<ServerId>,
+    /// The host of the server
+    #[clap(long, requires = "server_id")]
+    pub host: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MemberRefArgs {
+    #[clap(flatten)]
+    pub server: MemberServerArgs,
+    /// The member's user reference
+    #[clap(long, value_name = "NAME@HOST")]
+    pub user: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MemberEditArgs {
+    #[clap(flatten)]
+    pub member: MemberRefArgs,
+    /// The member's new role
+    #[clap(long, value_enum)]
+    pub role: Option<RoleArg>,
+    /// Demote yourself without the confirmation prompt
+    #[clap(long)]
+    pub dangerously_confirm_demotion: bool,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum RoleArg {
+    Member,
+    Admin,
+}
+
+impl From<RoleArg> for ServerRole {
+    fn from(role: RoleArg) -> Self {
+        match role {
+            RoleArg::Member => ServerRole::Member,
+            RoleArg::Admin => ServerRole::Admin,
+        }
+    }
+}
+
+/// A server member in `server member` output.
+#[derive(Serialize)]
+struct MemberOutput<'a> {
+    server_ref: &'a ServerRef,
+    #[serde(flatten)]
+    member: &'a ServerMember,
+}
+
+fn member_label(member: &ServerMember) -> String {
+    match member.role {
+        ServerRole::Admin => format!("{} - admin", member.user),
+        ServerRole::Member => member.user.to_string(),
+    }
+}
+
+/// The server that `args` name, or one the user selects from their servers.
+async fn resolve_server_ref(
+    ctx: &mut CliContext<'_>,
+    args: &MemberServerArgs,
+) -> Result<ServerRef, CliError> {
+    Ok(match args.server_id {
+        Some(server_id) => {
+            ServerRef::new(ctx.resource_host(args.host.as_deref())?, server_id)
+        }
+        None => get_server_selection(
+            ctx,
+            ServerSelectionType::MemberOnly,
+            "--server-id",
+        )
+        .await?
+        .to_ref(),
+    })
+}
+
+/// Interactively select one of the server's members other than `excluded`.
+async fn select_member(
+    ctx: &CliContext<'_>,
+    api_url: &str,
+    server_ref: &ServerRef,
+    excluded: Option<&UserRef>,
+) -> Result<ServerMember, CliError> {
+    if is_non_interactive() {
+        return Err(missing_argument("--user"));
+    }
+    let mut members = requests::memberships::fetch_members_by_server(
+        ctx.client, api_url, server_ref,
+    )
+    .await?;
+    members.retain(|m| excluded.is_none_or(|e| m.user.as_ref() != *e));
+    if members.is_empty() {
+        return Err(CliError::NoActionPossible(
+            "No applicable members.".into(),
+        ));
+    }
+    let member = select_inline(&members, "Select member", "--user", |m| {
+        member_label(m)
+    })?
+    .ok_or(CliError::Cancellation)?;
+    eprintln!();
+    Ok(member.clone())
+}
+
+/// The member that `user_ref` names, or one the user selects.
+async fn resolve_member(
+    ctx: &CliContext<'_>,
+    api_url: &str,
+    server_ref: &ServerRef,
+    user_ref: Option<UserRef>,
+) -> Result<ServerMember, CliError> {
+    match user_ref {
+        Some(user_ref) => {
+            Ok(requests::memberships::fetch_member_by_user_and_server(
+                ctx.client, api_url, server_ref, user_ref,
+            )
+            .await?)
+        }
+        None => select_member(ctx, api_url, server_ref, None).await,
+    }
+}
+
+fn confirm_self_demotion(confirmed: bool) -> Result<(), CliError> {
+    if confirmed {
+        return Ok(());
+    }
+    if is_non_interactive() {
+        return Err(missing_argument("--dangerously-confirm-demotion"));
+    }
+    eprintln!(
+        "You will lose access to member management for this server after \
+         demoting yourself."
+    );
+    if !confirm("Remove your admin role?")? {
+        return Err(CliError::Cancellation);
+    }
+    Ok(())
+}
+
+pub async fn handle_member_commands(
+    ctx: &mut CliContext<'_>,
+    member_args: &MemberArgs,
+) -> Result<(), CliError> {
+    match &member_args.command {
+        MemberCommands::List(list_args) => {
+            let api_url = ctx.home_api_url().await?;
+            let server_ref = resolve_server_ref(ctx, list_args).await?;
+            let members = requests::memberships::fetch_members_by_server(
+                ctx.client,
+                &api_url,
+                &server_ref,
+            )
+            .await?;
+            let output: Vec<_> = members
+                .iter()
+                .map(|member| MemberOutput {
+                    server_ref: &server_ref,
+                    member,
+                })
+                .collect();
+            ctx.output(&output, || {
+                for member in &members {
+                    println!("{}", member_label(member));
+                }
+            })?;
+        }
+
+        MemberCommands::Get(get_args) => {
+            let user_ref = parse_optional_user_ref_input(
+                get_args.user.as_deref(),
+                ctx.strict_input,
+            )?;
+            let api_url = ctx.home_api_url().await?;
+            let server_ref = resolve_server_ref(ctx, &get_args.server).await?;
+            let member =
+                resolve_member(ctx, &api_url, &server_ref, user_ref).await?;
+            let output = MemberOutput {
+                server_ref: &server_ref,
+                member: &member,
+            };
+            ctx.output(&output, || println!("{}", member_label(&member)))?;
+        }
+
+        MemberCommands::Edit(edit_args) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
+            let user_ref = parse_optional_user_ref_input(
+                edit_args.member.user.as_deref(),
+                ctx.strict_input,
+            )?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let server_ref =
+                resolve_server_ref(ctx, &edit_args.member.server).await?;
+            // Fetched first so that editing a non-member fails instead of
+            // adding them, and for the current role
+            let member =
+                resolve_member(ctx, &api_url, &server_ref, user_ref).await?;
+            let role = match edit_args.role {
+                Some(role) => role.into(),
+                None => {
+                    let role = *select_inline(
+                        &[ServerRole::Member, ServerRole::Admin],
+                        "Select role",
+                        "--role",
+                        |role| {
+                            let name = match role {
+                                ServerRole::Member => "member",
+                                ServerRole::Admin => "admin",
+                            };
+                            if *role == member.role {
+                                format!("{name} (current)")
+                            } else {
+                                name.into()
+                            }
+                        },
+                    )?
+                    .ok_or(CliError::Cancellation)?;
+                    eprintln!();
+                    role
+                }
+            };
+            let user_ref = UserRef::from(member.user);
+            if user_ref == account.user_ref
+                && member.role == ServerRole::Admin
+                && role == ServerRole::Member
+            {
+                confirm_self_demotion(edit_args.dangerously_confirm_demotion)?;
+            }
+            let membership = requests::memberships::create(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &NewServerMembership {
+                    user_ref,
+                    server_ref: server_ref.clone(),
+                    role,
+                },
+            )
+            .await?;
+            let member = ServerMember::from(membership);
+            let output = MemberOutput {
+                server_ref: &server_ref,
+                member: &member,
+            };
+            ctx.output(&output, || {
+                println!("Updated member: {}", member_label(&member))
+            })?;
+        }
+
+        MemberCommands::Kick(kick_args) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
+            let user_ref = parse_optional_user_ref_input(
+                kick_args.user.as_deref(),
+                ctx.strict_input,
+            )?;
+            if user_ref.as_ref() == Some(&account.user_ref) {
+                return Err(CliError::InvalidArgument(
+                    "You can't kick yourself. Use `rune server leave` to \
+                     leave the server."
+                        .into(),
+                ));
+            }
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let server_ref = resolve_server_ref(ctx, &kick_args.server).await?;
+            let user_ref = match user_ref {
+                Some(user_ref) => user_ref,
+                None => select_member(
+                    ctx,
+                    &api_url,
+                    &server_ref,
+                    Some(&account.user_ref),
+                )
+                .await?
+                .user
+                .into(),
+            };
+            requests::memberships::delete(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &server_ref,
+                user_ref.clone(),
+            )
+            .await?;
+            ctx.message(format!("Kicked member: {user_ref}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn member_output_has_the_server_ref_and_full_member() {
+        let user: runelink_types::User =
+            serde_json::from_value(serde_json::json!({
+                "name": "alice",
+                "host": "example.com",
+                "role": "user",
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "synced_at": null,
+            }))
+            .unwrap();
+        let member = ServerMember {
+            user,
+            role: ServerRole::Admin,
+            joined_at: time::OffsetDateTime::UNIX_EPOCH,
+            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+        };
+        let server_ref =
+            ServerRef::new("example.com".parse().unwrap(), ServerId::new());
+        let output = serde_json::to_value(MemberOutput {
+            server_ref: &server_ref,
+            member: &member,
+        })
+        .unwrap();
+        let mut keys: Vec<_> = output.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["joined_at", "role", "server_ref", "updated_at", "user"]
+        );
+        assert_eq!(
+            output["server_ref"],
+            serde_json::to_value(&server_ref).unwrap()
+        );
+        assert_eq!(output["user"]["name"], "alice");
+        assert_eq!(output["role"], "admin");
+    }
+}

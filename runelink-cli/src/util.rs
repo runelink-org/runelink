@@ -75,6 +75,24 @@ pub fn parse_user_ref_input(
     ))
 }
 
+/// Parse an optional `name@host` user reference, normalizing it like
+/// `parse_user_ref_input`. Fails without an `@`.
+pub fn parse_optional_user_ref_input(
+    input: Option<&str>,
+    strict: bool,
+) -> Result<Option<UserRef>, CliError> {
+    input
+        .map(|input| {
+            let (name, host) = input.split_once('@').ok_or_else(|| {
+                CliError::InvalidArgument(format!(
+                    "Expected a user reference as name@host: `{input}`"
+                ))
+            })?;
+            parse_user_ref_input(name, host, strict)
+        })
+        .transpose()
+}
+
 /// Format an optional full ID consistently across CLI lists.
 pub fn list_label(
     label: impl Display,
@@ -102,5 +120,21 @@ pub fn server_label(
         (true, false) => format!("{server} [{}]", server.id),
         (false, true) => format!("{server} [{}]", server.host),
         (false, false) => server.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_at_host_user_refs_are_normalized() {
+        let user_ref = parse_optional_user_ref_input(
+            Some("Alice@Example.com:7000"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(user_ref.unwrap().to_string(), "alice@example.com");
+        assert!(parse_optional_user_ref_input(Some("alice"), false).is_err());
     }
 }

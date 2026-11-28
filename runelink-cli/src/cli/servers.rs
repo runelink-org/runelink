@@ -9,6 +9,7 @@ use crate::{error::CliError, util::group_memberships_by_host};
 use super::{
     context::CliContext,
     input::{read_input, unwrap_or_prompt},
+    members::{MemberArgs, handle_member_commands},
     select::{ServerSelectionType, get_server_selection},
 };
 
@@ -34,6 +35,8 @@ pub enum ServerCommands {
     Leave(ServerLeaveArgs),
     /// Delete a server
     Delete(ServerDeleteArgs),
+    /// Manage a server's members
+    Member(MemberArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -378,6 +381,10 @@ pub async fn handle_server_commands(
             )
             .await?;
             ctx.message(format!("Deleted server: {}", server_ref.id));
+        }
+
+        ServerCommands::Member(member_args) => {
+            handle_member_commands(ctx, member_args).await?;
         }
     }
     Ok(())

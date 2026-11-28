@@ -87,6 +87,14 @@ fn read_input_internal(prompt: &str, trim: bool) -> io::Result<Option<String>> {
     }
 }
 
+/// Asks a yes or no question that defaults to no.
+pub fn confirm(prompt: &str) -> io::Result<bool> {
+    let answer = read_input(&format!("{prompt} [y/N]: "))?;
+    Ok(answer.is_some_and(|answer| {
+        answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+    }))
+}
+
 /// The error for input that `flags` would provide, when prompts are disabled.
 pub fn missing_argument(flags: &str) -> CliError {
     CliError::InvalidArgument(format!(

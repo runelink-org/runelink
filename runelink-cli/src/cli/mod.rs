@@ -15,6 +15,7 @@ pub mod account;
 pub mod channels;
 pub mod context;
 pub mod input;
+pub mod members;
 pub mod messages;
 pub mod metadata;
 pub mod select;
