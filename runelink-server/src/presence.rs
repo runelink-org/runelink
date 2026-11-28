@@ -12,6 +12,12 @@
 //! Clients never ask for statuses: a host sends a client the statuses it
 //! should know when it connects, when its user joins a server, and whenever
 //! they change. Statuses of users that have none sent are offline.
+//!
+//! Unlike the stored data that actors handle, presence is best effort and
+//! eventually correct: statuses are sent without waiting on delivery, and a
+//! lost or late one is corrected by the next change or reconnect. A newer
+//! status replaces an older one, so queued changes can later be merged and
+//! sent as one batched update with the latest status for each user.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
