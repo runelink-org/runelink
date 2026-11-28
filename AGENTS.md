@@ -41,6 +41,10 @@ Hosts are `Host` values, which only parsing creates and which are always canonic
 
 Connect to peers only at addresses that `PeerPolicy` allows: with `AppState::http_client`, whose resolver checks host names, after checking literal IPs with `PeerPolicy::allows_literal`, or at addresses from `PeerPolicy::allowed_addrs`. Unless this host is itself private, it refuses loopback, private, and link-local addresses.
 
+### Presence
+
+Presence data (presence statuses, and later presence typing indicators) is ephemeral, best effort, and eventually correct, unlike stored data. One task per host handles it in memory (`runelink-server/src/presence.rs`), outside the actors that order changes to stored data, so don't move it into actors or give it their delivery guarantees. Keep it possible to merge queued changes and send only each user's latest presence data in batched updates.
+
 ### Tests
 
 Add unit tests where code defines a contract, such as parsing and canonicalization, wire shapes, ownership and security rules, or a public guarantee. Don't add tests that only restate a simple rule or helper, mirror constants, or cover one-off migrations of stored data.
