@@ -18,6 +18,10 @@
 //! lost or late one is corrected by the next change or reconnect. A newer
 //! status replaces an older one, so queued changes can later be merged and
 //! sent as one batched update with the latest status for each user.
+//!
+//! The same task keeps typing indicators, in [`typing`].
+
+mod typing;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -27,10 +31,11 @@ use std::{
 use log::{debug, warn};
 use runelink_types::{
     capability::Capability,
+    channel::TextChannelRef,
     host::Host,
     presence::{
-        ChosenPresenceStatus, PresenceStatus, RelayedPresenceStatus,
-        UserPresenceStatus,
+        ChannelTyping, ChosenPresenceStatus, PresenceStatus,
+        RelayedPresenceStatus, TypingSnapshot, UserPresenceStatus, UserTyping,
     },
     server::{ServerId, ServerRef},
     user::UserRef,
@@ -61,7 +66,7 @@ const RECONNECT_INITIAL_DELAY: Duration = Duration::from_secs(1);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Sends changes to the task that keeps presence statuses.
+/// Sends changes to the task that keeps presence statuses and typing.
 #[derive(Clone, Debug)]
 pub struct Presence {
     events: mpsc::UnboundedSender<Event>,
@@ -123,6 +128,33 @@ pub enum Event {
         /// The delay the next attempt would have waited
         delay: Duration,
     },
+    TypingUpdated {
+        conn_id: ConnId,
+        user_ref: UserRef,
+        text_channel_refs: Vec<TextChannelRef>,
+    },
+    TypingTimerEnded {
+        conn_id: ConnId,
+        timer: u64,
+    },
+    /// The channels here a remote user is typing in, from their home host.
+    HomeTypingUpdated(UserTyping),
+    /// Who is typing in a channel of a remote server, from its host.
+    TypingRelayed {
+        server_id: ServerId,
+        typing: ChannelTyping,
+    },
+    /// A peer's reply to a request for what it knows about typing, which is
+    /// empty if it failed.
+    TypingSnapshotReceived {
+        host: Host,
+        request: u64,
+        snapshot: TypingSnapshot,
+    },
+    TypingSnapshotRequested {
+        host: Host,
+        reply: oneshot::Sender<ApiResult<TypingSnapshot>>,
+    },
 }
 
 impl Presence {
@@ -162,8 +194,9 @@ impl Presence {
         self.send(Event::PeerConnected(host));
     }
 
-    /// A connection with a peer closed. Ignored if the peer is still
-    /// connected another way.
+    /// A connection with a peer closed. If the peer is still connected
+    /// another way, typing is asked for again, and otherwise its users show
+    /// as offline and its typing is forgotten.
     pub fn peer_disconnected(&self, host: Host) {
         self.send(Event::PeerDisconnected(host));
     }
@@ -206,6 +239,43 @@ impl Presence {
         })?
     }
 
+    /// A local user's connection said which channels they are typing in.
+    pub fn typing_updated(
+        &self,
+        conn_id: ConnId,
+        user_ref: UserRef,
+        text_channel_refs: Vec<TextChannelRef>,
+    ) {
+        self.send(Event::TypingUpdated {
+            conn_id,
+            user_ref,
+            text_channel_refs,
+        });
+    }
+
+    /// A remote user's home host said which channels here they are typing
+    /// in.
+    pub fn home_typing_updated(&self, typing: UserTyping) {
+        self.send(Event::HomeTypingUpdated(typing));
+    }
+
+    /// A server's host said who is typing in one of its channels.
+    pub fn typing_relayed(&self, server_id: ServerId, typing: ChannelTyping) {
+        self.send(Event::TypingRelayed { server_id, typing });
+    }
+
+    /// What this host knows about typing that a peer should.
+    pub async fn typing_snapshot(
+        &self,
+        host: Host,
+    ) -> ApiResult<TypingSnapshot> {
+        let (reply, receiver) = oneshot::channel();
+        self.send(Event::TypingSnapshotRequested { host, reply });
+        receiver.await.map_err(|_| {
+            ApiError::Internal("Typing indicators are unavailable".into())
+        })?
+    }
+
     async fn needs_peer(&self, host: Host) -> bool {
         let (reply, receiver) = oneshot::channel();
         self.send(Event::NeedsPeer { host, reply });
@@ -223,6 +293,7 @@ pub async fn run(state: AppState, mut events: PresenceEvents) {
         relayed: HashMap::new(),
         requests: HashMap::new(),
         next_request: 0,
+        typing: typing::Typing::default(),
     };
     while let Some(event) = events.recv().await {
         if let Err(error) = task.handle(event).await {
@@ -267,6 +338,7 @@ struct PresenceTask {
     /// Requests for a server host's statuses waiting for their replies, by ID.
     requests: HashMap<u64, PendingSnapshot>,
     next_request: u64,
+    typing: typing::Typing,
 }
 
 /// A request for the statuses a server's host knows for a local user.
@@ -299,13 +371,19 @@ impl PresenceTask {
                 let sent = self
                     .send_connection_statuses(conn_id, &user_ref, chosen)
                     .await;
+                let typing = self
+                    .typing
+                    .connected(&self.state, conn_id, &user_ref)
+                    .await;
                 if new {
                     self.announce(&user_ref, chosen.shown()).await?;
                 }
                 sent?;
+                typing?;
             }
 
             Event::Disconnected { conn_id, user_ref } => {
+                self.typing.disconnected(&self.state, conn_id).await;
                 let Some(user) = self.local.get_mut(&user_ref) else {
                     return Ok(());
                 };
@@ -498,7 +576,10 @@ impl PresenceTask {
                 }
             }
 
-            Event::PeerConnected(host) => self.peer_connected(&host).await?,
+            Event::PeerConnected(host) => {
+                self.typing.resync(&self.state, &host).await;
+                self.peer_connected(&host).await?;
+            }
 
             Event::PeerDisconnected(host) => {
                 self.peer_disconnected(&host).await?
@@ -508,6 +589,9 @@ impl PresenceTask {
                 user_ref,
                 server_ref,
             } => {
+                self.typing
+                    .joined(&self.state, &user_ref, &server_ref)
+                    .await;
                 let status = self.shown(&user_ref);
                 let is_local_user =
                     self.state.config.locality(&user_ref.host).is_local();
@@ -561,7 +645,9 @@ impl PresenceTask {
             // Its home host stops sending its status once it shares no server
             // here.
             Event::Left(user_ref) => {
+                let typing = self.typing.left(&self.state, &user_ref).await;
                 self.forget_unless_member(&user_ref).await?;
+                typing?;
             }
 
             Event::StatusesRequested {
@@ -590,6 +676,53 @@ impl PresenceTask {
                 // It may have closed again before this was handled.
                 self.keep_connected(&host).await?;
             }
+
+            Event::TypingUpdated {
+                conn_id,
+                user_ref,
+                text_channel_refs,
+            } => {
+                // Not once the connection stopped being the user's, which
+                // may have been handled first.
+                if self
+                    .local
+                    .get(&user_ref)
+                    .is_none_or(|user| !user.connections.contains(&conn_id))
+                {
+                    return Ok(());
+                }
+                self.typing
+                    .updated(&self.state, conn_id, user_ref, text_channel_refs)
+                    .await;
+            }
+
+            Event::TypingTimerEnded { conn_id, timer } => {
+                self.typing.timer_ended(&self.state, conn_id, timer).await;
+            }
+
+            Event::HomeTypingUpdated(typing) => {
+                self.typing.home_updated(&self.state, typing).await?;
+            }
+
+            Event::TypingRelayed { server_id, typing } => {
+                self.typing.relayed(&self.state, server_id, typing).await?;
+            }
+
+            Event::TypingSnapshotReceived {
+                host,
+                request,
+                snapshot,
+            } => {
+                self.typing
+                    .snapshot_received(&self.state, host, request, snapshot)
+                    .await;
+            }
+
+            Event::TypingSnapshotRequested { host, reply } => {
+                let snapshot =
+                    self.typing.snapshot_for(&self.state, &host).await;
+                let _ = reply.send(snapshot);
+            }
         }
         Ok(())
     }
@@ -597,10 +730,13 @@ impl PresenceTask {
     /// Shows the statuses a peer kept current as offline once it has no
     /// connection left, until it reconnects.
     async fn peer_disconnected(&mut self, host: &Host) -> ApiResult<()> {
-        // A connection that replaced it keeps statuses current.
+        // A connection that replaced it keeps statuses current. Typing the
+        // closed one hadn't delivered yet is asked for again.
         if self.state.federation_ws_manager.is_connected(host).await {
+            self.typing.resync(&self.state, host).await;
             return Ok(());
         }
+        self.typing.peer_disconnected(&self.state, host).await;
         // Replies to come from it would be older than this.
         self.requests.retain(|_, request| request.host != *host);
         let users = self

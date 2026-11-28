@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use log::debug;
 use runelink_types::{
     auth::{JwksResponse, OidcDiscoveryDocument},
+    presence::MAX_TYPING_CHANNELS,
     user::UserRef,
     ws::{
         AuthTokenAccessRequest, ClientWsConnectionState, ClientWsReply,
@@ -509,6 +512,24 @@ pub(super) async fn handle_client_request(
             })?;
             state.presence.choose(user_ref, status);
             Ok(ClientWsReply::PresenceStatusUpdate)
+        }
+
+        ClientWsRequest::PresenceTypingUpdate { text_channel_refs } => {
+            let session =
+                authorize_client(state, conn_id, Requirement::Client).await?;
+            let user_ref = session.user_ref.ok_or_else(|| {
+                ApiError::AuthError("Only users can be typing".into())
+            })?;
+            let unique = text_channel_refs.iter().collect::<HashSet<_>>();
+            if unique.len() > MAX_TYPING_CHANNELS {
+                return Err(ApiError::BadRequest(format!(
+                    "Users can be typing in at most {MAX_TYPING_CHANNELS} channels"
+                )));
+            }
+            state
+                .presence
+                .typing_updated(conn_id, user_ref, text_channel_refs);
+            Ok(ClientWsReply::PresenceTypingUpdate)
         }
     }
 }

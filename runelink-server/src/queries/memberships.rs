@@ -480,6 +480,30 @@ pub async fn get_remote_server_hosts_for_user(
     Ok(hosts)
 }
 
+/// The cached remote servers a local user is in.
+pub async fn get_remote_server_refs_for_user(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+) -> ApiResult<Vec<ServerRef>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            remote_server_host AS "host: Host",
+            remote_server_id AS server_id
+        FROM user_remote_server_memberships
+        WHERE user_name = $1 AND user_host = $2
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ServerRef::new(row.host, row.server_id.into()))
+        .collect())
+}
+
 /// The local users who are in a cached remote server on `host`.
 pub async fn get_local_users_in_servers_on(
     executor: impl PgExecutor<'_>,
