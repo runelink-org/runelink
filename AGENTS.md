@@ -43,7 +43,7 @@ Connect to peers only at addresses that `PeerPolicy` allows: with `AppState::htt
 
 ### Presence
 
-Presence data (presence statuses, and later presence typing indicators) is ephemeral, best effort, and eventually correct, unlike stored data. One task per host handles it in memory (`runelink-server/src/presence.rs`), outside the actors that order changes to stored data, so don't move it into actors or give it their delivery guarantees. Keep it possible to merge queued changes and send only each user's latest presence data in batched updates.
+Presence data (presence statuses and typing indicators) is ephemeral, best effort, and eventually correct, unlike stored data. One task per host handles it in memory (`runelink-server/src/presence/`), outside the actors that order changes to stored data, so don't move it into actors or give it their delivery guarantees. Keep it possible to merge queued changes and send only each user's latest presence data in batched updates.
 
 ### Tests
 

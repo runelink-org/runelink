@@ -99,6 +99,11 @@ pub mod presence {
         CapabilityVersion::new(2026, 11, 28);
 
     pub const STATUS_VERSIONS: &[CapabilityVersion] = &[STATUS_VERSION];
+
+    pub const TYPING_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 11, 28);
+
+    pub const TYPING_VERSIONS: &[CapabilityVersion] = &[TYPING_VERSION];
 }
 
 pub mod servers {

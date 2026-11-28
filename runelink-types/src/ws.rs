@@ -16,7 +16,8 @@ use crate::{
     host::Host,
     message::{Message, MessageId, MessageRef, NewMessage},
     presence::{
-        ChosenPresenceStatus, RelayedPresenceStatus, UserPresenceStatus,
+        ChannelTyping, ChosenPresenceStatus, RelayedPresenceStatus,
+        ServerChannelTyping, TypingSnapshot, UserPresenceStatus, UserTyping,
     },
     server::{
         FullServerMembership, NewServer, NewServerMembership,
@@ -172,6 +173,17 @@ pub enum ClientWsRequest {
     PresenceStatusUpdate {
         status: ChosenPresenceStatus,
     },
+    /// Replaces the text channels this connection's user is typing in. It is
+    /// sent whenever they change, and every
+    /// [`TYPING_HEARTBEAT_INTERVAL`](crate::presence::TYPING_HEARTBEAT_INTERVAL)
+    /// while there are any, since the host forgets them after
+    /// [`TYPING_TIMEOUT`](crate::presence::TYPING_TIMEOUT). The user is typing
+    /// in a channel if any of their connections says so. Hosts accept it
+    /// whatever status the user chose, so clients decide whether invisible
+    /// users send it.
+    PresenceTypingUpdate {
+        text_channel_refs: Vec<TextChannelRef>,
+    },
 }
 
 impl ClientWsRequest {
@@ -221,6 +233,7 @@ impl ClientWsRequest {
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
             Self::PresenceStatusUpdate { .. } => Capability::PresenceStatus,
+            Self::PresenceTypingUpdate { .. } => Capability::PresenceTyping,
         }
     }
 
@@ -326,6 +339,9 @@ impl ClientWsRequest {
             Self::PresenceStatusUpdate { .. } => {
                 matches!(reply, Reply::PresenceStatusUpdate)
             }
+            Self::PresenceTypingUpdate { .. } => {
+                matches!(reply, Reply::PresenceTypingUpdate)
+            }
         }
     }
 }
@@ -372,6 +388,7 @@ pub enum ClientWsReply {
     MessagesGetById(Message),
     MessagesDelete(Message),
     PresenceStatusUpdate,
+    PresenceTypingUpdate,
 }
 
 /// Request enum for federation websocket traffic.
@@ -467,6 +484,11 @@ pub enum FederationWsRequest {
     PresenceStatusesGet {
         server_ids: Option<Vec<ServerId>>,
     },
+    /// What this host knows about typing that the requesting host should,
+    /// which replaces what the requesting host heard from it before. Hosts
+    /// send it whenever they connect, or one of their connections closes,
+    /// since typing may have changed or been lost meanwhile.
+    PresenceTypingGet,
 }
 
 impl FederationWsRequest {
@@ -505,6 +527,7 @@ impl FederationWsRequest {
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
+            Self::PresenceTypingGet => Capability::PresenceTyping,
         }
     }
 }
@@ -543,6 +566,7 @@ pub enum FederationWsReply {
     MessagesGetById(Message),
     MessagesDelete(Message),
     PresenceStatusesGet(Vec<UserPresenceStatus>),
+    PresenceTypingGet(TypingSnapshot),
 }
 
 impl FederationWsReply {
@@ -584,6 +608,13 @@ impl FederationWsReply {
             | Self::MessagesGetByTextChannel(list) => messages(list),
             // Peers answer for their own users only.
             Self::UsersGetByRef(user) => user.host == *host,
+            // Peers answer for their own users and channels.
+            Self::PresenceTypingGet(TypingSnapshot { users, channels }) => {
+                users.iter().all(|typing| typing.user_ref.host == *host)
+                    && channels.iter().all(|channel| {
+                        channel.typing.text_channel_ref.host == *host
+                    })
+            }
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
@@ -628,6 +659,10 @@ pub enum ClientWsUpdate {
     ChosenPresenceStatusUpdated {
         status: ChosenPresenceStatus,
     },
+    /// The users typing in a text channel of a server the authenticated user
+    /// is in, which may include that user. Channels with no update have no
+    /// one typing.
+    PresenceTypingUpdated(ChannelTyping),
 }
 
 impl ClientWsUpdate {
@@ -650,6 +685,7 @@ impl ClientWsUpdate {
             | Self::ChosenPresenceStatusUpdated { .. } => {
                 Capability::PresenceStatus
             }
+            Self::PresenceTypingUpdated(_) => Capability::PresenceTyping,
         }
     }
 }
@@ -686,6 +722,12 @@ pub enum FederationWsUpdate {
     /// Presence statuses of the members of the sending host's servers, for
     /// users on the receiving host.
     PresenceStatusesRelayed(Vec<RelayedPresenceStatus>),
+    /// The text channels on the receiving host that a user is typing in,
+    /// sent by their home host.
+    PresenceTypingUpdated(UserTyping),
+    /// Who is typing in a text channel of a server on the sending host, for
+    /// its members on the receiving host.
+    PresenceTypingRelayed(ServerChannelTyping),
 }
 
 impl FederationWsUpdate {
@@ -705,7 +747,13 @@ impl FederationWsUpdate {
             | Self::PresenceStatusUpdated(UserPresenceStatus {
                 user_ref,
                 ..
-            }) => &user_ref.host,
+            })
+            | Self::PresenceTypingUpdated(UserTyping { user_ref, .. }) => {
+                &user_ref.host
+            }
+            Self::PresenceTypingRelayed(channel) => {
+                &channel.typing.text_channel_ref.host
+            }
             Self::PresenceStatusesRelayed(_) => return None,
         })
     }
@@ -725,6 +773,9 @@ impl FederationWsUpdate {
             Self::MessageUpserted { .. } => Capability::MessagesEvents,
             Self::PresenceStatusUpdated(_)
             | Self::PresenceStatusesRelayed(_) => Capability::PresenceStatus,
+            Self::PresenceTypingUpdated(_) | Self::PresenceTypingRelayed(_) => {
+                Capability::PresenceTyping
+            }
         }
     }
 }
@@ -899,6 +950,17 @@ mod tests {
                 server_id: ServerId::new(),
                 message: message(&a),
             },
+            // Owned by the channel's host, whoever is typing
+            FederationWsUpdate::PresenceTypingRelayed(ServerChannelTyping {
+                server_id: ServerId::new(),
+                typing: crate::presence::ChannelTyping {
+                    text_channel_ref: TextChannelRef::new(
+                        a.clone(),
+                        TextChannelId::new(),
+                    ),
+                    user_refs: vec![user_ref.clone()],
+                },
+            }),
             // Owned by the server's host, whoever the member is
             FederationWsUpdate::MembershipUpserted(membership(&a, &b)),
         ] {
@@ -914,11 +976,128 @@ mod tests {
         );
         assert_eq!(
             FederationWsUpdate::PresenceStatusUpdated(UserPresenceStatus {
-                user_ref,
+                user_ref: user_ref.clone(),
                 status: crate::presence::PresenceStatus::Online,
             })
             .owner(),
             Some(&b)
+        );
+        // So do the channels they are typing in, whichever hosts those are on.
+        assert_eq!(
+            FederationWsUpdate::PresenceTypingUpdated(UserTyping {
+                user_ref,
+                text_channel_ids: vec![TextChannelId::new()],
+            })
+            .owner(),
+            Some(&b)
+        );
+    }
+
+    #[test]
+    fn typing_indicators_have_stable_wire_shapes() {
+        let text_channel_ref =
+            TextChannelRef::new(host("a.example"), TextChannelId::new());
+        let id = text_channel_ref.id.as_uuid().to_string();
+        let channel_ref = serde_json::json!({ "host": "a.example", "id": id });
+        assert_eq!(
+            serde_json::to_value(ClientWsRequest::PresenceTypingUpdate {
+                text_channel_refs: vec![text_channel_ref.clone()],
+            })
+            .unwrap(),
+            serde_json::json!({
+                "type": "presence_typing_update",
+                "data": { "text_channel_refs": [channel_ref] }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ClientWsReply::PresenceTypingUpdate).unwrap(),
+            serde_json::json!({ "type": "presence_typing_update" })
+        );
+        assert_eq!(
+            serde_json::to_value(ClientWsUpdate::PresenceTypingUpdated(
+                crate::presence::ChannelTyping {
+                    text_channel_ref: text_channel_ref.clone(),
+                    user_refs: vec![
+                        UserRef::parse_subject("alice@b.example").unwrap(),
+                    ],
+                }
+            ))
+            .unwrap(),
+            serde_json::json!({
+                "type": "presence_typing_updated",
+                "data": {
+                    "text_channel_ref": channel_ref,
+                    "user_refs": [{ "name": "alice", "host": "b.example" }]
+                }
+            })
+        );
+        // Between hosts
+        let alice = UserRef::parse_subject("alice@b.example").unwrap();
+        let user_typing = UserTyping {
+            user_ref: alice.clone(),
+            text_channel_ids: vec![text_channel_ref.id],
+        };
+        let alice_json =
+            serde_json::json!({ "name": "alice", "host": "b.example" });
+        let user_typing_json = serde_json::json!({
+            "user_ref": alice_json,
+            "text_channel_ids": [id]
+        });
+        assert_eq!(
+            serde_json::to_value(FederationWsUpdate::PresenceTypingUpdated(
+                user_typing.clone()
+            ))
+            .unwrap(),
+            serde_json::json!({
+                "type": "presence_typing_updated",
+                "data": user_typing_json
+            })
+        );
+        let server_id = ServerId::new();
+        let channel_typing = ServerChannelTyping {
+            server_id,
+            typing: crate::presence::ChannelTyping {
+                text_channel_ref,
+                user_refs: vec![alice],
+            },
+        };
+        let channel_typing_json = serde_json::json!({
+            "server_id": server_id.as_uuid().to_string(),
+            "typing": {
+                "text_channel_ref": channel_ref,
+                "user_refs": [alice_json]
+            }
+        });
+        assert_eq!(
+            serde_json::to_value(FederationWsUpdate::PresenceTypingRelayed(
+                channel_typing.clone()
+            ))
+            .unwrap(),
+            serde_json::json!({
+                "type": "presence_typing_relayed",
+                "data": channel_typing_json
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(FederationWsRequest::PresenceTypingGet)
+                .unwrap(),
+            serde_json::json!({ "type": "presence_typing_get" })
+        );
+        assert_eq!(
+            serde_json::to_value(FederationWsReply::PresenceTypingGet(
+                TypingSnapshot {
+                    users: vec![user_typing],
+                    channels: vec![channel_typing],
+                }
+            ))
+            .unwrap(),
+            serde_json::json!({
+                "type": "presence_typing_get",
+                "data": {
+                    "users": [user_typing_json],
+                    "channels": [channel_typing_json]
+                }
+            })
         );
     }
 
@@ -956,6 +1135,28 @@ mod tests {
         );
         assert!(FederationWsReply::UsersGetByRef(user(&a)).is_owned_by(&a));
         assert!(!FederationWsReply::UsersGetByRef(user(&b)).is_owned_by(&a));
+        // A typing snapshot names only the replying host's users and channels.
+        let typing = |user_host: &Host, channel_host: &Host| {
+            FederationWsReply::PresenceTypingGet(TypingSnapshot {
+                users: vec![UserTyping {
+                    user_ref: UserRef::new("alice".into(), user_host.clone()),
+                    text_channel_ids: vec![TextChannelId::new()],
+                }],
+                channels: vec![ServerChannelTyping {
+                    server_id: ServerId::new(),
+                    typing: crate::presence::ChannelTyping {
+                        text_channel_ref: TextChannelRef::new(
+                            channel_host.clone(),
+                            TextChannelId::new(),
+                        ),
+                        user_refs: Vec::new(),
+                    },
+                }],
+            })
+        };
+        assert!(typing(&a, &a).is_owned_by(&a));
+        assert!(!typing(&b, &a).is_owned_by(&a));
+        assert!(!typing(&a, &b).is_owned_by(&a));
     }
 
     #[test]

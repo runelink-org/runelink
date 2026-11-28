@@ -1,6 +1,21 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
-use crate::user::UserRef;
+use crate::{
+    channel::{TextChannelId, TextChannelRef},
+    server::ServerId,
+    user::UserRef,
+};
+
+/// How often a client sends the text channels its user is typing in while
+/// there are any, even if they haven't changed.
+pub const TYPING_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+/// How long a host keeps a connection's typing channels after the last time
+/// the connection sent them.
+pub const TYPING_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most text channels a user can be typing in at once.
+pub const MAX_TYPING_CHANNELS: usize = 10;
 
 /// A user's presence status, as other users see it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -49,6 +64,39 @@ pub struct RelayedPresenceStatus {
     pub user_ref: UserRef,
     pub status: PresenceStatus,
     pub recipients: Vec<UserRef>,
+}
+
+/// The users typing in a text channel, sent by its host to the members of
+/// its server. A newer list replaces an older one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelTyping {
+    pub text_channel_ref: TextChannelRef,
+    pub user_refs: Vec<UserRef>,
+}
+
+/// The text channels on the receiving host that a user is typing in, sent by
+/// their home host. A newer list replaces an older one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserTyping {
+    pub user_ref: UserRef,
+    pub text_channel_ids: Vec<TextChannelId>,
+}
+
+/// The users typing in a text channel of a server on the sending host, for
+/// the members of that server on the receiving host.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerChannelTyping {
+    pub server_id: ServerId,
+    pub typing: ChannelTyping,
+}
+
+/// What a host knows about typing that a peer should: the text channels on
+/// the peer that the host's users are typing in, and who is typing in the
+/// text channels of the host's servers that the peer's users are in.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TypingSnapshot {
+    pub users: Vec<UserTyping>,
+    pub channels: Vec<ServerChannelTyping>,
 }
 
 #[cfg(test)]

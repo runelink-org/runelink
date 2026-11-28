@@ -164,6 +164,32 @@ pub async fn get_server_id_by_text_channel(
     Ok(server_id.into())
 }
 
+/// The servers whose channels own the given text channels, leaving out text
+/// channels that don't exist.
+pub async fn get_server_ids_by_text_channels(
+    executor: impl PgExecutor<'_>,
+    text_channel_ids: &[TextChannelId],
+) -> ApiResult<Vec<(TextChannelId, ServerId)>> {
+    let ids = text_channel_ids
+        .iter()
+        .map(TextChannelId::as_uuid)
+        .collect::<Vec<_>>();
+    let rows = sqlx::query!(
+        r#"
+        SELECT text_channel_id AS "text_channel_id!", server_id
+        FROM server_channels
+        WHERE text_channel_id = ANY($1)
+        "#,
+        &ids,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.text_channel_id.into(), row.server_id.into()))
+        .collect())
+}
+
 /// List all channels, optionally restricted to one server.
 pub async fn list(
     executor: impl PgExecutor<'_>,

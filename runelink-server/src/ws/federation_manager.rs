@@ -233,7 +233,24 @@ impl FederationWsManager {
                 host: host.clone(),
             });
         }
+        self.send_request_if_connected(
+            host,
+            delegated_user_ref,
+            request,
+            timeout,
+        )
+        .await
+    }
 
+    /// Sends a request to `host` only on a connection it already has, never
+    /// connecting to it.
+    pub async fn send_request_if_connected(
+        &self,
+        host: &Host,
+        delegated_user_ref: Option<UserRef>,
+        request: FederationWsRequest,
+        timeout: StdDuration,
+    ) -> FederationRequestResult<FederationWsReply> {
         for capability in std::iter::once(request.capability())
             .chain(cached_by(&request).iter().cloned())
         {

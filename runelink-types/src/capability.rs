@@ -82,6 +82,7 @@ define_capabilities! {
     MessagesRead => "messages.read",
     Ping => "ping",
     PresenceStatus => "presence.status",
+    PresenceTyping => "presence.typing",
     ServersUpdate => "servers.update",
     ServersCreate => "servers.create",
     ServersDelete => "servers.delete",

@@ -1,6 +1,7 @@
 use log::debug;
 use runelink_types::{
     host::Host,
+    presence::ServerChannelTyping,
     server::ServerRef,
     user::UserRef,
     ws::{
@@ -223,6 +224,17 @@ pub(super) async fn handle_federation_update(
 
         FederationWsUpdate::PresenceStatusesRelayed(relayed) => {
             state.presence.relayed(sender.clone(), relayed);
+        }
+
+        FederationWsUpdate::PresenceTypingUpdated(typing) => {
+            state.presence.home_typing_updated(typing);
+        }
+
+        FederationWsUpdate::PresenceTypingRelayed(ServerChannelTyping {
+            server_id,
+            typing,
+        }) => {
+            state.presence.typing_relayed(server_id, typing);
         }
     }
     Ok(())
@@ -763,6 +775,25 @@ pub(super) async fn handle_federation_request(
             let statuses =
                 state.presence.statuses(user_ref, server_ids).await?;
             Ok(FederationWsReply::PresenceStatusesGet(statuses))
+        }
+
+        FederationWsRequest::PresenceTypingGet => {
+            authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                Requirement::Federation,
+            )
+            .await?;
+            let host = state
+                .federation_ws_manager
+                .authenticated_host(conn_id)
+                .await
+                .ok_or_else(|| {
+                    ApiError::AuthError("Typing is only sent to peers".into())
+                })?;
+            let snapshot = state.presence.typing_snapshot(host).await?;
+            Ok(FederationWsReply::PresenceTypingGet(snapshot))
         }
     }
 }
