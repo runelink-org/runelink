@@ -21,7 +21,7 @@ pub struct CliContext<'a> {
     pub account: Option<&'a AccountConfig>,
     pub strict_input: bool,
     /// Show each server's host in server lists and prompts
-    pub show_server_hosts: bool,
+    pub show_hosts: bool,
     /// Print returned data as JSON, and nothing else, on stdout
     pub json: bool,
 }

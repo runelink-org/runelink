@@ -228,7 +228,7 @@ pub async fn get_server_selection(
         )));
     }
     let server = select_inline(&servers, "Select server", flags, |server| {
-        server_label(server, false, ctx.show_server_hosts)
+        server_label(server, false, ctx.show_hosts)
     })?
     .ok_or(CliError::Cancellation)?;
     eprintln!();

@@ -172,11 +172,7 @@ pub async fn handle_server_commands(
                     for server in &servers {
                         println!(
                             "{}",
-                            server_label(
-                                server,
-                                show_ids,
-                                ctx.show_server_hosts
-                            )
+                            server_label(server, show_ids, ctx.show_hosts)
                         );
                     }
                 })?;
@@ -210,11 +206,7 @@ pub async fn handle_server_commands(
                             let server = &membership.server;
                             print!(
                                 "    {}",
-                                server_label(
-                                    server,
-                                    show_ids,
-                                    ctx.show_server_hosts
-                                )
+                                server_label(server, show_ids, ctx.show_hosts)
                             );
                             if membership.role == ServerRole::Admin {
                                 println!(" - admin");
