@@ -90,7 +90,7 @@ pub async fn upsert(
         .await?;
     state
         .presence
-        .joined(membership.user.as_ref(), membership.server.to_ref());
+        .joined(membership.user.as_ref(), membership.server.to_ref().into());
     Ok(membership)
 }
 

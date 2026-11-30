@@ -1,17 +1,19 @@
 //! Presence statuses: of this host's users, which only their home host knows,
-//! and of other hosts' users who are in this host's servers, which their home
-//! hosts send here and which are kept only in memory.
+//! and of other hosts' users who are in this host's servers or DM channels,
+//! which their home hosts send here and which are kept only in memory.
 //!
 //! One task handles every change in order, so the statuses it sends for a
 //! user are sent in the order they changed. A host sends a user's status to
-//! the users who share one of its servers with them: to its own users
-//! directly, and to other hosts' users through their home hosts, naming the
-//! users who should receive it. Home hosts send their users' statuses to the
-//! hosts of every server their users are in.
+//! the users who share one of its servers or DM channels with them: to its
+//! own users directly, and to other hosts' users through their home hosts,
+//! naming the users who should receive it. Home hosts send their users'
+//! statuses to the hosts of every server and DM channel their users are in.
+//! Servers and DM channels are alike here, both as owners of text channels.
 //!
 //! Clients never ask for statuses: a host sends a client the statuses it
-//! should know when it connects, when its user joins a server, and whenever
-//! they change. Statuses of users that have none sent are offline.
+//! should know when it connects, when its user joins a server or DM channel,
+//! and whenever they change. Statuses of users that have none sent are
+//! offline.
 //!
 //! Unlike the stored data that actors handle, presence is best effort and
 //! eventually correct: statuses are sent without waiting on delivery, and a
@@ -31,13 +33,14 @@ use std::{
 use log::{debug, warn};
 use runelink_types::{
     capability::Capability,
-    channel::TextChannelRef,
+    channel::{TextChannelOwner, TextChannelOwnerRef, TextChannelRef},
+    dm_channel::DmChannelId,
     host::Host,
     presence::{
         ChannelTyping, ChosenPresenceStatus, PresenceStatus,
         RelayedPresenceStatus, TypingSnapshot, UserPresenceStatus, UserTyping,
     },
-    server::{ServerId, ServerRef},
+    server::ServerId,
     user::UserRef,
     ws::{
         ClientWsUpdate, FederationWsReply, FederationWsRequest,
@@ -95,12 +98,13 @@ pub enum Event {
     },
     /// A status from a remote user's home host.
     HomeStatusUpdated(UserPresenceStatus),
-    /// Statuses a server's host sent for local users.
+    /// Statuses a server's or DM channel's host sent for local users.
     Relayed {
         sender: Host,
         relayed: Vec<RelayedPresenceStatus>,
     },
-    /// A reply to a request for a server host's statuses, empty if it failed.
+    /// A reply to a request for a server's or DM channel's host's statuses,
+    /// empty if it failed.
     RemoteStatuses {
         request: u64,
         statuses: Vec<UserPresenceStatus>,
@@ -109,14 +113,17 @@ pub enum Event {
     PeerDisconnected(Host),
     Joined {
         user_ref: UserRef,
-        server_ref: ServerRef,
+        owner_ref: TextChannelOwnerRef,
     },
-    /// A user left a local server, or a remote user was deleted. Only remote
-    /// users' statuses are kept for local servers.
+    /// A user left a local server or DM channel, or a remote user was
+    /// deleted. Only remote users' statuses are kept for local servers and DM
+    /// channels.
     Left(UserRef),
+    /// A local user left a remote DM channel, or it was deleted.
+    LeftRemote(TextChannelOwnerRef),
     StatusesRequested {
         user_ref: UserRef,
-        server_ids: Option<Vec<ServerId>>,
+        owners: Option<Vec<TextChannelOwner>>,
         reply: oneshot::Sender<ApiResult<Vec<UserPresenceStatus>>>,
     },
     NeedsPeer {
@@ -139,9 +146,10 @@ pub enum Event {
     },
     /// The channels here a remote user is typing in, from their home host.
     HomeTypingUpdated(UserTyping),
-    /// Who is typing in a channel of a remote server, from its host.
+    /// Who is typing in a channel of a remote server or DM channel, from its
+    /// host.
     TypingRelayed {
-        server_id: ServerId,
+        owner: TextChannelOwner,
         typing: ChannelTyping,
     },
     /// A peer's reply to a request for what it knows about typing, which is
@@ -201,37 +209,46 @@ impl Presence {
         self.send(Event::PeerDisconnected(host));
     }
 
-    /// A server's host sent statuses for local users.
+    /// A server's or DM channel's host sent statuses for local users.
     pub fn relayed(&self, sender: Host, relayed: Vec<RelayedPresenceStatus>) {
         self.send(Event::Relayed { sender, relayed });
     }
 
-    /// A user joined a local server, or a local user joined a remote one.
-    pub fn joined(&self, user_ref: UserRef, server_ref: ServerRef) {
+    /// A user joined a local server or DM channel, or a local user joined a
+    /// remote one.
+    pub fn joined(&self, user_ref: UserRef, owner_ref: TextChannelOwnerRef) {
         self.send(Event::Joined {
             user_ref,
-            server_ref,
+            owner_ref,
         });
     }
 
-    /// A user left a local server, or a remote user was deleted. Only remote
-    /// users' statuses are kept for local servers.
+    /// A user left a local server or DM channel, or a remote user was
+    /// deleted. Only remote users' statuses are kept for local servers and DM
+    /// channels.
     pub fn left(&self, user_ref: UserRef) {
         self.send(Event::Left(user_ref));
     }
 
-    /// The statuses of the users who share a local server with `user_ref`,
-    /// leaving out offline users, or of those who share one of the given ones,
-    /// including offline users.
+    /// A local user left a remote DM channel, or it was deleted. Once no
+    /// local user is in it, who is typing in it is forgotten. Remote servers'
+    /// handlers don't call it yet.
+    pub fn left_remote(&self, owner_ref: TextChannelOwnerRef) {
+        self.send(Event::LeftRemote(owner_ref));
+    }
+
+    /// The statuses of the users who share a local server or DM channel with
+    /// `user_ref`, leaving out offline users, or of those who share one of
+    /// the given ones, including offline users.
     pub async fn statuses(
         &self,
         user_ref: UserRef,
-        server_ids: Option<Vec<ServerId>>,
+        owners: Option<Vec<TextChannelOwner>>,
     ) -> ApiResult<Vec<UserPresenceStatus>> {
         let (reply, receiver) = oneshot::channel();
         self.send(Event::StatusesRequested {
             user_ref,
-            server_ids,
+            owners,
             reply,
         });
         receiver.await.map_err(|_| {
@@ -259,9 +276,14 @@ impl Presence {
         self.send(Event::HomeTypingUpdated(typing));
     }
 
-    /// A server's host said who is typing in one of its channels.
-    pub fn typing_relayed(&self, server_id: ServerId, typing: ChannelTyping) {
-        self.send(Event::TypingRelayed { server_id, typing });
+    /// A server's or DM channel's host said who is typing in one of its
+    /// channels.
+    pub fn typing_relayed(
+        &self,
+        owner: TextChannelOwner,
+        typing: ChannelTyping,
+    ) {
+        self.send(Event::TypingRelayed { owner, typing });
     }
 
     /// What this host knows about typing that a peer should.
@@ -328,20 +350,22 @@ enum Reconnect {
 struct PresenceTask {
     state: AppState,
     local: HashMap<UserRef, LocalUser>,
-    /// Remote members of local servers who aren't offline, as their home hosts
-    /// last said.
+    /// Remote members of local servers and DM channels who aren't offline, as
+    /// their home hosts last said.
     remote: HashMap<UserRef, PresenceStatus>,
     reconnects: HashMap<Host, Reconnect>,
     /// The users who aren't offline that each host relayed to each local user,
     /// to show them offline if that host disconnects.
     relayed: HashMap<Host, HashMap<UserRef, HashSet<UserRef>>>,
-    /// Requests for a server host's statuses waiting for their replies, by ID.
+    /// Requests for a server's or DM channel's host's statuses waiting for
+    /// their replies, by ID.
     requests: HashMap<u64, PendingSnapshot>,
     next_request: u64,
     typing: typing::Typing,
 }
 
-/// A request for the statuses a server's host knows for a local user.
+/// A request for the statuses a server's or DM channel's host knows for a
+/// local user.
 struct PendingSnapshot {
     host: Host,
     user_ref: UserRef,
@@ -465,9 +489,10 @@ impl PresenceTask {
             }
 
             Event::Relayed { sender, relayed } => {
-                // Only to users who are in one of the sender's servers
+                // Only to users who are in one of the sender's servers or DM
+                // channels
                 let members =
-                    queries::memberships::get_local_users_in_servers_on(
+                    queries::memberships::get_local_users_with_memberships_on(
                         &*self.state.db_pool,
                         &sender,
                     )
@@ -531,8 +556,8 @@ impl PresenceTask {
                 let Some(request) = self.requests.remove(&request) else {
                     return Ok(());
                 };
-                // Unless they left the host's servers meanwhile
-                if !queries::memberships::get_local_users_in_servers_on(
+                // Unless they left the host's servers and DM channels meanwhile
+                if !queries::memberships::get_local_users_with_memberships_on(
                     &*self.state.db_pool,
                     &request.host,
                 )
@@ -587,29 +612,28 @@ impl PresenceTask {
 
             Event::Joined {
                 user_ref,
-                server_ref,
+                owner_ref,
             } => {
-                self.typing
-                    .joined(&self.state, &user_ref, &server_ref)
-                    .await;
+                self.typing.joined(&self.state, &user_ref, &owner_ref).await;
                 let status = self.shown(&user_ref);
                 let is_local_user =
                     self.state.config.locality(&user_ref.host).is_local();
-                if self.state.config.locality(&server_ref.host).is_local() {
+                if self.state.config.locality(&owner_ref.host).is_local() {
                     // Their status may be known already, from their other
-                    // servers here, and members may still show an old one.
+                    // servers or DM channels here, and members may still show
+                    // an old one.
                     self.fan_out(
                         &user_ref,
                         status,
                         None,
-                        Some(&[server_ref.id]),
+                        Some(&[owner_ref.id]),
                     )
                     .await?;
                     if is_local_user && self.local.contains_key(&user_ref) {
                         let statuses = self
                             .co_member_statuses(
                                 &user_ref,
-                                Some(&[server_ref.id]),
+                                Some(&[owner_ref.id]),
                             )
                             .await?;
                         for status in statuses {
@@ -617,7 +641,7 @@ impl PresenceTask {
                         }
                     }
                 } else if is_local_user {
-                    let host = server_ref.host.clone();
+                    let host = owner_ref.host.clone();
                     // Offline too, which the host may not know yet.
                     self.send_if_connected(
                         &host,
@@ -634,7 +658,7 @@ impl PresenceTask {
                         self.request_statuses(
                             host,
                             user_ref,
-                            Some(vec![server_ref.id]),
+                            Some(vec![owner_ref.id]),
                             SnapshotTarget::User,
                         )
                         .await;
@@ -643,21 +667,24 @@ impl PresenceTask {
             }
 
             // Its home host stops sending its status once it shares no server
-            // here.
+            // or DM channel here.
             Event::Left(user_ref) => {
                 let typing = self.typing.left(&self.state, &user_ref).await;
                 self.forget_unless_member(&user_ref).await?;
                 typing?;
             }
 
+            Event::LeftRemote(owner_ref) => {
+                self.typing.left_remote(&self.state, &owner_ref).await?;
+            }
+
             Event::StatusesRequested {
                 user_ref,
-                server_ids,
+                owners,
                 reply,
             } => {
-                let statuses = self
-                    .co_member_statuses(&user_ref, server_ids.as_deref())
-                    .await;
+                let statuses =
+                    self.co_member_statuses(&user_ref, owners.as_deref()).await;
                 let _ = reply.send(statuses);
             }
 
@@ -704,8 +731,8 @@ impl PresenceTask {
                 self.typing.home_updated(&self.state, typing).await?;
             }
 
-            Event::TypingRelayed { server_id, typing } => {
-                self.typing.relayed(&self.state, server_id, typing).await?;
+            Event::TypingRelayed { owner, typing } => {
+                self.typing.relayed(&self.state, owner, typing).await?;
             }
 
             Event::TypingSnapshotReceived {
@@ -811,7 +838,7 @@ impl PresenceTask {
             .await;
     }
 
-    /// The other members of the local servers a user is in.
+    /// The other members of the local servers and DM channels a user is in.
     async fn co_members(
         &self,
         user_ref: &UserRef,
@@ -826,13 +853,13 @@ impl PresenceTask {
         .collect())
     }
 
-    /// Drops a remote user's status unless they are in a local server,
-    /// returning whether it was dropped.
+    /// Drops a remote user's status unless they are in a local server or DM
+    /// channel, returning whether it was dropped.
     async fn forget_unless_member(
         &mut self,
         user_ref: &UserRef,
     ) -> ApiResult<bool> {
-        let is_member = !queries::memberships::get_local_server_ids_for_user(
+        let is_member = !queries::memberships::get_local_owners_for_user(
             &*self.state.db_pool,
             user_ref,
         )
@@ -844,10 +871,11 @@ impl PresenceTask {
         Ok(!is_member)
     }
 
-    /// The status to send a local user that a server's host relayed to them,
-    /// if any, which is noted as relayed by that host. This host knows its own
-    /// users' statuses better, and sends those of the members of its own
-    /// servers directly, given as `co_members`.
+    /// The status to send a local user that a server's or DM channel's host
+    /// relayed to them, if any, which is noted as relayed by that host. This
+    /// host knows its own users' statuses better, and sends those of the
+    /// members of its own servers and DM channels directly, given as
+    /// `co_members`.
     fn relayed_status_for(
         &mut self,
         sender: &Host,
@@ -884,21 +912,21 @@ impl PresenceTask {
         Some(status)
     }
 
-    /// The statuses of the users who share a local server with `user_ref`,
-    /// leaving out offline users, or of those who share one of the given ones,
-    /// including offline users. A join's statuses correct ones its user may
-    /// still show from before, while a connection starts out with everyone
-    /// offline.
+    /// The statuses of the users who share a local server or DM channel with
+    /// `user_ref`, leaving out offline users, or of those who share one of the
+    /// given ones, including offline users. A join's statuses correct ones its
+    /// user may still show from before, while a connection starts out with
+    /// everyone offline.
     async fn co_member_statuses(
         &self,
         user_ref: &UserRef,
-        server_ids: Option<&[ServerId]>,
+        owners: Option<&[TextChannelOwner]>,
     ) -> ApiResult<Vec<UserPresenceStatus>> {
-        let include_offline = server_ids.is_some();
+        let include_offline = owners.is_some();
         let co_members = queries::memberships::get_local_co_members(
             &*self.state.db_pool,
             user_ref,
-            server_ids,
+            owners,
         )
         .await?;
         Ok(co_members
@@ -918,7 +946,7 @@ impl PresenceTask {
         status: PresenceStatus,
     ) -> ApiResult<()> {
         self.fan_out(user_ref, status, None, None).await?;
-        for host in queries::memberships::get_remote_server_hosts_for_user(
+        for host in queries::memberships::get_remote_hosts_for_user(
             &*self.state.db_pool,
             user_ref,
         )
@@ -937,19 +965,20 @@ impl PresenceTask {
         Ok(())
     }
 
-    /// Sends a user's status to the other members of the local servers they
-    /// are in, or of the given ones, except to the users of `except_host`.
+    /// Sends a user's status to the other members of the local servers and DM
+    /// channels they are in, or of the given ones, except to the users of
+    /// `except_host`.
     async fn fan_out(
         &self,
         user_ref: &UserRef,
         status: PresenceStatus,
         except_host: Option<&Host>,
-        server_ids: Option<&[ServerId]>,
+        owners: Option<&[TextChannelOwner]>,
     ) -> ApiResult<()> {
         let co_members = queries::memberships::get_local_co_members(
             &*self.state.db_pool,
             user_ref,
-            server_ids,
+            owners,
         )
         .await?;
         let mut local = Vec::new();
@@ -1013,10 +1042,12 @@ impl PresenceTask {
             return Ok(());
         }
         let db_pool = &*self.state.db_pool;
-        // The statuses of local users in the peer's servers
+        // The statuses of local users in the peer's servers and DM channels
         for user_ref in
-            queries::memberships::get_local_users_in_servers_on(db_pool, host)
-                .await?
+            queries::memberships::get_local_users_with_memberships_on(
+                db_pool, host,
+            )
+            .await?
         {
             let status = self.shown(&user_ref);
             self.send_if_connected(
@@ -1028,8 +1059,8 @@ impl PresenceTask {
             )
             .await;
         }
-        // The statuses of the members of local servers, for the peer's users
-        // who share one with them
+        // The statuses of the members of local servers and DM channels, for
+        // the peer's users who share one with them
         let mut recipients = HashMap::<UserRef, Vec<UserRef>>::new();
         for (user_ref, recipient) in
             queries::memberships::get_local_co_members_from(db_pool, host)
@@ -1056,7 +1087,7 @@ impl PresenceTask {
     }
 
     /// Sends a new connection its user's chosen status and the statuses of
-    /// the users who share a server with them.
+    /// the users who share a server or DM channel with them.
     async fn send_connection_statuses(
         &mut self,
         conn_id: ConnId,
@@ -1085,7 +1116,7 @@ impl PresenceTask {
                 )
                 .await;
         }
-        for host in queries::memberships::get_remote_server_hosts_for_user(
+        for host in queries::memberships::get_remote_hosts_for_user(
             &*self.state.db_pool,
             user_ref,
         )
@@ -1102,14 +1133,14 @@ impl PresenceTask {
         Ok(())
     }
 
-    /// Asks a server's host for the statuses it knows for a local user, which
-    /// are sent to the user once it replies. A host that isn't connected
-    /// sends them once it reconnects instead.
+    /// Asks a server's or DM channel's host for the statuses it knows for a
+    /// local user, which are sent to the user once it replies. A host that
+    /// isn't connected sends them once it reconnects instead.
     async fn request_statuses(
         &mut self,
         host: Host,
         user_ref: UserRef,
-        server_ids: Option<Vec<ServerId>>,
+        owners: Option<Vec<TextChannelOwner>>,
         target: SnapshotTarget,
     ) {
         if !self.state.federation_ws_manager.is_connected(&host).await {
@@ -1129,17 +1160,17 @@ impl PresenceTask {
         let state = self.state.clone();
         tokio::spawn(async move {
             let statuses =
-                remote_statuses(&state, &host, user_ref, server_ids).await;
+                remote_statuses(&state, &host, user_ref, owners).await;
             state
                 .presence
                 .send(Event::RemoteStatuses { request, statuses });
         });
     }
 
-    /// Whether a local user who is online is in one of `host`'s servers, so
-    /// that their status should be sent there.
+    /// Whether a local user who is online is in one of `host`'s servers or DM
+    /// channels, so that their status should be sent there.
     async fn needs_peer(&self, host: &Host) -> ApiResult<bool> {
-        Ok(queries::memberships::get_local_users_in_servers_on(
+        Ok(queries::memberships::get_local_users_with_memberships_on(
             &*self.state.db_pool,
             host,
         )
@@ -1196,13 +1227,13 @@ async fn reconnect(state: AppState, host: Host, delay: Option<Duration>) {
     state.presence.send(Event::ReconnectEnded { host, delay });
 }
 
-/// The statuses `host` knows for the users who share its servers with a
-/// local user, or the given ones, or none if it can't say.
+/// The statuses `host` knows for the users who share its servers or DM
+/// channels with a local user, or the given ones, or none if it can't say.
 async fn remote_statuses(
     state: &AppState,
     host: &Host,
     user_ref: UserRef,
-    server_ids: Option<Vec<ServerId>>,
+    owners: Option<Vec<TextChannelOwner>>,
 ) -> Vec<UserPresenceStatus> {
     let reply = state
         .federation_ws_manager
@@ -1210,7 +1241,7 @@ async fn remote_statuses(
             state,
             host,
             Some(user_ref),
-            FederationWsRequest::PresenceStatusesGet { server_ids },
+            statuses_request(owners),
             REQUEST_TIMEOUT,
         )
         .await;
@@ -1224,6 +1255,73 @@ async fn remote_statuses(
         Err(error) => {
             debug!("Could not get presence statuses from {host}: {error}");
             Vec::new()
+        }
+    }
+}
+
+/// A request for the statuses of the users who share the given servers and
+/// DM channels, or all of them, with the delegated user. Hosts that don't know
+/// DM channels ignore their list.
+fn statuses_request(
+    owners: Option<Vec<TextChannelOwner>>,
+) -> FederationWsRequest {
+    let Some(owners) = owners else {
+        return FederationWsRequest::PresenceStatusesGet {
+            server_ids: None,
+            dm_channel_ids: None,
+        };
+    };
+    let (server_ids, dm_channel_ids) =
+        queries::memberships::split_owners(&owners);
+    FederationWsRequest::PresenceStatusesGet {
+        server_ids: Some(server_ids),
+        dm_channel_ids: Some(dm_channel_ids),
+    }
+}
+
+/// The servers and DM channels that a request for statuses names, or `None`
+/// for all of them. Either list given alone leaves out the other kind.
+pub fn requested_owners(
+    server_ids: Option<Vec<ServerId>>,
+    dm_channel_ids: Option<Vec<DmChannelId>>,
+) -> Option<Vec<TextChannelOwner>> {
+    if server_ids.is_none() && dm_channel_ids.is_none() {
+        return None;
+    }
+    let servers = server_ids
+        .into_iter()
+        .flatten()
+        .map(TextChannelOwner::Server);
+    let dm_channels = dm_channel_ids
+        .into_iter()
+        .flatten()
+        .map(TextChannelOwner::DmChannel);
+    Some(servers.chain(dm_channels).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statuses_requests_name_the_owners_they_were_given() {
+        let server = TextChannelOwner::Server(ServerId::new());
+        let dm_channel = TextChannelOwner::DmChannel(DmChannelId::new());
+        for owners in [
+            None,
+            Some(vec![]),
+            Some(vec![server]),
+            Some(vec![dm_channel]),
+            Some(vec![server, dm_channel]),
+        ] {
+            let FederationWsRequest::PresenceStatusesGet {
+                server_ids,
+                dm_channel_ids,
+            } = statuses_request(owners.clone())
+            else {
+                unreachable!();
+            };
+            assert_eq!(requested_owners(server_ids, dm_channel_ids), owners);
         }
     }
 }

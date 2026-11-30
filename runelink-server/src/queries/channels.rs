@@ -185,30 +185,39 @@ pub(super) fn owner(
     }
 }
 
-/// The servers whose channels own the given text channels, leaving out text
-/// channels that don't exist.
-pub async fn get_server_ids_by_text_channels(
+/// The servers and DM channels that own the given text channels, leaving out
+/// text channels that don't exist.
+pub async fn get_owners_by_text_channels(
     executor: impl PgExecutor<'_>,
     text_channel_ids: &[TextChannelId],
-) -> ApiResult<Vec<(TextChannelId, ServerId)>> {
+) -> ApiResult<Vec<(TextChannelId, TextChannelOwner)>> {
     let ids = text_channel_ids
         .iter()
         .map(TextChannelId::as_uuid)
         .collect::<Vec<_>>();
     let rows = sqlx::query!(
         r#"
-        SELECT text_channel_id AS "text_channel_id!", server_id
+        SELECT
+            text_channel_id AS "text_channel_id!",
+            server_id AS "server_id?",
+            NULL::UUID AS "dm_channel_id?"
         FROM server_channels
+        WHERE text_channel_id = ANY($1)
+        UNION ALL
+        SELECT text_channel_id, NULL, id
+        FROM dm_channels
         WHERE text_channel_id = ANY($1)
         "#,
         &ids,
     )
     .fetch_all(executor)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.text_channel_id.into(), row.server_id.into()))
-        .collect())
+    rows.into_iter()
+        .map(|row| {
+            let owner = owner(row.server_id, row.dm_channel_id)?;
+            Ok((row.text_channel_id.into(), owner))
+        })
+        .collect()
 }
 
 /// List all channels, optionally restricted to one server.

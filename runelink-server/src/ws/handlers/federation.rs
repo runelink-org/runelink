@@ -3,7 +3,7 @@ use runelink_types::{
     channel::TextChannelOwner,
     dm_channel::{DmChannelRef, NewDmChannelMembership},
     host::Host,
-    presence::ServerChannelTyping,
+    presence::OwnedChannelTyping,
     server::ServerRef,
     user::UserRef,
     ws::{
@@ -17,7 +17,7 @@ use crate::{
     auth::{Authorization, Requirement},
     error::{ApiError, ApiResult},
     ids::ConnId,
-    ops, queries,
+    ops, presence, queries,
     state::AppState,
 };
 
@@ -112,7 +112,7 @@ pub(super) async fn handle_federation_update(
                         .await;
                     state.presence.joined(
                         membership.user.as_ref(),
-                        membership.server.to_ref(),
+                        membership.server.to_ref().into(),
                     );
                 }
             } else {
@@ -245,14 +245,22 @@ pub(super) async fn handle_federation_update(
         }
 
         FederationWsUpdate::DmChannelUpserted(dm_channel) => {
+            let dm_channel_ref = dm_channel.to_ref();
             // Announces the memberships a new DM channel was created with,
             // first so that they hear about it too. Later adds are announced
             // by their own `DmMembershipUpserted`.
-            queries::dm_channels::announce_remote_founders(
+            let joined = queries::dm_channels::announce_remote_founders(
                 &state.db_pool,
-                &dm_channel.to_ref(),
+                &dm_channel_ref,
             )
             .await?;
+            // Its host stored them before announcing them, so only now does
+            // it keep the statuses of their home hosts.
+            for user_ref in joined {
+                state
+                    .presence
+                    .joined(user_ref, dm_channel_ref.clone().into());
+            }
             // Stale or uncached DM channels are not worth telling anyone
             // about.
             if !queries::dm_channels::update_remote(&state.db_pool, &dm_channel)
@@ -262,7 +270,7 @@ pub(super) async fn handle_federation_update(
             }
             fanout_remote_dm_channel_update(
                 state,
-                &dm_channel.to_ref(),
+                &dm_channel_ref,
                 ClientWsUpdate::DmChannelUpserted(dm_channel),
             )
             .await?;
@@ -283,17 +291,25 @@ pub(super) async fn handle_federation_update(
                 &dm_channel_ref,
             )
             .await?;
+            state.presence.left_remote(dm_channel_ref.into());
         }
 
         FederationWsUpdate::DmMembershipUpserted(membership) => {
             // As for servers, only local users' memberships are cached.
             if state.config.locality(&membership.user.host).is_local() {
-                ops::dm_channels::store_cached(
+                // Only once newly announced, not for a role change
+                if ops::dm_channels::store_cached(
                     state,
                     &[membership.clone().into()],
                     true,
                 )
-                .await?;
+                .await?
+                {
+                    state.presence.joined(
+                        membership.user.as_ref(),
+                        membership.dm_channel.to_ref().into(),
+                    );
+                }
             } else {
                 queries::dm_channels::update_remote(
                     &state.db_pool,
@@ -331,6 +347,7 @@ pub(super) async fn handle_federation_update(
                 if announced == Some(false) {
                     return Ok(());
                 }
+                state.presence.left_remote(dm_channel_ref.clone().into());
             }
             let _ = state
                 .client_ws_manager
@@ -365,11 +382,11 @@ pub(super) async fn handle_federation_update(
             state.presence.home_typing_updated(typing);
         }
 
-        FederationWsUpdate::PresenceTypingRelayed(ServerChannelTyping {
-            server_id,
+        FederationWsUpdate::PresenceTypingRelayed(OwnedChannelTyping {
+            owner,
             typing,
         }) => {
-            state.presence.typing_relayed(server_id, typing);
+            state.presence.typing_relayed(owner, typing);
         }
     }
     Ok(())
@@ -1043,7 +1060,10 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::DmMembershipsCache)
         }
 
-        FederationWsRequest::PresenceStatusesGet { server_ids } => {
+        FederationWsRequest::PresenceStatusesGet {
+            server_ids,
+            dm_channel_ids,
+        } => {
             let session = authorize_federation(
                 state,
                 conn_id,
@@ -1057,8 +1077,8 @@ pub(super) async fn handle_federation_request(
                         .into(),
                 )
             })?;
-            let statuses =
-                state.presence.statuses(user_ref, server_ids).await?;
+            let owners = presence::requested_owners(server_ids, dm_channel_ids);
+            let statuses = state.presence.statuses(user_ref, owners).await?;
             Ok(FederationWsReply::PresenceStatusesGet(statuses))
         }
 

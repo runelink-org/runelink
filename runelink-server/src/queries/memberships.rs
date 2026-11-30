@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 use runelink_types::{
+    channel::{TextChannelOwner, TextChannelOwnerRef},
+    dm_channel::{DmChannelId, DmChannelRef},
     host::Host,
     server::{
         NewServerMembership, Server, ServerId, ServerMember, ServerMembership,
@@ -12,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgExecutor, types::Json};
 use time::OffsetDateTime;
 
+use super::{channels, dm_channels};
 use crate::{
     config::HostConfig,
     db::DbPool,
@@ -429,29 +432,121 @@ pub async fn delete_remote(
     Ok(())
 }
 
-/// The other members of the local servers a user is in, or of only the given
-/// ones.
+/// The local servers and DM channels a user is in.
+pub async fn get_local_owners_for_user(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+) -> ApiResult<Vec<TextChannelOwner>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT server_id AS "server_id?", NULL::UUID AS "dm_channel_id?"
+        FROM server_users
+        WHERE user_name = $1 AND user_host = $2
+        UNION ALL
+        SELECT NULL, dm_channel_id
+        FROM dm_channel_members
+        WHERE user_name = $1 AND user_host = $2
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| channels::owner(row.server_id, row.dm_channel_id))
+        .collect()
+}
+
+/// The members of a local server or DM channel.
+pub async fn get_local_members_of(
+    executor: impl PgExecutor<'_>,
+    owner: TextChannelOwner,
+) -> ApiResult<Vec<UserRef>> {
+    Ok(match owner {
+        TextChannelOwner::Server(server_id) => {
+            get_local_roles(executor, server_id)
+                .await?
+                .into_iter()
+                .map(|(user_ref, _)| user_ref)
+                .collect()
+        }
+        TextChannelOwner::DmChannel(dm_channel_id) => {
+            dm_channels::get_roles(executor, dm_channel_id)
+                .await?
+                .into_iter()
+                .map(|(user_ref, _)| user_ref)
+                .collect()
+        }
+    })
+}
+
+/// The local users cached as members of a remote server, or announced as
+/// members of a remote DM channel.
+pub async fn get_remote_members_of(
+    pool: &DbPool,
+    owner_ref: &TextChannelOwnerRef,
+) -> ApiResult<Vec<UserRef>> {
+    let host = owner_ref.host.clone();
+    match owner_ref.id {
+        TextChannelOwner::Server(server_id) => Ok(get_remote_server_members(
+            pool,
+            &ServerRef::new(host, server_id),
+        )
+        .await?
+        .unwrap_or_default()),
+        TextChannelOwner::DmChannel(dm_channel_id) => {
+            dm_channels::get_remote_members(
+                pool,
+                &DmChannelRef::new(host, dm_channel_id),
+            )
+            .await
+        }
+    }
+}
+
+/// The other members of the local servers and DM channels a user is in, or
+/// of only the given ones.
 pub async fn get_local_co_members(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
-    server_ids: Option<&[ServerId]>,
+    owners: Option<&[TextChannelOwner]>,
 ) -> ApiResult<Vec<UserRef>> {
-    let server_ids = server_ids
-        .map(|ids| ids.iter().map(ServerId::as_uuid).collect::<Vec<_>>());
+    let (server_ids, dm_channel_ids) = match owners {
+        Some(owners) => {
+            let (server_ids, dm_channel_ids) = split_owners(owners);
+            let server_ids = server_ids.iter().map(ServerId::as_uuid);
+            let dm_channel_ids =
+                dm_channel_ids.iter().map(DmChannelId::as_uuid);
+            (
+                Some(server_ids.collect::<Vec<_>>()),
+                Some(dm_channel_ids.collect::<Vec<_>>()),
+            )
+        }
+        None => (None, None),
+    };
     let rows = sqlx::query!(
         r#"
-        SELECT DISTINCT
-            other.user_name,
-            other.user_host AS "user_host: Host"
+        SELECT
+            other.user_name AS "user_name!",
+            other.user_host AS "user_host!: Host"
         FROM server_users own
         JOIN server_users other ON other.server_id = own.server_id
         WHERE own.user_name = $1 AND own.user_host = $2
             AND ($3::UUID[] IS NULL OR own.server_id = ANY($3))
             AND NOT (other.user_name = $1 AND other.user_host = $2)
+        UNION
+        SELECT other.user_name, other.user_host
+        FROM dm_channel_members own
+        JOIN dm_channel_members other
+            ON other.dm_channel_id = own.dm_channel_id
+        WHERE own.user_name = $1 AND own.user_host = $2
+            AND ($4::UUID[] IS NULL OR own.dm_channel_id = ANY($4))
+            AND NOT (other.user_name = $1 AND other.user_host = $2)
         "#,
         user_ref.name,
         user_ref.host.as_str(),
         server_ids.as_deref(),
+        dm_channel_ids.as_deref(),
     )
     .fetch_all(executor)
     .await?;
@@ -461,16 +556,36 @@ pub async fn get_local_co_members(
         .collect())
 }
 
-/// The hosts of the cached remote servers a local user is in.
-pub async fn get_remote_server_hosts_for_user(
+/// The IDs of the given servers and of the given DM channels.
+pub fn split_owners(
+    owners: &[TextChannelOwner],
+) -> (Vec<ServerId>, Vec<DmChannelId>) {
+    let mut server_ids = Vec::new();
+    let mut dm_channel_ids = Vec::new();
+    for owner in owners {
+        match *owner {
+            TextChannelOwner::Server(id) => server_ids.push(id),
+            TextChannelOwner::DmChannel(id) => dm_channel_ids.push(id),
+        }
+    }
+    (server_ids, dm_channel_ids)
+}
+
+/// The hosts of the cached remote servers and announced remote DM channels a
+/// local user is in.
+pub async fn get_remote_hosts_for_user(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
 ) -> ApiResult<Vec<Host>> {
     let hosts = sqlx::query_scalar!(
         r#"
-        SELECT DISTINCT remote_server_host AS "host: Host"
+        SELECT remote_server_host AS "host!: Host"
         FROM user_remote_server_memberships
         WHERE user_name = $1 AND user_host = $2
+        UNION
+        SELECT remote_dm_channel_host
+        FROM user_remote_dm_channel_memberships
+        WHERE user_name = $1 AND user_host = $2 AND announced
         "#,
         user_ref.name,
         user_ref.host.as_str(),
@@ -480,40 +595,53 @@ pub async fn get_remote_server_hosts_for_user(
     Ok(hosts)
 }
 
-/// The cached remote servers a local user is in.
-pub async fn get_remote_server_refs_for_user(
+/// The cached remote servers and announced remote DM channels a local user is
+/// in.
+pub async fn get_remote_owner_refs_for_user(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
-) -> ApiResult<Vec<ServerRef>> {
+) -> ApiResult<Vec<TextChannelOwnerRef>> {
     let rows = sqlx::query!(
         r#"
         SELECT
-            remote_server_host AS "host: Host",
-            remote_server_id AS server_id
+            remote_server_host AS "host!: Host",
+            remote_server_id AS "server_id?",
+            NULL::UUID AS "dm_channel_id?"
         FROM user_remote_server_memberships
         WHERE user_name = $1 AND user_host = $2
+        UNION ALL
+        SELECT remote_dm_channel_host, NULL, remote_dm_channel_id
+        FROM user_remote_dm_channel_memberships
+        WHERE user_name = $1 AND user_host = $2 AND announced
         "#,
         user_ref.name,
         user_ref.host.as_str(),
     )
     .fetch_all(executor)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| ServerRef::new(row.host, row.server_id.into()))
-        .collect())
+    rows.into_iter()
+        .map(|row| {
+            let owner = channels::owner(row.server_id, row.dm_channel_id)?;
+            Ok(TextChannelOwnerRef::new(row.host, owner))
+        })
+        .collect()
 }
 
-/// The local users who are in a cached remote server on `host`.
-pub async fn get_local_users_in_servers_on(
+/// The local users who are in a cached remote server or announced remote DM
+/// channel on `host`.
+pub async fn get_local_users_with_memberships_on(
     executor: impl PgExecutor<'_>,
     host: &Host,
 ) -> ApiResult<Vec<UserRef>> {
     let rows = sqlx::query!(
         r#"
-        SELECT DISTINCT user_name, user_host AS "user_host: Host"
+        SELECT user_name AS "user_name!", user_host AS "user_host!: Host"
         FROM user_remote_server_memberships
         WHERE remote_server_host = $1
+        UNION
+        SELECT user_name, user_host
+        FROM user_remote_dm_channel_memberships
+        WHERE remote_dm_channel_host = $1 AND announced
         "#,
         host.as_str(),
     )
@@ -525,21 +653,31 @@ pub async fn get_local_users_in_servers_on(
         .collect())
 }
 
-/// Each local user or member of a local server, and each member from `host`
-/// who shares a local server with them.
+/// Each local user or member of a local server or DM channel, and each
+/// member from `host` who shares a local server or DM channel with them.
 pub async fn get_local_co_members_from(
     executor: impl PgExecutor<'_>,
     host: &Host,
 ) -> ApiResult<Vec<(UserRef, UserRef)>> {
     let rows = sqlx::query!(
         r#"
-        SELECT DISTINCT
-            member.user_name,
-            member.user_host AS "user_host: Host",
-            peer.user_name AS peer_name,
-            peer.user_host AS "peer_host: Host"
+        SELECT
+            member.user_name AS "user_name!",
+            member.user_host AS "user_host!: Host",
+            peer.user_name AS "peer_name!",
+            peer.user_host AS "peer_host!: Host"
         FROM server_users peer
         JOIN server_users member ON member.server_id = peer.server_id
+        WHERE peer.user_host = $1
+            AND NOT (
+                member.user_name = peer.user_name
+                AND member.user_host = peer.user_host
+            )
+        UNION
+        SELECT member.user_name, member.user_host, peer.user_name, peer.user_host
+        FROM dm_channel_members peer
+        JOIN dm_channel_members member
+            ON member.dm_channel_id = peer.dm_channel_id
         WHERE peer.user_host = $1
             AND NOT (
                 member.user_name = peer.user_name
@@ -559,4 +697,222 @@ pub async fn get_local_co_members_from(
             )
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    // One connection with every mutation rolled back, as in the messages
+    // tests.
+    async fn test_pool() -> PgPool {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(
+                &std::env::var("DATABASE_URL")
+                    .expect("Set DATABASE_URL to a migrated test database"),
+            )
+            .await
+            .unwrap();
+        sqlx::query("BEGIN").execute(&pool).await.unwrap();
+        pool
+    }
+
+    async fn user(pool: &PgPool, name: &str, host: &str) -> UserRef {
+        sqlx::query("INSERT INTO users (name, host) VALUES ($1, $2)")
+            .bind(name)
+            .bind(host)
+            .execute(pool)
+            .await
+            .unwrap();
+        UserRef::new(name.into(), Host::parse(host).unwrap())
+    }
+
+    async fn server(pool: &PgPool, members: &[&UserRef]) -> TextChannelOwner {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO servers (title) VALUES ('test') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for member in members {
+            sqlx::query(
+                "INSERT INTO server_users (user_name, user_host, server_id, role)
+                VALUES ($1, $2, $3, 'member')",
+            )
+            .bind(&member.name)
+            .bind(member.host.as_str())
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        TextChannelOwner::Server(id.into())
+    }
+
+    async fn dm_channel(
+        pool: &PgPool,
+        members: &[&UserRef],
+    ) -> TextChannelOwner {
+        let text_channel_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO dm_channels (id, kind, text_channel_id)
+            VALUES (gen_random_uuid(), 'group', $1) RETURNING id",
+        )
+        .bind(text_channel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for member in members {
+            sqlx::query(
+                "INSERT INTO dm_channel_members
+                    (dm_channel_id, user_name, user_host, role)
+                VALUES ($1, $2, $3, 'member')",
+            )
+            .bind(id)
+            .bind(&member.name)
+            .bind(member.host.as_str())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        TextChannelOwner::DmChannel(id.into())
+    }
+
+    fn sorted(mut user_refs: Vec<UserRef>) -> Vec<UserRef> {
+        user_refs.sort_by(|a, b| (&a.host, &a.name).cmp(&(&b.host, &b.name)));
+        user_refs
+    }
+
+    /// Users who share a server or a DM channel see each other's presence,
+    /// and no one else does.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn co_members_share_a_server_or_dm_channel() {
+        let pool = test_pool().await;
+        let ana = user(&pool, "presence-test-ana", "localhost").await;
+        let ben = user(&pool, "presence-test-ben", "localhost").await;
+        let dan = user(&pool, "presence-test-dan", "b.example").await;
+        let eve = user(&pool, "presence-test-eve", "b.example").await;
+        let outsider = user(&pool, "presence-test-out", "localhost").await;
+        let server = server(&pool, &[&ana, &ben]).await;
+        let dm = dm_channel(&pool, &[&ana, &ben, &dan]).await;
+        dm_channel(&pool, &[&eve, &outsider]).await;
+
+        for (owners, expected) in [
+            (None, vec![ben.clone(), dan.clone()]),
+            (Some(vec![dm]), vec![ben.clone(), dan.clone()]),
+            (Some(vec![server]), vec![ben.clone()]),
+            (Some(vec![]), vec![]),
+        ] {
+            let co_members =
+                get_local_co_members(&pool, &ana, owners.as_deref())
+                    .await
+                    .unwrap();
+            assert_eq!(sorted(co_members), sorted(expected), "{owners:?}");
+        }
+        assert_eq!(
+            sorted_owners(
+                get_local_owners_for_user(&pool, &ana).await.unwrap()
+            ),
+            sorted_owners(vec![server, dm])
+        );
+
+        // The peer's users and the local users they share one with
+        let from_peer = get_local_co_members_from(
+            &pool,
+            &Host::parse("b.example").unwrap(),
+        )
+        .await
+        .unwrap();
+        for (member, peer) in [(&ana, &dan), (&outsider, &eve)] {
+            assert!(from_peer.contains(&(member.clone(), peer.clone())));
+        }
+        assert!(!from_peer.contains(&(outsider.clone(), dan.clone())));
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    /// Hosts that cache a DM channel membership without announcing it get
+    /// no statuses for it.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn only_announced_dm_channel_memberships_share_presence() {
+        let pool = test_pool().await;
+        let ana = user(&pool, "presence-test-ana", "localhost").await;
+        let peer = Host::parse("b.example").unwrap();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO cached_remote_dm_channels (
+                host, id, kind, text_channel_id, remote_created_at,
+                remote_updated_at
+            )
+            VALUES ($1, gen_random_uuid(), 'group', gen_random_uuid(), NOW(),
+                NOW())
+            RETURNING id",
+        )
+        .bind(peer.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO user_remote_dm_channel_memberships (
+                user_name, user_host, remote_dm_channel_host,
+                remote_dm_channel_id, role, announced, remote_created_at,
+                remote_updated_at
+            )
+            VALUES ($1, $2, $3, $4, 'member', FALSE, NOW(), NOW())",
+        )
+        .bind(&ana.name)
+        .bind(ana.host.as_str())
+        .bind(peer.as_str())
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let owner_ref = TextChannelOwnerRef::new(
+            peer.clone(),
+            TextChannelOwner::DmChannel(id.into()),
+        );
+
+        for announced in [false, true] {
+            if announced {
+                sqlx::query(
+                    "UPDATE user_remote_dm_channel_memberships
+                    SET announced = TRUE",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            let hosts = get_remote_hosts_for_user(&pool, &ana).await.unwrap();
+            assert_eq!(hosts.contains(&peer), announced);
+            let users = get_local_users_with_memberships_on(&pool, &peer)
+                .await
+                .unwrap();
+            assert_eq!(users.contains(&ana), announced);
+            let owner_refs =
+                get_remote_owner_refs_for_user(&pool, &ana).await.unwrap();
+            assert_eq!(owner_refs.contains(&owner_ref), announced);
+            let members =
+                get_remote_members_of(&pool, &owner_ref).await.unwrap();
+            assert_eq!(members.contains(&ana), announced);
+        }
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    fn sorted_owners(
+        mut owners: Vec<TextChannelOwner>,
+    ) -> Vec<TextChannelOwner> {
+        owners.sort_by_key(|owner| match owner {
+            TextChannelOwner::Server(id) => id.as_uuid(),
+            TextChannelOwner::DmChannel(id) => id.as_uuid(),
+        });
+        owners
+    }
 }
