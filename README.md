@@ -119,10 +119,10 @@ Create your local config from the example:
 cp runelink-server/config.example.toml runelink-server/config.toml
 ```
 
-Single-server config syntax:
+Single-host config syntax:
 
 ```toml
-[[servers]]
+[[hosts]]
 public_host = "localhost"
 public_port = 7000
 secure = false
@@ -134,7 +134,7 @@ If you are running behind a TLS reverse proxy, keep the public host/port in
 `public_host` + `public_port`, and bind the backend locally:
 
 ```toml
-[[servers]]
+[[hosts]]
 public_host = "example.com"
 public_port = 7000
 secure = true
@@ -163,7 +163,7 @@ Start the server:
 cargo run
 ```
 
-If your config contains multiple `[[servers]]` entries, `runelink-server` will infer cluster mode and start multiple server instances in one process.
+If your config contains multiple `[[hosts]]` entries, `runelink-server` will infer cluster mode and start multiple hosts in one process.
 
 Only one `runelink-server` process may use a database at a time. When upgrading, stop the old process before starting the new one.
 

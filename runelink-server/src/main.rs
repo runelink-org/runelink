@@ -7,7 +7,7 @@ use tokio::{net::TcpListener, sync::RwLock, task::JoinSet};
 
 use crate::{
     actors::{ActorCtx, Actors},
-    config::ServerConfig,
+    config::HostConfig,
     key_manager::KeyManager,
     peer_policy::PeerPolicy,
     state::AppState,
@@ -56,12 +56,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_path = std::env::var("RUNELINK_CONFIG")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from("config.toml"));
-    let server_configs = ServerConfig::from_toml_file(&config_path)?;
+    let host_configs = HostConfig::from_toml_file(&config_path)?;
 
-    if server_configs.len() > 1 {
+    if host_configs.len() > 1 {
         log::info!(
             "Cluster mode inferred from config: starting {} hosts",
-            server_configs.len()
+            host_configs.len()
         );
     } else {
         log::info!("Starting a single host");
@@ -69,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut join_set = JoinSet::new();
 
-    for config in server_configs {
+    for config in host_configs {
         let config = Arc::new(config);
         let db_pool = Arc::new(db::get_pool(&config).await?);
 

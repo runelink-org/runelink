@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    actors::Actors, config::ServerConfig, db::DbPool, key_manager::KeyManager,
+    actors::Actors, config::HostConfig, db::DbPool, key_manager::KeyManager,
     peer_policy::PeerPolicy, presence::Presence, ws,
 };
 
@@ -12,7 +12,7 @@ pub type JwksCache = std::collections::HashMap<
 
 #[derive(Clone, Debug)]
 pub struct AppState {
-    pub config: Arc<ServerConfig>,
+    pub config: Arc<HostConfig>,
     pub db_pool: Arc<DbPool>,
     pub http_client: reqwest::Client,
     pub peer_policy: PeerPolicy,
