@@ -11,7 +11,12 @@ use crate::{
     },
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
-        ServerChannelRef, TextChannelId, TextChannelRef,
+        ServerChannelRef, TextChannelId, TextChannelOwner, TextChannelRef,
+    },
+    dm_channel::{
+        DmChannel, DmChannelId, DmChannelMember, DmChannelMembership,
+        DmChannelRef, DmChannelRole, DmChannelUpdate, FullDmChannelMembership,
+        NewDmChannel, NewDmChannelMembership,
     },
     host::Host,
     message::{Message, MessageId, MessageRef, NewMessage},
@@ -169,6 +174,33 @@ pub enum ClientWsRequest {
     MessagesDelete {
         message_ref: MessageRef,
     },
+    /// Create a DM channel with the authenticated user on `target_host`,
+    /// which defaults to their home host.
+    DmChannelsCreate {
+        new_dm_channel: NewDmChannel,
+        target_host: Option<Host>,
+    },
+    DmChannelsGetById {
+        dm_channel_ref: DmChannelRef,
+    },
+    DmChannelsUpdate {
+        dm_channel_ref: DmChannelRef,
+        dm_channel_update: DmChannelUpdate,
+    },
+    /// The DM channels a user is in, which only they may list.
+    DmMembershipsGetByUser {
+        user_ref: UserRef,
+    },
+    DmMembershipsGetMembersByDmChannel {
+        dm_channel_ref: DmChannelRef,
+    },
+    DmMembershipsUpsert {
+        new_membership: NewDmChannelMembership,
+    },
+    DmMembershipsDelete {
+        dm_channel_ref: DmChannelRef,
+        user_ref: UserRef,
+    },
     /// Chooses the authenticated user's presence status.
     PresenceStatusUpdate {
         status: ChosenPresenceStatus,
@@ -232,6 +264,17 @@ impl ClientWsRequest {
             | Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
+            Self::DmChannelsCreate { .. } => Capability::DmChannelsCreate,
+            Self::DmChannelsGetById { .. } => Capability::DmChannelsRead,
+            Self::DmChannelsUpdate { .. } => Capability::DmChannelsUpdate,
+            Self::DmMembershipsGetByUser { .. }
+            | Self::DmMembershipsGetMembersByDmChannel { .. } => {
+                Capability::DmMembershipsRead
+            }
+            Self::DmMembershipsUpsert { .. }
+            | Self::DmMembershipsDelete { .. } => {
+                Capability::DmMembershipsWrite
+            }
             Self::PresenceStatusUpdate { .. } => Capability::PresenceStatus,
             Self::PresenceTypingUpdate { .. } => Capability::PresenceTyping,
         }
@@ -336,6 +379,27 @@ impl ClientWsRequest {
             Self::MessagesDelete { .. } => {
                 matches!(reply, Reply::MessagesDelete(_))
             }
+            Self::DmChannelsCreate { .. } => {
+                matches!(reply, Reply::DmChannelsCreate(_))
+            }
+            Self::DmChannelsGetById { .. } => {
+                matches!(reply, Reply::DmChannelsGetById(_))
+            }
+            Self::DmChannelsUpdate { .. } => {
+                matches!(reply, Reply::DmChannelsUpdate(_))
+            }
+            Self::DmMembershipsGetByUser { .. } => {
+                matches!(reply, Reply::DmMembershipsGetByUser(_))
+            }
+            Self::DmMembershipsGetMembersByDmChannel { .. } => {
+                matches!(reply, Reply::DmMembershipsGetMembersByDmChannel(_))
+            }
+            Self::DmMembershipsUpsert { .. } => {
+                matches!(reply, Reply::DmMembershipsUpsert(_))
+            }
+            Self::DmMembershipsDelete { .. } => {
+                matches!(reply, Reply::DmMembershipsDelete)
+            }
             Self::PresenceStatusUpdate { .. } => {
                 matches!(reply, Reply::PresenceStatusUpdate)
             }
@@ -387,6 +451,13 @@ pub enum ClientWsReply {
     MessagesGetByTextChannel(Vec<Message>),
     MessagesGetById(Message),
     MessagesDelete(Message),
+    DmChannelsCreate(DmChannel),
+    DmChannelsGetById(DmChannel),
+    DmChannelsUpdate(DmChannel),
+    DmMembershipsGetByUser(Vec<DmChannelMembership>),
+    DmMembershipsGetMembersByDmChannel(Vec<DmChannelMember>),
+    DmMembershipsUpsert(FullDmChannelMembership),
+    DmMembershipsDelete,
     PresenceStatusUpdate,
     PresenceTypingUpdate,
 }
@@ -478,6 +549,31 @@ pub enum FederationWsRequest {
     MessagesDelete {
         message_id: MessageId,
     },
+    /// Create a DM channel on this host with the delegated user.
+    DmChannelsCreate(NewDmChannel),
+    DmChannelsGetById {
+        dm_channel_id: DmChannelId,
+    },
+    DmChannelsUpdate {
+        dm_channel_id: DmChannelId,
+        dm_channel_update: DmChannelUpdate,
+    },
+    DmMembershipsGetMembersByDmChannel {
+        dm_channel_id: DmChannelId,
+    },
+    DmMembershipsUpsert {
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+        role: DmChannelRole,
+    },
+    DmMembershipsDelete {
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+    },
+    /// Memberships of the receiving host's users in a DM channel on the
+    /// sending host, for it to keep before the DM channel's host announces
+    /// them. Its reply confirms that it did.
+    DmMembershipsCache(Vec<DmChannelMembership>),
     /// The presence statuses of the users who share a server on this host
     /// with the delegated user, leaving out offline users, or of those who
     /// share one of the given servers, including offline users.
@@ -526,6 +622,15 @@ impl FederationWsRequest {
             | Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
+            Self::DmChannelsCreate(_) => Capability::DmChannelsCreate,
+            Self::DmChannelsGetById { .. } => Capability::DmChannelsRead,
+            Self::DmChannelsUpdate { .. } => Capability::DmChannelsUpdate,
+            Self::DmMembershipsGetMembersByDmChannel { .. } => {
+                Capability::DmMembershipsRead
+            }
+            Self::DmMembershipsUpsert { .. }
+            | Self::DmMembershipsDelete { .. }
+            | Self::DmMembershipsCache(_) => Capability::DmMembershipsWrite,
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
             Self::PresenceTypingGet => Capability::PresenceTyping,
         }
@@ -565,6 +670,13 @@ pub enum FederationWsReply {
     MessagesGetByTextChannel(Vec<Message>),
     MessagesGetById(Message),
     MessagesDelete(Message),
+    DmChannelsCreate(DmChannel),
+    DmChannelsGetById(DmChannel),
+    DmChannelsUpdate(DmChannel),
+    DmMembershipsGetMembersByDmChannel(Vec<DmChannelMember>),
+    DmMembershipsUpsert(FullDmChannelMembership),
+    DmMembershipsDelete,
+    DmMembershipsCache,
     PresenceStatusesGet(Vec<UserPresenceStatus>),
     PresenceTypingGet(TypingSnapshot),
 }
@@ -606,6 +718,12 @@ impl FederationWsReply {
             Self::MessagesGetAll(list)
             | Self::MessagesGetByServer(list)
             | Self::MessagesGetByTextChannel(list) => messages(list),
+            Self::DmChannelsCreate(dm_channel)
+            | Self::DmChannelsGetById(dm_channel)
+            | Self::DmChannelsUpdate(dm_channel) => dm_channel.host == *host,
+            Self::DmMembershipsUpsert(membership) => {
+                membership.dm_channel.host == *host
+            }
             // Peers answer for their own users only.
             Self::UsersGetByRef(user) => user.host == *host,
             // Peers answer for their own users and channels.
@@ -625,7 +743,10 @@ impl FederationWsReply {
             | Self::MembershipsGetMembersByServer(_)
             | Self::MembershipsGetByUserAndServer(_)
             | Self::ServersDelete
-            | Self::ChannelsDelete => true,
+            | Self::ChannelsDelete
+            | Self::DmMembershipsGetMembersByDmChannel(_)
+            | Self::DmMembershipsDelete
+            | Self::DmMembershipsCache => true,
         }
     }
 }
@@ -653,6 +774,15 @@ pub enum ClientWsUpdate {
         channel_id: ServerChannelId,
     },
     MessageUpserted(Message),
+    DmChannelUpserted(DmChannel),
+    DmChannelDeleted {
+        dm_channel_ref: DmChannelRef,
+    },
+    DmMembershipUpserted(FullDmChannelMembership),
+    DmMembershipDeleted {
+        dm_channel_ref: DmChannelRef,
+        user_ref: UserRef,
+    },
     /// Another user's presence status.
     PresenceStatusUpdated(UserPresenceStatus),
     /// The presence status the authenticated user chose.
@@ -681,6 +811,13 @@ impl ClientWsUpdate {
                 Capability::ChannelsEvents
             }
             Self::MessageUpserted(_) => Capability::MessagesEvents,
+            Self::DmChannelUpserted(_) | Self::DmChannelDeleted { .. } => {
+                Capability::DmChannelsEvents
+            }
+            Self::DmMembershipUpserted(_)
+            | Self::DmMembershipDeleted { .. } => {
+                Capability::DmMembershipsEvents
+            }
             Self::PresenceStatusUpdated(_)
             | Self::ChosenPresenceStatusUpdated { .. } => {
                 Capability::PresenceStatus
@@ -708,10 +845,20 @@ pub enum FederationWsUpdate {
         server_ref: ServerRef,
         channel_id: ServerChannelId,
     },
-    /// A message in a text channel of the server on the message's host.
+    /// A message, with the owner of its text channel on the message's host.
     MessageUpserted {
-        server_id: ServerId,
+        #[serde(flatten)]
+        owner: TextChannelOwner,
         message: Message,
+    },
+    DmChannelUpserted(DmChannel),
+    DmChannelDeleted {
+        dm_channel_ref: DmChannelRef,
+    },
+    DmMembershipUpserted(FullDmChannelMembership),
+    DmMembershipDeleted {
+        dm_channel_ref: DmChannelRef,
+        user_ref: UserRef,
     },
     RemoteUserDeleted {
         user_ref: UserRef,
@@ -743,6 +890,14 @@ impl FederationWsUpdate {
             Self::ServerUpserted(server) => &server.host,
             Self::ChannelUpserted(channel) => &channel.host,
             Self::MessageUpserted { message, .. } => &message.host,
+            Self::DmChannelUpserted(dm_channel) => &dm_channel.host,
+            Self::DmChannelDeleted { dm_channel_ref }
+            | Self::DmMembershipDeleted { dm_channel_ref, .. } => {
+                &dm_channel_ref.host
+            }
+            Self::DmMembershipUpserted(membership) => {
+                &membership.dm_channel.host
+            }
             Self::RemoteUserDeleted { user_ref }
             | Self::PresenceStatusUpdated(UserPresenceStatus {
                 user_ref,
@@ -771,6 +926,13 @@ impl FederationWsUpdate {
                 Capability::ChannelsEvents
             }
             Self::MessageUpserted { .. } => Capability::MessagesEvents,
+            Self::DmChannelUpserted(_) | Self::DmChannelDeleted { .. } => {
+                Capability::DmChannelsEvents
+            }
+            Self::DmMembershipUpserted(_)
+            | Self::DmMembershipDeleted { .. } => {
+                Capability::DmMembershipsEvents
+            }
             Self::PresenceStatusUpdated(_)
             | Self::PresenceStatusesRelayed(_) => Capability::PresenceStatus,
             Self::PresenceTypingUpdated(_) | Self::PresenceTypingRelayed(_) => {
@@ -947,7 +1109,7 @@ mod tests {
                 user_ref: user_ref.clone(),
             },
             FederationWsUpdate::MessageUpserted {
-                server_id: ServerId::new(),
+                owner: TextChannelOwner::Server(ServerId::new()),
                 message: message(&a),
             },
             // Owned by the channel's host, whoever is typing
@@ -1099,6 +1261,55 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn message_updates_name_exactly_one_text_channel_owner() {
+        let message = message(&host("a.example"));
+        let message_json = serde_json::to_value(&message).unwrap();
+        let server_id = ServerId::new();
+        let dm_channel_id = DmChannelId::new();
+        for (owner, field, id) in [
+            (
+                TextChannelOwner::Server(server_id),
+                "server_id",
+                server_id.as_uuid(),
+            ),
+            (
+                TextChannelOwner::DmChannel(dm_channel_id),
+                "dm_channel_id",
+                dm_channel_id.as_uuid(),
+            ),
+        ] {
+            let update = FederationWsUpdate::MessageUpserted {
+                owner,
+                message: message.clone(),
+            };
+            let wire = serde_json::json!({
+                "type": "message_upserted",
+                "data": { field: id.to_string(), "message": message_json }
+            });
+            assert_eq!(serde_json::to_value(&update).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<FederationWsUpdate>(wire).unwrap(),
+                update
+            );
+        }
+        for data in [
+            serde_json::json!({ "message": message_json }),
+            serde_json::json!({
+                "server_id": server_id.as_uuid().to_string(),
+                "dm_channel_id": dm_channel_id.as_uuid().to_string(),
+                "message": message_json,
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<FederationWsUpdate>(
+                    serde_json::json!({ "type": "message_upserted", "data": data })
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

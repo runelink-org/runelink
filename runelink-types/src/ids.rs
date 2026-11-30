@@ -31,6 +31,12 @@ pub struct MessageId(Uuid);
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx", sqlx(transparent))]
+pub struct DmChannelId(Uuid);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId(Uuid);
 
 #[repr(transparent)]
@@ -49,6 +55,7 @@ pub type ServerRef = ResourceRef<ServerId>;
 pub type ServerChannelRef = ResourceRef<ServerChannelId>;
 pub type TextChannelRef = ResourceRef<TextChannelId>;
 pub type MessageRef = ResourceRef<MessageId>;
+pub type DmChannelRef = ResourceRef<DmChannelId>;
 
 impl<Id> ResourceRef<Id> {
     pub fn new(host: Host, id: Id) -> Self {
@@ -102,6 +109,16 @@ impl MessageId {
     }
 }
 
+impl DmChannelId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
 impl RequestId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
@@ -146,6 +163,12 @@ impl Default for MessageId {
     }
 }
 
+impl Default for DmChannelId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for RequestId {
     fn default() -> Self {
         Self::new()
@@ -177,6 +200,12 @@ impl From<Uuid> for TextChannelId {
 }
 
 impl From<Uuid> for MessageId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl From<Uuid> for DmChannelId {
     fn from(value: Uuid) -> Self {
         Self(value)
     }
@@ -214,6 +243,12 @@ impl From<TextChannelId> for Uuid {
 
 impl From<MessageId> for Uuid {
     fn from(value: MessageId) -> Self {
+        value.0
+    }
+}
+
+impl From<DmChannelId> for Uuid {
+    fn from(value: DmChannelId) -> Self {
         value.0
     }
 }
@@ -278,6 +313,18 @@ impl fmt::Debug for MessageId {
     }
 }
 
+impl fmt::Display for DmChannelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Debug for DmChannelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -327,6 +374,14 @@ impl FromStr for TextChannelId {
 }
 
 impl FromStr for MessageId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+}
+
+impl FromStr for DmChannelId {
     type Err = uuid::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {

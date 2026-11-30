@@ -1,13 +1,14 @@
 //! The user actor: creating and deleting one user's record. It stops once it
 //! has had nothing to do for a while.
 //!
-//! A user actor may wait on server actors, to remove the user's memberships
-//! before the user, but server actors never wait on user actors.
+//! A user actor may wait on owner actors, to remove the user's memberships
+//! before the user, but owner actors never wait on user actors.
 
 use std::time::Duration;
 
 use runelink_types::{
-    server::{ServerRef, ServerRole},
+    channel::TextChannelOwner,
+    host::Host,
     user::{NewUser, User, UserRef},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -15,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::{Actors, Envelope, MAILBOX_CAPACITY, UserMailbox};
 use crate::{
-    auth::{Authorization, Facts},
+    auth::{Authorization, Facts, Role},
     auth_service::NAME_REUSE_DELAY,
     db::DbPool,
     error::{ApiError, ApiResult},
@@ -90,8 +91,8 @@ pub(super) fn spawn(actors: Actors, user_ref: UserRef) -> UserMailbox {
     mailbox
 }
 
-/// User actors know no server's members, so requirements on them stay at the
-/// edge and fail here.
+/// User actors know no server's or DM channel's members, so requirements on
+/// them stay at the edge and fail here.
 struct UserFacts<'a> {
     db_pool: &'a DbPool,
 }
@@ -101,11 +102,12 @@ impl Facts for UserFacts<'_> {
         queries::users::find_by_ref(self.db_pool, user_ref.clone()).await
     }
 
-    async fn server_role(
+    async fn role(
         &mut self,
-        _server_ref: &ServerRef,
+        _host: &Host,
+        _owner: TextChannelOwner,
         _user_ref: &UserRef,
-    ) -> ApiResult<Option<ServerRole>> {
+    ) -> ApiResult<Option<Role>> {
         Ok(None)
     }
 }
@@ -180,10 +182,11 @@ async fn execute(
     }
 }
 
-/// Remove the user's memberships through their servers' actors, then the user.
-/// The database refuses to delete a user who still has memberships, so one
-/// added meanwhile is removed on the next attempt rather than bypassing its
-/// server actor.
+/// Remove the user's memberships through their servers' and DM channels'
+/// actors, then the user. The database refuses to delete a user who still has
+/// memberships, so one added meanwhile is removed on the next attempt rather
+/// than bypassing its owner's actor. One-to-one DM channels keep their other
+/// member.
 async fn delete(actors: &Actors, user_ref: &UserRef) -> ApiResult<()> {
     let ctx = &actors.ctx;
     for _ in 0..DELETE_ATTEMPTS {
@@ -206,6 +209,24 @@ async fn delete(actors: &Actors, user_ref: &UserRef) -> ApiResult<()> {
                 Err(error) => return Err(error),
             }
         }
+        let dm_channel_ids = queries::dm_channels::get_local_ids_for_user(
+            &*ctx.db_pool,
+            user_ref,
+        )
+        .await?;
+        for dm_channel_id in dm_channel_ids {
+            match actors
+                .delete_dm_membership(
+                    dm_channel_id,
+                    user_ref.clone(),
+                    Authorization::host(),
+                )
+                .await
+            {
+                Ok(()) | Err(ApiError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
         match queries::users::delete(
             &ctx.db_pool,
             user_ref.clone(),
@@ -218,6 +239,6 @@ async fn delete(actors: &Actors, user_ref: &UserRef) -> ApiResult<()> {
         }
     }
     Err(ApiError::Conflict(
-        "The user keeps joining servers; try again later".into(),
+        "The user keeps joining servers or DM channels; try again later".into(),
     ))
 }

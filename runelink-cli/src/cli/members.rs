@@ -1,6 +1,7 @@
 use runelink_client::requests;
 use runelink_types::{
     ServerMember,
+    dm_channel::DmChannelRole,
     server::{NewServerMembership, ServerId, ServerRef, ServerRole},
     user::UserRef,
 };
@@ -74,6 +75,15 @@ impl From<RoleArg> for ServerRole {
         match role {
             RoleArg::Member => ServerRole::Member,
             RoleArg::Admin => ServerRole::Admin,
+        }
+    }
+}
+
+impl From<RoleArg> for DmChannelRole {
+    fn from(role: RoleArg) -> Self {
+        match role {
+            RoleArg::Member => DmChannelRole::Member,
+            RoleArg::Admin => DmChannelRole::Admin,
         }
     }
 }

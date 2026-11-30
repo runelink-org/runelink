@@ -5,6 +5,7 @@ use crate::error::Result;
 
 pub mod auth;
 pub mod channels;
+pub mod dm_channels;
 pub mod generic;
 pub mod memberships;
 pub mod messages;

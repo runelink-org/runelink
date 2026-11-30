@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod capability;
 pub mod channel;
+pub mod dm_channel;
 pub mod edit;
 pub mod host;
 pub mod ids;
@@ -14,6 +15,7 @@ pub mod ws;
 pub use auth::*;
 pub use capability::*;
 pub use channel::*;
+pub use dm_channel::*;
 pub use host::*;
 pub use ids::*;
 pub use message::*;

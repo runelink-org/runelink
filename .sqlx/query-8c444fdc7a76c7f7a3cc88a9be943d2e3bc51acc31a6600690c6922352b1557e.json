@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cached_remote_dm_channels\n        SET title = $3, remote_updated_at = $4, synced_at = NOW()\n        WHERE host = $1 AND id = $2 AND remote_updated_at <= $4\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c444fdc7a76c7f7a3cc88a9be943d2e3bc51acc31a6600690c6922352b1557e"
+}

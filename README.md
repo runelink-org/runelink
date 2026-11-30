@@ -23,6 +23,7 @@ Public instance and web client: [**runelink.chat**](https://runelink.chat).
 - **User**: an account on exactly one host (your **home host**).
 - **Server**: a workspace/community that "lives on" some host.
 - **Channel**: a room inside a server.
+- **DM channel**: a one-to-one or group conversation outside of servers, which also lives on some host.
 
 ## Repository layout
 
@@ -41,7 +42,8 @@ RuneLink separates **user authentication** from **server-to-server federation**:
 - When a home host needs to interact with a remote host, it uses **server-to-server requests** authenticated with **short-lived JWTs**.
 - Remote hosts validate those JWTs by discovering public keys via **JWKS** published at `/.well-known/jwks.json`.
 - A host refuses to connect to peers at loopback, private, or link-local addresses, unless its own `public_host` is itself one of those or resolves only to those, as in local development.
-- Every server, channel, and message is owned by one host, and is identified by that host together with an ID that is only unique on it. Resources and references to them include the host unless it's implied, such as in requests sent to the owning host itself, and hosts only accept updates and replies from a peer about that peer's own resources.
+- Every server, channel, DM channel, and message is owned by one host, and is identified by that host together with an ID that is only unique on it. Resources and references to them include the host unless it's implied, such as in requests sent to the owning host itself, and hosts only accept updates and replies from a peer about that peer's own resources.
+- Only the members of a DM channel can read its messages, not host admins. A one-to-one DM channel can only be owned by the home host of one of its two users.
 - A user's presence status (online, do not disturb, or offline, which invisible users also appear as) is decided only by their home host, which sends it to the hosts of the servers the user is in. Those hosts cache it in memory and send it on to the users who share one of their servers, through those users' home hosts.
 - Typing indicators take the same path, from a user's home host to the hosts of the channels they are typing in, which send them on to their servers' members.
 
@@ -130,6 +132,8 @@ database_url = "postgres://postgres:postgres@localhost/runelink"
 key_dir = "/home/your-user/.local/share/runelink/keys/localhost/7000"
 ```
 
+Optionally, `max_group_dm_members` (1024 by default) limits the members of group DM channels on the host.
+
 If you are running behind a TLS reverse proxy, keep the public host/port in
 `public_host` + `public_port`, and bind the backend locally:
 
@@ -175,9 +179,9 @@ curl "http://localhost:7000/ping"
 
 ## Roadmap (high level)
 
-- Direct messages: user-to-user direct messages and group chats.
 - Message notifications.
 - Calls: group audio + video calls with WebRTC.
+- Attachments: files and images shared in messages.
 - For more detailed and up-to-date plans, see the [project board](https://github.com/orgs/runelink-org/projects/1).
 
 ## Contributing

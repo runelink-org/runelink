@@ -2,6 +2,9 @@
 
 use axum::http::HeaderMap;
 use runelink_types::{
+    channel::TextChannelOwner,
+    dm_channel::{DmChannelRef, DmChannelRole},
+    host::Host,
     server::{ServerMembership, ServerRef, ServerRole},
     user::{User, UserRef},
 };
@@ -70,6 +73,10 @@ pub enum Requirement {
     ServerMember(ServerRef),
     /// Must be an admin of the referenced server.
     ServerAdmin(ServerRef),
+    /// Must be a member of the referenced DM channel.
+    DmChannelMember(DmChannelRef),
+    /// Must be an admin of the referenced group DM channel.
+    DmChannelAdmin(DmChannelRef),
     /// A requirement that will always be satisfied.
     Always,
     /// A requirement that will never be satisfied.
@@ -138,24 +145,56 @@ impl Requirement {
                 }
             }
 
-            // The owning host checks roles in its own servers, and requests
-            // for a remote server are forwarded to it.
-            Requirement::ServerMember(server_ref)
-            | Requirement::ServerAdmin(server_ref)
-                if config.locality(&server_ref.host).is_remote() => {}
-
             Requirement::ServerMember(server_ref) => {
-                let role = auth.server_role(facts, server_ref).await?;
-                if role.is_none() {
-                    return Ok(Some("Server member only".into()));
-                }
+                let owner = TextChannelOwner::Server(server_ref.id);
+                return auth
+                    .check_role(
+                        config,
+                        facts,
+                        &server_ref.host,
+                        owner,
+                        Role::Member,
+                    )
+                    .await;
             }
 
             Requirement::ServerAdmin(server_ref) => {
-                let role = auth.server_role(facts, server_ref).await?;
-                if role != Some(ServerRole::Admin) {
-                    return Ok(Some("Server admin only".into()));
-                }
+                let owner = TextChannelOwner::Server(server_ref.id);
+                return auth
+                    .check_role(
+                        config,
+                        facts,
+                        &server_ref.host,
+                        owner,
+                        Role::Admin,
+                    )
+                    .await;
+            }
+
+            Requirement::DmChannelMember(dm_channel_ref) => {
+                let owner = TextChannelOwner::DmChannel(dm_channel_ref.id);
+                return auth
+                    .check_role(
+                        config,
+                        facts,
+                        &dm_channel_ref.host,
+                        owner,
+                        Role::Member,
+                    )
+                    .await;
+            }
+
+            Requirement::DmChannelAdmin(dm_channel_ref) => {
+                let owner = TextChannelOwner::DmChannel(dm_channel_ref.id);
+                return auth
+                    .check_role(
+                        config,
+                        facts,
+                        &dm_channel_ref.host,
+                        owner,
+                        Role::Admin,
+                    )
+                    .await;
             }
 
             Requirement::Always => {
@@ -213,12 +252,48 @@ pub trait Facts: Send {
         user_ref: &UserRef,
     ) -> impl Future<Output = ApiResult<Option<User>>> + Send;
 
-    /// The user's role in a server, if they are a member.
-    fn server_role(
+    /// The user's role in a server or local DM channel, if they are a
+    /// member.
+    fn role(
         &mut self,
-        server_ref: &ServerRef,
+        host: &Host,
+        owner: TextChannelOwner,
         user_ref: &UserRef,
-    ) -> impl Future<Output = ApiResult<Option<ServerRole>>> + Send;
+    ) -> impl Future<Output = ApiResult<Option<Role>>> + Send;
+}
+
+/// A member's role in a server or DM channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+
+impl From<ServerRole> for Role {
+    fn from(role: ServerRole) -> Self {
+        match role {
+            ServerRole::Member => Self::Member,
+            ServerRole::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<DmChannelRole> for Role {
+    fn from(role: DmChannelRole) -> Self {
+        match role {
+            DmChannelRole::Member => Self::Member,
+            DmChannelRole::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<Role> for DmChannelRole {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Member => Self::Member,
+            Role::Admin => Self::Admin,
+        }
+    }
 }
 
 /// Who a request acts for and what it was authorized with, so that the
@@ -258,16 +333,46 @@ impl Authorization {
         }
     }
 
-    /// The requesting user's role in a server, if they are a member.
-    async fn server_role(
+    /// Check that the requesting user has at least `needed` in an owner. The
+    /// owning host checks roles in its own servers and DM channels, and
+    /// requests for remote ones are forwarded to it.
+    async fn check_role(
         &self,
+        config: &HostConfig,
         facts: &mut impl Facts,
-        server_ref: &ServerRef,
-    ) -> ApiResult<Option<ServerRole>> {
-        match &self.user_ref {
-            Some(user_ref) => facts.server_role(server_ref, user_ref).await,
-            None => Ok(None),
+        host: &Host,
+        owner: TextChannelOwner,
+        needed: Role,
+    ) -> ApiResult<Option<String>> {
+        if config.locality(host).is_remote() {
+            return Ok(None);
         }
+        let role = match &self.user_ref {
+            Some(user_ref) => facts.role(host, owner, user_ref).await?,
+            None => None,
+        };
+        let holds = match needed {
+            Role::Member => role.is_some(),
+            Role::Admin => role == Some(Role::Admin),
+        };
+        if holds {
+            return Ok(None);
+        }
+        let owner = match owner {
+            TextChannelOwner::Server(_) => "Server",
+            TextChannelOwner::DmChannel(_) => "DM channel",
+        };
+        let needed = match needed {
+            Role::Member => "member",
+            Role::Admin => "admin",
+        };
+        Ok(Some(format!("{owner} {needed} only")))
+    }
+
+    /// Also require `requirement`, for checks that depend on an actor's state.
+    pub fn and(mut self, requirement: Requirement) -> Self {
+        self.requirement = and!(self.requirement, requirement);
+        self
     }
 
     /// Check the requirement, failing with an auth error if it does not hold.
@@ -304,11 +409,24 @@ impl Facts for DbFacts<'_> {
         Ok(self.user.clone().flatten())
     }
 
-    async fn server_role(
+    async fn role(
         &mut self,
-        server_ref: &ServerRef,
+        host: &Host,
+        owner: TextChannelOwner,
         user_ref: &UserRef,
-    ) -> ApiResult<Option<ServerRole>> {
+    ) -> ApiResult<Option<Role>> {
+        let server_id = match owner {
+            TextChannelOwner::Server(server_id) => server_id,
+            TextChannelOwner::DmChannel(dm_channel_id) => {
+                let role = queries::dm_channels::find_role(
+                    &*self.state.db_pool,
+                    dm_channel_id,
+                    user_ref,
+                )
+                .await?;
+                return Ok(role.map(Role::from));
+            }
+        };
         if self.memberships.is_none() {
             let memberships =
                 queries::memberships::get_by_user(self.state, user_ref.clone())
@@ -319,10 +437,10 @@ impl Facts for DbFacts<'_> {
             memberships
                 .iter()
                 .find(|membership| {
-                    membership.server.id == server_ref.id
-                        && membership.server.host == server_ref.host
+                    membership.server.id == server_id
+                        && membership.server.host == *host
                 })
-                .map(|membership| membership.role)
+                .map(|membership| membership.role.into())
         }))
     }
 }

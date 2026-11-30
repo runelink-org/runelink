@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE user_remote_dm_channel_memberships m SET announced = TRUE\n        FROM cached_remote_dm_channels d\n        WHERE m.remote_dm_channel_host = $1 AND m.remote_dm_channel_id = $2\n            AND d.host = m.remote_dm_channel_host\n            AND d.id = m.remote_dm_channel_id\n            AND m.remote_created_at = d.remote_created_at\n            AND NOT m.announced\n        RETURNING m.user_name, m.user_host AS \"user_host: Host\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_remote_dm_channel_memberships",
+            "name": "user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_host: Host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_remote_dm_channel_memberships",
+            "name": "user_host"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c2efe16296869869320a6ba830add0cb7174eea50315960e996943a35429a3e9"
+}
