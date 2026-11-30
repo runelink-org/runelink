@@ -3,8 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    channel::{TextChannelId, TextChannelRef},
-    server::ServerId,
+    channel::{TextChannelId, TextChannelOwner, TextChannelRef},
     user::UserRef,
 };
 
@@ -57,8 +56,9 @@ pub struct UserPresenceStatus {
     pub status: PresenceStatus,
 }
 
-/// A user's presence status, sent by a server's host to the users on the
-/// receiving host who share one of its servers with them.
+/// A user's presence status, sent by a server's or DM channel's host to the
+/// users on the receiving host who share one of its servers or DM channels
+/// with them.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayedPresenceStatus {
     pub user_ref: UserRef,
@@ -67,7 +67,7 @@ pub struct RelayedPresenceStatus {
 }
 
 /// The users typing in a text channel, sent by its host to the members of
-/// its server. A newer list replaces an older one.
+/// its server or DM channel. A newer list replaces an older one.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelTyping {
     pub text_channel_ref: TextChannelRef,
@@ -82,21 +82,25 @@ pub struct UserTyping {
     pub text_channel_ids: Vec<TextChannelId>,
 }
 
-/// The users typing in a text channel of a server on the sending host, for
-/// the members of that server on the receiving host.
+/// The users typing in a text channel on the sending host, with what owns
+/// the text channel there, for its members on the receiving host. On the
+/// wire the owner is flattened into exactly one of `server_id` or
+/// `dm_channel_id`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ServerChannelTyping {
-    pub server_id: ServerId,
+pub struct OwnedChannelTyping {
+    #[serde(flatten)]
+    pub owner: TextChannelOwner,
     pub typing: ChannelTyping,
 }
 
 /// What a host knows about typing that a peer should: the text channels on
 /// the peer that the host's users are typing in, and who is typing in the
-/// text channels of the host's servers that the peer's users are in.
+/// text channels of the host's servers and DM channels that the peer's users
+/// are in.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TypingSnapshot {
     pub users: Vec<UserTyping>,
-    pub channels: Vec<ServerChannelTyping>,
+    pub channels: Vec<OwnedChannelTyping>,
 }
 
 #[cfg(test)]

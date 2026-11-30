@@ -5,9 +5,9 @@
 //! stops typing in one. The user's home host forgets a connection's list once
 //! its heartbeat stops, merges the lists of the user's connections, and sends
 //! each channel's host the user's channels there. A channel's host sends the
-//! users typing in it to the members of its server whenever they change: to
-//! its own users directly, and to other hosts' users through their home
-//! hosts, which keep the lists for their users who connect later.
+//! users typing in it to the members of its server or DM channel whenever
+//! they change: to its own users directly, and to other hosts' users through
+//! their home hosts, which keep the lists for their users who connect later.
 //!
 //! Hosts send each other only changes, and trust what they heard over a
 //! connection that stayed up. Whenever a host connects to a peer, or one of
@@ -19,13 +19,14 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use log::warn;
 use runelink_types::{
     capability::Capability,
-    channel::{TextChannelId, TextChannelRef},
+    channel::{
+        TextChannelId, TextChannelOwner, TextChannelOwnerRef, TextChannelRef,
+    },
     host::Host,
     presence::{
-        ChannelTyping, MAX_TYPING_CHANNELS, ServerChannelTyping,
-        TYPING_TIMEOUT, TypingSnapshot, UserTyping,
+        ChannelTyping, MAX_TYPING_CHANNELS, OwnedChannelTyping, TYPING_TIMEOUT,
+        TypingSnapshot, UserTyping,
     },
-    server::{ServerId, ServerRef},
     user::UserRef,
     ws::{
         ClientWsUpdate, FederationWsReply, FederationWsRequest,
@@ -54,8 +55,8 @@ pub(super) struct Typing {
     local: HashMap<TextChannelId, Channel>,
     /// The local text channels each user is typing in.
     by_user: HashMap<UserRef, HashSet<TextChannelId>>,
-    /// The users typing in the text channels of remote servers that local
-    /// users are in, as their hosts last said.
+    /// The users typing in the text channels of remote servers and DM
+    /// channels that local users are in, as their hosts last said.
     remote: HashMap<TextChannelRef, Channel>,
     /// The latest request for what each peer knows, by its host.
     requests: HashMap<Host, TypingRequest>,
@@ -81,7 +82,7 @@ struct Connection {
 }
 
 struct Channel {
-    server_id: ServerId,
+    owner: TextChannelOwner,
     user_refs: HashSet<UserRef>,
 }
 
@@ -192,13 +193,14 @@ impl Typing {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        // Only hosts of the user's servers hear that they are typing. If
-        // they can't be looked up, the user's channels here still change.
+        // Only hosts of the user's servers and DM channels hear that they are
+        // typing. If they can't be looked up, the user's channels here still
+        // change.
         if channels
             .iter()
             .any(|channel| !state.config.locality(&channel.host).is_local())
         {
-            let hosts = queries::memberships::get_remote_server_hosts_for_user(
+            let hosts = queries::memberships::get_remote_hosts_for_user(
                 &*state.db_pool,
                 user_ref,
             )
@@ -284,9 +286,9 @@ impl Typing {
     }
 
     /// Replaces the local channels a user is typing in, leaving out those
-    /// that don't exist or aren't in their servers, and tells the members of
-    /// each server whose channels changed. A user said to be typing in too
-    /// many channels stops typing.
+    /// that don't exist or aren't in their servers or DM channels, and tells
+    /// the members of each server or DM channel whose channels changed. A
+    /// user said to be typing in too many channels stops typing.
     async fn apply(
         &mut self,
         state: &AppState,
@@ -300,21 +302,21 @@ impl Typing {
             );
         } else if !channels.is_empty() {
             let db_pool = &*state.db_pool;
-            let servers = queries::memberships::get_local_server_ids_for_user(
+            let owners = queries::memberships::get_local_owners_for_user(
                 db_pool, user_ref,
             )
             .await?
             .into_iter()
             .collect::<HashSet<_>>();
             let channels = channels.into_iter().collect::<Vec<_>>();
-            for (channel_id, server_id) in
-                queries::channels::get_server_ids_by_text_channels(
+            for (channel_id, owner) in
+                queries::channels::get_owners_by_text_channels(
                     db_pool, &channels,
                 )
                 .await?
             {
-                if servers.contains(&server_id) {
-                    typing.insert(channel_id, server_id);
+                if owners.contains(&owner) {
+                    typing.insert(channel_id, owner);
                 }
             }
         }
@@ -328,12 +330,12 @@ impl Typing {
                 changed.push(*channel_id);
             }
         }
-        for (&channel_id, &server_id) in &typing {
+        for (&channel_id, &owner) in &typing {
             if !previous.contains(&channel_id) {
                 self.local
                     .entry(channel_id)
                     .or_insert_with(|| Channel {
-                        server_id,
+                        owner,
                         user_refs: HashSet::new(),
                     })
                     .user_refs
@@ -351,8 +353,8 @@ impl Typing {
         Ok(())
     }
 
-    /// Sends who is typing in a local channel to the members of its server,
-    /// forgetting the channel once no one is.
+    /// Sends who is typing in a local channel to the members of its server or
+    /// DM channel, forgetting the channel once no one is.
     async fn fan_out(
         &mut self,
         state: &AppState,
@@ -361,15 +363,15 @@ impl Typing {
         let Some(channel) = self.local.get(&channel_id) else {
             return Ok(());
         };
-        let server_id = channel.server_id;
+        let owner = channel.owner;
         let typing = channel.typing(state.config.local_ref(channel_id));
         if channel.user_refs.is_empty() {
             self.local.remove(&channel_id);
         }
         let mut local = Vec::new();
         let mut hosts = HashSet::new();
-        for (member, _) in
-            queries::memberships::get_local_roles(&*state.db_pool, server_id)
+        for member in
+            queries::memberships::get_local_members_of(&*state.db_pool, owner)
                 .await?
         {
             if state.config.locality(&member.host).is_local() {
@@ -393,8 +395,8 @@ impl Typing {
                 .send_update_if_connected(
                     &host,
                     FederationWsUpdate::PresenceTypingRelayed(
-                        ServerChannelTyping {
-                            server_id,
+                        OwnedChannelTyping {
+                            owner,
                             typing: typing.clone(),
                         },
                     ),
@@ -404,22 +406,21 @@ impl Typing {
         Ok(())
     }
 
-    /// A server's host said who is typing in one of its channels.
+    /// A server's or DM channel's host said who is typing in one of its
+    /// channels.
     pub(super) async fn relayed(
         &mut self,
         state: &AppState,
-        server_id: ServerId,
+        owner: TextChannelOwner,
         typing: ChannelTyping,
     ) -> ApiResult<()> {
         let host = &typing.text_channel_ref.host;
-        let server_ref = ServerRef::new(host.clone(), server_id);
-        let members = queries::memberships::get_remote_server_members(
+        let members = queries::memberships::get_remote_members_of(
             &state.db_pool,
-            &server_ref,
+            &TextChannelOwnerRef::new(host.clone(), owner),
         )
-        .await?
-        .unwrap_or_default();
-        // Only for servers that local users are in
+        .await?;
+        // Only for servers and DM channels that local users are in
         if members.is_empty() {
             self.remote.remove(&typing.text_channel_ref);
             return Ok(());
@@ -441,7 +442,7 @@ impl Typing {
             self.remote.insert(
                 typing.text_channel_ref.clone(),
                 Channel {
-                    server_id,
+                    owner,
                     user_refs: typing.user_refs.iter().cloned().collect(),
                 },
             );
@@ -468,7 +469,8 @@ impl Typing {
         Ok(())
     }
 
-    /// Sends a new connection who is typing in the servers its user is in.
+    /// Sends a new connection who is typing in the servers and DM channels
+    /// its user is in.
     pub(super) async fn connected(
         &self,
         state: &AppState,
@@ -482,15 +484,13 @@ impl Typing {
             return Ok(());
         }
         let db_pool = &*state.db_pool;
-        let local_servers =
-            queries::memberships::get_local_server_ids_for_user(
-                db_pool, user_ref,
-            )
-            .await?
-            .into_iter()
-            .collect::<HashSet<_>>();
-        let remote_servers =
-            queries::memberships::get_remote_server_refs_for_user(
+        let local_owners =
+            queries::memberships::get_local_owners_for_user(db_pool, user_ref)
+                .await?
+                .into_iter()
+                .collect::<HashSet<_>>();
+        let remote_owners =
+            queries::memberships::get_remote_owner_refs_for_user(
                 db_pool, user_ref,
             )
             .await?
@@ -499,7 +499,7 @@ impl Typing {
         let local = self
             .local
             .iter()
-            .filter(|(_, channel)| local_servers.contains(&channel.server_id))
+            .filter(|(_, channel)| local_owners.contains(&channel.owner))
             .map(|(&channel_id, channel)| {
                 channel.typing(state.config.local_ref(channel_id))
             });
@@ -507,9 +507,9 @@ impl Typing {
             .remote
             .iter()
             .filter(|(channel_ref, channel)| {
-                remote_servers.contains(&ServerRef::new(
+                remote_owners.contains(&TextChannelOwnerRef::new(
                     channel_ref.host.clone(),
-                    channel.server_id,
+                    channel.owner,
                 ))
             })
             .map(|(channel_ref, channel)| channel.typing(channel_ref.clone()));
@@ -525,19 +525,30 @@ impl Typing {
         Ok(())
     }
 
-    /// A user joined a local server, or a local user joined a remote one.
-    /// They are sent who is typing in its channels, and the channels they
-    /// were already typing in there are checked again.
+    /// A user joined a local server or DM channel, or a local user joined a
+    /// remote one. They are sent who is typing in its channels, and the
+    /// channels they were already typing in there are checked again.
     pub(super) async fn joined(
         &mut self,
         state: &AppState,
         user_ref: &UserRef,
-        server_ref: &ServerRef,
+        owner_ref: &TextChannelOwnerRef,
     ) {
         let is_local_user = state.config.locality(&user_ref.host).is_local();
-        if state.config.locality(&server_ref.host).is_local() {
+        if state.config.locality(&owner_ref.host).is_local() {
+            // Not once they left again, which may have been handled first.
+            match queries::memberships::get_local_owners_for_user(
+                &*state.db_pool,
+                user_ref,
+            )
+            .await
+            {
+                Ok(owners) if owners.contains(&owner_ref.id) => {}
+                Ok(_) => return,
+                Err(error) => return log_failure(Err(error)),
+            }
             for (&channel_id, channel) in &self.local {
-                if channel.server_id != server_ref.id {
+                if channel.owner != owner_ref.id {
                     continue;
                 }
                 let typing = channel.typing(state.config.local_ref(channel_id));
@@ -556,8 +567,8 @@ impl Typing {
                         .send_update_if_connected(
                             &user_ref.host,
                             FederationWsUpdate::PresenceTypingRelayed(
-                                ServerChannelTyping {
-                                    server_id: server_ref.id,
+                                OwnedChannelTyping {
+                                    owner: owner_ref.id,
                                     typing,
                                 },
                             ),
@@ -566,22 +577,46 @@ impl Typing {
                 }
             }
         } else if is_local_user {
-            // What was cached for the server may have gone stale if no local
-            // user was left in it, and its host sends it again.
-            self.remote.retain(|channel_ref, channel| {
-                channel_ref.host != server_ref.host
-                    || channel.server_id != server_ref.id
-            });
+            // What was cached for it may have gone stale if no local user was
+            // left in it, and its host sends it again.
+            self.forget_remote(owner_ref);
         }
-        // Channels in servers they weren't in were left out, so the host is
-        // sent their channels there again.
+        // Channels in servers and DM channels they weren't in were left out,
+        // so the host is sent their channels there again.
         if is_local_user {
-            self.sync(state, user_ref, Some(&server_ref.host)).await;
+            self.sync(state, user_ref, Some(&owner_ref.host)).await;
         }
     }
 
-    /// A user left a local server, or a remote user was deleted, so they
-    /// stop typing in the channels they can no longer be in.
+    /// A local user left a remote DM channel, or it was deleted. Once no local
+    /// user is in it, who is typing in it is forgotten, so that it no longer
+    /// counts toward its host's limit.
+    pub(super) async fn left_remote(
+        &mut self,
+        state: &AppState,
+        owner_ref: &TextChannelOwnerRef,
+    ) -> ApiResult<()> {
+        if queries::memberships::get_remote_members_of(
+            &state.db_pool,
+            owner_ref,
+        )
+        .await?
+        .is_empty()
+        {
+            self.forget_remote(owner_ref);
+        }
+        Ok(())
+    }
+
+    /// Forgets who is typing in a remote server's or DM channel's channels.
+    fn forget_remote(&mut self, owner_ref: &TextChannelOwnerRef) {
+        self.remote.retain(|channel_ref, channel| {
+            channel_ref.host != owner_ref.host || channel.owner != owner_ref.id
+        });
+    }
+
+    /// A user left a local server or DM channel, or a remote user was
+    /// deleted, so they stop typing in the channels they can no longer be in.
     pub(super) async fn left(
         &mut self,
         state: &AppState,
@@ -697,8 +732,8 @@ impl Typing {
             if channel_ref.host == host && !channels.contains_key(channel_ref) {
                 channels.insert(
                     channel_ref.clone(),
-                    ServerChannelTyping {
-                        server_id: channel.server_id,
+                    OwnedChannelTyping {
+                        owner: channel.owner,
                         typing: ChannelTyping {
                             text_channel_ref: channel_ref.clone(),
                             user_refs: Vec::new(),
@@ -724,8 +759,7 @@ impl Typing {
             };
             if !unchanged && !pending.text_channel_refs.contains(&channel_ref) {
                 log_failure(
-                    self.relayed(state, channel.server_id, channel.typing)
-                        .await,
+                    self.relayed(state, channel.owner, channel.typing).await,
                 );
             }
         }
@@ -733,7 +767,7 @@ impl Typing {
 
     /// What this host knows that a peer should: the channels on it that
     /// local users are typing in, and who is typing in the channels of local
-    /// servers that its users are in.
+    /// servers and DM channels that its users are in.
     pub(super) async fn snapshot_for(
         &self,
         state: &AppState,
@@ -749,23 +783,24 @@ impl Typing {
                 })
             })
             .collect();
-        let mut by_server = HashMap::<ServerId, Vec<TextChannelId>>::new();
+        let mut by_owner =
+            HashMap::<TextChannelOwner, Vec<TextChannelId>>::new();
         for (&channel_id, channel) in &self.local {
-            by_server
-                .entry(channel.server_id)
-                .or_default()
-                .push(channel_id);
+            by_owner.entry(channel.owner).or_default().push(channel_id);
         }
         let mut channels = Vec::new();
-        for (server_id, channel_ids) in by_server {
-            if queries::memberships::get_local_roles(&*state.db_pool, server_id)
-                .await?
-                .iter()
-                .any(|(member, _)| member.host == *host)
+        for (owner, channel_ids) in by_owner {
+            if queries::memberships::get_local_members_of(
+                &*state.db_pool,
+                owner,
+            )
+            .await?
+            .iter()
+            .any(|member| member.host == *host)
             {
                 channels.extend(channel_ids.into_iter().map(|channel_id| {
-                    ServerChannelTyping {
-                        server_id,
+                    OwnedChannelTyping {
+                        owner,
                         typing: self.local[&channel_id]
                             .typing(state.config.local_ref(channel_id)),
                     }
@@ -807,7 +842,7 @@ impl Typing {
                 text_channel_ref,
                 user_refs: Vec::new(),
             };
-            log_failure(self.relayed(state, channel.server_id, typing).await);
+            log_failure(self.relayed(state, channel.owner, typing).await);
         }
     }
 }

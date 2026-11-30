@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT user_name AS \"user_name!\", user_host AS \"user_host!: Host\"\n        FROM user_remote_server_memberships\n        WHERE remote_server_host = $1\n        UNION\n        SELECT user_name, user_host\n        FROM user_remote_dm_channel_memberships\n        WHERE remote_dm_channel_host = $1 AND announced\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_host!: Host",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "47abf18b2f63453236d23f9b7a4c3b64fdc6cd4566e018253950e246a716551a"
+}

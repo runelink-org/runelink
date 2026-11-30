@@ -94,6 +94,10 @@ pub async fn create(
         .collect();
     let dm_channel_ref = dm_channel.to_ref();
     let (hosts, cached) = cache_on_home_hosts(state, memberships).await;
+    let member_refs = members
+        .iter()
+        .map(|(user_ref, _)| user_ref.clone())
+        .collect::<Vec<_>>();
     let created = match cached {
         Ok(()) => {
             state
@@ -109,7 +113,12 @@ pub async fn create(
         Err(error) => Err(error),
     };
     match created {
-        Ok(dm_channel) => Ok(dm_channel),
+        Ok(dm_channel) => {
+            for user_ref in member_refs {
+                state.presence.joined(user_ref, dm_channel.to_ref().into());
+            }
+            Ok(dm_channel)
+        }
         Err(error) => {
             // Only once sure it wasn't stored, as it may be when committing
             // errs.
@@ -474,7 +483,12 @@ pub async fn upsert_membership(
         Err(error) => Err(error),
     };
     match upserted {
-        Ok(membership) => Ok(membership),
+        Ok(membership) => {
+            state
+                .presence
+                .joined(user_ref.clone(), dm_channel_ref.clone().into());
+            Ok(membership)
+        }
         Err(error) => {
             // Unless the user is a member after all, as when another request
             // added them first.
@@ -536,7 +550,9 @@ pub async fn delete_membership(
             user_ref.clone(),
             session.authorization(),
         )
-        .await
+        .await?;
+    state.presence.left(user_ref.clone());
+    Ok(())
 }
 
 /// Only the home host of one of a one-to-one DM channel's users owns it.

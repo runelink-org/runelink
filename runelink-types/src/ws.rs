@@ -21,8 +21,8 @@ use crate::{
     host::Host,
     message::{Message, MessageId, MessageRef, NewMessage},
     presence::{
-        ChannelTyping, ChosenPresenceStatus, RelayedPresenceStatus,
-        ServerChannelTyping, TypingSnapshot, UserPresenceStatus, UserTyping,
+        ChannelTyping, ChosenPresenceStatus, OwnedChannelTyping,
+        RelayedPresenceStatus, TypingSnapshot, UserPresenceStatus, UserTyping,
     },
     server::{
         FullServerMembership, NewServer, NewServerMembership,
@@ -574,11 +574,15 @@ pub enum FederationWsRequest {
     /// sending host, for it to keep before the DM channel's host announces
     /// them. Its reply confirms that it did.
     DmMembershipsCache(Vec<DmChannelMembership>),
-    /// The presence statuses of the users who share a server on this host
-    /// with the delegated user, leaving out offline users, or of those who
-    /// share one of the given servers, including offline users.
+    /// The presence statuses of the users who share a server or DM channel
+    /// on this host with the delegated user, leaving out offline users, or of
+    /// those who share one of the given servers or DM channels, including
+    /// offline users. Either list given alone leaves out the other kind.
     PresenceStatusesGet {
         server_ids: Option<Vec<ServerId>>,
+        /// Hosts that don't know DM channels ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dm_channel_ids: Option<Vec<DmChannelId>>,
     },
     /// What this host knows about typing that the requesting host should,
     /// which replaces what the requesting host heard from it before. Hosts
@@ -789,9 +793,9 @@ pub enum ClientWsUpdate {
     ChosenPresenceStatusUpdated {
         status: ChosenPresenceStatus,
     },
-    /// The users typing in a text channel of a server the authenticated user
-    /// is in, which may include that user. Channels with no update have no
-    /// one typing.
+    /// The users typing in a text channel of a server or DM channel the
+    /// authenticated user is in, which may include that user. Channels with
+    /// no update have no one typing.
     PresenceTypingUpdated(ChannelTyping),
 }
 
@@ -864,17 +868,17 @@ pub enum FederationWsUpdate {
         user_ref: UserRef,
     },
     /// A user's presence status, sent by their home host to the hosts of the
-    /// servers they are in.
+    /// servers and DM channels they are in.
     PresenceStatusUpdated(UserPresenceStatus),
-    /// Presence statuses of the members of the sending host's servers, for
-    /// users on the receiving host.
+    /// Presence statuses of the members of the sending host's servers and DM
+    /// channels, for users on the receiving host.
     PresenceStatusesRelayed(Vec<RelayedPresenceStatus>),
     /// The text channels on the receiving host that a user is typing in,
     /// sent by their home host.
     PresenceTypingUpdated(UserTyping),
-    /// Who is typing in a text channel of a server on the sending host, for
-    /// its members on the receiving host.
-    PresenceTypingRelayed(ServerChannelTyping),
+    /// Who is typing in a text channel of a server or DM channel on the
+    /// sending host, for its members on the receiving host.
+    PresenceTypingRelayed(OwnedChannelTyping),
 }
 
 impl FederationWsUpdate {
@@ -1113,8 +1117,8 @@ mod tests {
                 message: message(&a),
             },
             // Owned by the channel's host, whoever is typing
-            FederationWsUpdate::PresenceTypingRelayed(ServerChannelTyping {
-                server_id: ServerId::new(),
+            FederationWsUpdate::PresenceTypingRelayed(OwnedChannelTyping {
+                owner: TextChannelOwner::Server(ServerId::new()),
                 typing: crate::presence::ChannelTyping {
                     text_channel_ref: TextChannelRef::new(
                         a.clone(),
@@ -1216,8 +1220,8 @@ mod tests {
             })
         );
         let server_id = ServerId::new();
-        let channel_typing = ServerChannelTyping {
-            server_id,
+        let channel_typing = OwnedChannelTyping {
+            owner: TextChannelOwner::Server(server_id),
             typing: crate::presence::ChannelTyping {
                 text_channel_ref,
                 user_refs: vec![alice],
@@ -1313,6 +1317,100 @@ mod tests {
     }
 
     #[test]
+    fn relayed_typing_names_exactly_one_text_channel_owner() {
+        let typing = crate::presence::ChannelTyping {
+            text_channel_ref: TextChannelRef::new(
+                host("a.example"),
+                TextChannelId::new(),
+            ),
+            user_refs: Vec::new(),
+        };
+        let typing_json = serde_json::to_value(&typing).unwrap();
+        let server_id = ServerId::new();
+        let dm_channel_id = DmChannelId::new();
+        for (owner, field, id) in [
+            (
+                TextChannelOwner::Server(server_id),
+                "server_id",
+                server_id.as_uuid(),
+            ),
+            (
+                TextChannelOwner::DmChannel(dm_channel_id),
+                "dm_channel_id",
+                dm_channel_id.as_uuid(),
+            ),
+        ] {
+            let update =
+                FederationWsUpdate::PresenceTypingRelayed(OwnedChannelTyping {
+                    owner,
+                    typing: typing.clone(),
+                });
+            let wire = serde_json::json!({
+                "type": "presence_typing_relayed",
+                "data": { field: id.to_string(), "typing": typing_json }
+            });
+            assert_eq!(serde_json::to_value(&update).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<FederationWsUpdate>(wire).unwrap(),
+                update
+            );
+        }
+        for data in [
+            serde_json::json!({ "typing": typing_json }),
+            serde_json::json!({
+                "server_id": server_id.as_uuid().to_string(),
+                "dm_channel_id": dm_channel_id.as_uuid().to_string(),
+                "typing": typing_json,
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<FederationWsUpdate>(
+                    serde_json::json!({
+                        "type": "presence_typing_relayed",
+                        "data": data
+                    })
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn statuses_requests_name_dm_channels_only_when_given() {
+        let server_id = ServerId::new();
+        let dm_channel_id = DmChannelId::new();
+        // As hosts that don't know DM channels send and expect it
+        let servers_only = serde_json::json!({
+            "type": "presence_statuses_get",
+            "data": { "server_ids": [server_id.as_uuid().to_string()] }
+        });
+        let request = FederationWsRequest::PresenceStatusesGet {
+            server_ids: Some(vec![server_id]),
+            dm_channel_ids: None,
+        };
+        assert_eq!(serde_json::to_value(&request).unwrap(), servers_only);
+        assert_eq!(
+            serde_json::from_value::<FederationWsRequest>(servers_only)
+                .unwrap(),
+            request
+        );
+        assert_eq!(
+            serde_json::to_value(FederationWsRequest::PresenceStatusesGet {
+                server_ids: None,
+                dm_channel_ids: Some(vec![dm_channel_id]),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "type": "presence_statuses_get",
+                "data": {
+                    "server_ids": null,
+                    "dm_channel_ids": [dm_channel_id.as_uuid().to_string()]
+                }
+            })
+        );
+    }
+
+    #[test]
     fn replies_are_owned_only_if_all_their_resources_are() {
         let (a, b) = (host("a.example"), host("b.example"));
         assert!(FederationWsReply::ServersGetById(server(&a)).is_owned_by(&a));
@@ -1353,8 +1451,8 @@ mod tests {
                     user_ref: UserRef::new("alice".into(), user_host.clone()),
                     text_channel_ids: vec![TextChannelId::new()],
                 }],
-                channels: vec![ServerChannelTyping {
-                    server_id: ServerId::new(),
+                channels: vec![OwnedChannelTyping {
+                    owner: TextChannelOwner::Server(ServerId::new()),
                     typing: crate::presence::ChannelTyping {
                         text_channel_ref: TextChannelRef::new(
                             channel_host.clone(),

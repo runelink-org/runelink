@@ -44,8 +44,8 @@ RuneLink separates **user authentication** from **server-to-server federation**:
 - A host refuses to connect to peers at loopback, private, or link-local addresses, unless its own `public_host` is itself one of those or resolves only to those, as in local development.
 - Every server, channel, DM channel, and message is owned by one host, and is identified by that host together with an ID that is only unique on it. Resources and references to them include the host unless it's implied, such as in requests sent to the owning host itself, and hosts only accept updates and replies from a peer about that peer's own resources.
 - Only the members of a DM channel can read its messages, not host admins. A one-to-one DM channel can only be owned by the home host of one of its two users.
-- A user's presence status (online, do not disturb, or offline, which invisible users also appear as) is decided only by their home host, which sends it to the hosts of the servers the user is in. Those hosts cache it in memory and send it on to the users who share one of their servers, through those users' home hosts.
-- Typing indicators take the same path, from a user's home host to the hosts of the channels they are typing in, which send them on to their servers' members.
+- A user's presence status (online, do not disturb, or offline, which invisible users also appear as) is decided only by their home host, which sends it to the hosts of the servers and DM channels the user is in. Those hosts cache it in memory and send it on to the users who share one of their servers or DM channels, through those users' home hosts.
+- Typing indicators take the same path, from a user's home host to the hosts of the channels they are typing in, which send them on to the members of their servers and DM channels.
 
 More detailed federation/authentication documentation is planned.
 

@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            member.user_name AS \"user_name!\",\n            member.user_host AS \"user_host!: Host\",\n            peer.user_name AS \"peer_name!\",\n            peer.user_host AS \"peer_host!: Host\"\n        FROM server_users peer\n        JOIN server_users member ON member.server_id = peer.server_id\n        WHERE peer.user_host = $1\n            AND NOT (\n                member.user_name = peer.user_name\n                AND member.user_host = peer.user_host\n            )\n        UNION\n        SELECT member.user_name, member.user_host, peer.user_name, peer.user_host\n        FROM dm_channel_members peer\n        JOIN dm_channel_members member\n            ON member.dm_channel_id = peer.dm_channel_id\n        WHERE peer.user_host = $1\n            AND NOT (\n                member.user_name = peer.user_name\n                AND member.user_host = peer.user_host\n            )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_host!: Host",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "peer_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "peer_host!: Host",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4104ebb9ca90a3e012338b46cf3ba44902ad2bcd906cb5b62da7ac0972222fe1"
+}

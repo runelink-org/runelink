@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 
 use crate::{
     host::Host,
-    ids::{DmChannelId, ServerId, ServerRef},
+    ids::{DmChannelId, DmChannelRef, ResourceRef, ServerId, ServerRef},
     metadata::Metadata,
 };
 
@@ -100,6 +100,24 @@ impl From<TextChannelOwner> for RawTextChannelOwner {
                 dm_channel_id: Some(dm_channel_id),
             },
         }
+    }
+}
+
+/// A server or DM channel that owns text channels, with its host.
+pub type TextChannelOwnerRef = ResourceRef<TextChannelOwner>;
+
+impl From<ServerRef> for TextChannelOwnerRef {
+    fn from(server_ref: ServerRef) -> Self {
+        Self::new(server_ref.host, TextChannelOwner::Server(server_ref.id))
+    }
+}
+
+impl From<DmChannelRef> for TextChannelOwnerRef {
+    fn from(dm_channel_ref: DmChannelRef) -> Self {
+        Self::new(
+            dm_channel_ref.host,
+            TextChannelOwner::DmChannel(dm_channel_ref.id),
+        )
     }
 }
 
