@@ -1,0 +1,69 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            to_jsonb(u) AS \"user: Json<User>\",\n            m.role AS \"role: DmChannelRole\",\n            m.created_at,\n            m.updated_at\n        FROM dm_channel_members m\n        JOIN users u ON u.name = m.user_name AND u.host = m.user_host\n        WHERE m.dm_channel_id = $1\n        ORDER BY u.name, u.host\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "role: DmChannelRole",
+        "type_info": {
+          "Custom": {
+            "name": "dm_channel_role",
+            "kind": {
+              "Enum": [
+                "member",
+                "admin"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "dm_channel_members",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "dm_channel_members",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "dm_channel_members",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "238c6226a55887f7ea43e3ff9ffcfdfb7f68d01a250f4d069fdc35ecbaef7a9e"
+}

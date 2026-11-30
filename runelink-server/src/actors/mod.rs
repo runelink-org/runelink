@@ -1,14 +1,18 @@
-//! Actors that serialize every mutation of local servers and users.
+//! Actors that serialize every mutation of local servers, DM channels, and
+//! users.
 //!
 //! Each local server has a server actor for the server itself, its channel
-//! tree, and its memberships, and each of its text channels has a channel
-//! actor for that channel's messages. Every actor runs one operation at a time,
-//! so its changes commit and fan out in the same order.
+//! tree, and its memberships, and each local DM channel has a DM channel actor
+//! for the DM channel and its memberships. Each text channel has a channel
+//! actor for that channel's messages, which belongs to the server or DM
+//! channel that owns the text channel (its owner). Every actor runs one
+//! operation at a time, so its changes commit and fan out in the same order.
 //!
-//! A server's actors share its [`ServerState`] behind a read-write lock. The
-//! server actor holds the write side for each operation and channel actors hold
-//! the read side, so channels run in parallel with each other, while a server
-//! operation runs alone and every message lands entirely before or after it.
+//! An owner's actors share its [`OwnerState`] behind a read-write lock. The
+//! owner's actor holds the write side for each operation and channel actors
+//! hold the read side, so channels run in parallel with each other, while an
+//! owner operation runs alone and every message lands entirely before or after
+//! it.
 //!
 //! Operations get an [`ActorCtx`] rather than the `AppState`, which leaves them
 //! no way to send a federation request: an actor must never wait on the
@@ -16,16 +20,17 @@
 //! do not go through actors.
 //!
 //! Each user has a user actor for creating and deleting them, which may wait
-//! on server actors to remove the user's memberships first. Server actors
-//! never wait on user actors.
+//! on owner actors to remove the user's memberships first. Owner actors never
+//! wait on user actors.
 //!
-//! Lock order: the registry, then a server's state. An actor never takes the
-//! registry while it holds its server's state.
+//! Lock order: the registry, then an owner's state. An actor never takes the
+//! registry while it holds its owner's state.
 //!
 //! Actors serialize changes within one process only, and no database locks
 //! back them up, so only one process may serve a database at a time.
 
 mod channel;
+mod dm_channel;
 mod server;
 mod user;
 
@@ -37,22 +42,26 @@ use std::{
 use runelink_types::{
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
-        ServerChannelUpdate, TextChannelId,
+        ServerChannelUpdate, TextChannelId, TextChannelOwner,
+    },
+    dm_channel::{
+        DmChannel, DmChannelId, DmChannelRole, DmChannelUpdate,
+        FullDmChannelMembership,
     },
     host::Host,
     message::{Message, MessageId, MessageUpdate, NewMessage},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
-        ServerRef, ServerRole, ServerUpdate,
+        ServerUpdate,
     },
     user::{NewUser, User, UserRef},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
-use sqlx::PgConnection;
-use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+use sqlx::{PgConnection, Postgres, Transaction};
+use tokio::sync::{Mutex, RwLock, RwLockWriteGuard, mpsc, oneshot};
 
 use crate::{
-    auth::{Authorization, Facts},
+    auth::{Authorization, Facts, Role},
     config::HostConfig,
     db::{self, DbPool},
     error::{ApiError, ApiResult},
@@ -61,7 +70,8 @@ use crate::{
 };
 
 use channel::ChannelOp;
-use server::{ServerOp, ServerOutput};
+use dm_channel::{DmChannelActor, DmChannelOp, DmChannelOutput};
+use server::{ServerActor, ServerOp, ServerOutput};
 use user::{UserOp, UserOutput};
 
 /// Callers wait for room once this many operations are queued for an actor.
@@ -112,7 +122,7 @@ struct Update {
     federation: FederationWsUpdate,
 }
 
-/// The recipients of a server's updates.
+/// The recipients of an owner's updates.
 #[derive(Debug, Default)]
 struct Targets {
     local_users: Vec<UserRef>,
@@ -129,32 +139,58 @@ impl Targets {
     }
 }
 
-/// What a server's actors know about it, kept current by its server actor.
+/// What an owner's actors know about it, kept current by the owner's actor.
 #[derive(Debug, Default)]
-struct ServerState {
-    /// Set once the server actor stops: the server is gone, its creation
+struct OwnerState {
+    /// Set once the owner's actor stops: the owner is gone, its creation
     /// failed, or its state can no longer be trusted. Every operation then
-    /// fails and the server's actors stop, and later operations start new ones
+    /// fails and the owner's actors stop, and later operations start new ones
     /// from the database.
     stopped: bool,
-    members: HashMap<UserRef, ServerRole>,
+    members: HashMap<UserRef, Role>,
     text_channels: HashSet<TextChannelId>,
 }
 
-impl ServerState {
-    /// Load a server's state. Fails with `NotFound` for unknown servers.
-    async fn load(ctx: &ActorCtx, server_id: ServerId) -> ApiResult<Self> {
+impl OwnerState {
+    /// Load an owner's state. Fails with `NotFound` for unknown owners.
+    async fn load(ctx: &ActorCtx, owner: TextChannelOwner) -> ApiResult<Self> {
         let mut tx = db::begin_snapshot(&ctx.db_pool).await?;
-        queries::servers::get_by_id(&mut *tx, &ctx.config, server_id).await?;
-        let members =
-            queries::memberships::get_local_roles(&mut *tx, server_id).await?;
-        let text_channels =
-            queries::channels::get_text_channel_ids(&mut *tx, server_id)
+        let (members, text_channels) = match owner {
+            TextChannelOwner::Server(server_id) => {
+                queries::servers::get_by_id(&mut *tx, &ctx.config, server_id)
+                    .await?;
+                let members =
+                    queries::memberships::get_local_roles(&mut *tx, server_id)
+                        .await?
+                        .into_iter()
+                        .map(|(user, role)| (user, role.into()))
+                        .collect();
+                let text_channels = queries::channels::get_text_channel_ids(
+                    &mut *tx, server_id,
+                )
                 .await?;
+                (members, text_channels)
+            }
+            TextChannelOwner::DmChannel(dm_channel_id) => {
+                let dm_channel = queries::dm_channels::get_by_id(
+                    &mut *tx,
+                    ctx.config.public_host(),
+                    dm_channel_id,
+                )
+                .await?;
+                let members =
+                    queries::dm_channels::get_roles(&mut *tx, dm_channel_id)
+                        .await?
+                        .into_iter()
+                        .map(|(user, role)| (user, role.into()))
+                        .collect();
+                (members, vec![dm_channel.text_channel_id])
+            }
+        };
         tx.commit().await?;
         Ok(Self {
             stopped: false,
-            members: members.into_iter().collect(),
+            members,
             text_channels: text_channels.into_iter().collect(),
         })
     }
@@ -168,7 +204,7 @@ impl ServerState {
     }
 }
 
-type SharedState = Arc<RwLock<ServerState>>;
+type SharedState = Arc<RwLock<OwnerState>>;
 
 /// An operation, what it was authorized with, and where to send its result.
 struct Envelope<Op, Output> {
@@ -181,9 +217,10 @@ struct Envelope<Op, Output> {
 /// against the actor's current state.
 struct ActorFacts<'a> {
     conn: &'a mut PgConnection,
-    /// The actor's server, which is on this host.
-    server_ref: ServerRef,
-    state: &'a ServerState,
+    host: &'a Host,
+    /// The actor's owner, which is on this host.
+    owner: TextChannelOwner,
+    state: &'a OwnerState,
 }
 
 impl Facts for ActorFacts<'_> {
@@ -191,46 +228,274 @@ impl Facts for ActorFacts<'_> {
         queries::users::find_by_ref(&mut *self.conn, user_ref.clone()).await
     }
 
-    async fn server_role(
+    /// Actors only know their own owner's members, so requirements on any
+    /// other owner fail.
+    async fn role(
         &mut self,
-        server_ref: &ServerRef,
+        host: &Host,
+        owner: TextChannelOwner,
         user_ref: &UserRef,
-    ) -> ApiResult<Option<ServerRole>> {
-        // Actors only know their own server's members, so requirements on any
-        // other server fail.
-        if *server_ref != self.server_ref {
+    ) -> ApiResult<Option<Role>> {
+        if host != self.host || owner != self.owner {
             return Ok(None);
         }
         Ok(self.state.members.get(user_ref).copied())
     }
 }
 
-type ServerMailbox = mpsc::Sender<Envelope<ServerOp, ServerOutput>>;
+/// How a committed operation changes its owner's state.
+enum Change {
+    /// Adds a member or changes their role.
+    AddMember(UserRef, Role),
+    RemoveMember(UserRef),
+    AddTextChannel(TextChannelId),
+    RemoveTextChannel(TextChannelId),
+    Delete,
+}
+
+/// The result of an operation, applied once its transaction commits.
+struct Outcome<Output> {
+    output: Output,
+    updates: Vec<Update>,
+    changes: Vec<Change>,
+}
+
+impl<Output> Outcome<Output> {
+    fn new(output: Output, update: Update) -> Self {
+        Self {
+            output,
+            updates: vec![update],
+            changes: Vec::new(),
+        }
+    }
+
+    fn with_change(mut self, change: Change) -> Self {
+        self.changes.push(change);
+        self
+    }
+}
+
+/// The actor of a kind of owner: servers or DM channels.
+trait OwnerActor: 'static {
+    type Id: Copy + Send + Sync + 'static;
+    type Op: Send + 'static;
+    type Output: Send + 'static;
+
+    fn owner(id: Self::Id) -> TextChannelOwner;
+
+    /// The actor's mailbox, if `mailbox` is of this kind of owner.
+    fn mailbox(mailbox: &OwnerMailbox) -> Option<OwnerSender<Self>>;
+
+    /// Whether the operation creates the owner, which stops the actor if it
+    /// fails.
+    fn creates(op: &Self::Op) -> bool;
+
+    /// Run one operation in its own transaction, which is left to commit.
+    fn execute(
+        ctx: &ActorCtx,
+        id: Self::Id,
+        state: &OwnerState,
+        op: Self::Op,
+        auth: Authorization,
+    ) -> impl Future<
+        Output = ApiResult<(
+            Transaction<'static, Postgres>,
+            Outcome<Self::Output>,
+        )>,
+    > + Send;
+}
+
+type OwnerInbox<A> =
+    mpsc::Receiver<Envelope<<A as OwnerActor>::Op, <A as OwnerActor>::Output>>;
+type OwnerSender<A> =
+    mpsc::Sender<Envelope<<A as OwnerActor>::Op, <A as OwnerActor>::Output>>;
+
+fn spawn_owner<A: OwnerActor>(
+    ctx: ActorCtx,
+    registry: Arc<Mutex<Registry>>,
+    id: A::Id,
+    state: SharedState,
+) -> OwnerSender<A> {
+    let (mailbox, inbox) = mpsc::channel(MAILBOX_CAPACITY);
+    tokio::spawn(run_owner::<A>(ctx, registry, id, state, inbox));
+    mailbox
+}
+
+async fn run_owner<A: OwnerActor>(
+    ctx: ActorCtx,
+    registry: Arc<Mutex<Registry>>,
+    id: A::Id,
+    state: SharedState,
+    mut inbox: OwnerInbox<A>,
+) {
+    let owner = A::owner(id);
+    while let Some(Envelope { op, auth, reply }) = inbox.recv().await {
+        let mut guard = StopOnPanic(state.write().await);
+        let state = &mut *guard.0;
+        if state.stopped {
+            let _ = reply.send(Err(ApiError::NotFound));
+            continue;
+        }
+        let creating = A::creates(&op);
+        let mut untrusted = false;
+        let result = match A::execute(&ctx, id, state, op, auth).await {
+            Ok((tx, outcome)) => match tx.commit().await {
+                Ok(()) => Ok(outcome),
+                Err(error) => {
+                    // The commit may have gone through anyway, so the state
+                    // is reloaded rather than trusted. If that fails too, the
+                    // owner's actors stop and start again from the database.
+                    match OwnerState::load(&ctx, owner).await {
+                        Ok(loaded) => *state = loaded,
+                        Err(error) => {
+                            log::warn!(
+                                "Stopping {owner:?}'s actors after a failed commit: {error}"
+                            );
+                            untrusted = true;
+                        }
+                    }
+                    Err(error.into())
+                }
+            },
+            Err(error) => Err(error),
+        };
+        let mut stop = untrusted || (creating && result.is_err());
+        let mut removed_channels = Vec::new();
+        match result {
+            Ok(Outcome {
+                output,
+                updates,
+                changes,
+            }) => {
+                // Members who leave still hear about it, and new ones hear
+                // about joining.
+                let mut targets = state.targets(&ctx.config);
+                for change in changes {
+                    match change {
+                        Change::AddMember(user, role) => {
+                            if !state.members.contains_key(&user) {
+                                targets.add(&ctx.config, &user);
+                            }
+                            state.members.insert(user, role);
+                        }
+                        Change::RemoveMember(user) => {
+                            state.members.remove(&user);
+                        }
+                        Change::AddTextChannel(id) => {
+                            state.text_channels.insert(id);
+                        }
+                        Change::RemoveTextChannel(id) => {
+                            state.text_channels.remove(&id);
+                            removed_channels.push(id);
+                        }
+                        Change::Delete => stop = true,
+                    }
+                }
+                ctx.fanout(&targets, updates).await;
+                let _ = reply.send(Ok(output));
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+        if stop {
+            state.stopped = true;
+            removed_channels.extend(state.text_channels.drain());
+        }
+        drop(guard);
+
+        if stop || !removed_channels.is_empty() {
+            let mut registry = registry.lock().await;
+            for id in &removed_channels {
+                registry.channels.remove(id);
+            }
+            if stop {
+                registry.owners.remove(&owner);
+                registry.stopped_owners += 1;
+                // Operations already queued find the owner gone.
+                inbox.close();
+            }
+        }
+    }
+}
+
+/// An owner actor's hold on its state. If the actor panics, possibly after a
+/// commit that its state doesn't reflect yet, the state is marked stopped as it
+/// would be for an untrusted state. Its channel actors then refuse operations
+/// and stop until the actor is replaced and the state reloaded.
+struct StopOnPanic<'a>(RwLockWriteGuard<'a, OwnerState>);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.stopped = true;
+            self.0.text_channels.clear();
+        }
+    }
+}
+
+/// Begin an operation's transaction and check its authorization against the
+/// owner's current state.
+async fn begin_checked(
+    ctx: &ActorCtx,
+    owner: TextChannelOwner,
+    state: &OwnerState,
+    auth: &Authorization,
+) -> ApiResult<Transaction<'static, Postgres>> {
+    let mut tx = ctx.db_pool.begin().await?;
+    let mut facts = ActorFacts {
+        conn: &mut tx,
+        host: ctx.config.public_host(),
+        owner,
+        state,
+    };
+    auth.check(&ctx.config, &mut facts).await?;
+    Ok(tx)
+}
+
+type ServerMailbox = OwnerSender<ServerActor>;
+type DmChannelMailbox = OwnerSender<DmChannelActor>;
 type ChannelMailbox = mpsc::Sender<Envelope<ChannelOp, Message>>;
 type UserMailbox = mpsc::Sender<Envelope<UserOp, UserOutput>>;
 
 #[derive(Clone, Debug)]
-struct ServerEntry {
-    mailbox: ServerMailbox,
+enum OwnerMailbox {
+    Server(ServerMailbox),
+    DmChannel(DmChannelMailbox),
+}
+
+impl OwnerMailbox {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Server(mailbox) => mailbox.is_closed(),
+            Self::DmChannel(mailbox) => mailbox.is_closed(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct OwnerEntry {
+    mailbox: OwnerMailbox,
     state: SharedState,
 }
 
-/// The running actors. Idle server and channel actors are only a parked task
-/// and a channel, so they stay around until their server or channel is
-/// deleted (or a server's state can no longer be trusted), while user actors
-/// stop once idle. A closed mailbox belongs to an actor that stopped or
-/// panicked and is replaced.
+/// The running actors. Idle owner and channel actors are only a parked task
+/// and a channel, so they stay around until their owner or channel is deleted
+/// (or an owner's state can no longer be trusted), while user actors stop once
+/// idle. A closed mailbox belongs to an actor that stopped or panicked and is
+/// replaced.
 #[derive(Debug, Default)]
 struct Registry {
-    servers: HashMap<ServerId, ServerEntry>,
-    /// Counts server actors that stopped, to tell whether one did during a
+    owners: HashMap<TextChannelOwner, OwnerEntry>,
+    /// Counts owner actors that stopped, to tell whether one did during a
     /// load.
-    stopped_servers: u64,
+    stopped_owners: u64,
     channels: HashMap<TextChannelId, ChannelMailbox>,
     users: HashMap<UserRef, UserMailbox>,
 }
 
-/// The actors of a host's local servers, started on first use.
+/// The actors of a host's local servers, DM channels, and users, started on
+/// first use.
 #[derive(Clone, Debug)]
 pub struct Actors {
     ctx: ActorCtx,
@@ -254,18 +519,14 @@ impl Actors {
     ) -> ApiResult<Server> {
         // The actor exists before the server does, so nothing can overtake
         // the creation's updates. Nobody else knows the new ID yet.
-        let server_id = ServerId::new();
-        let entry = self.spawn_server(server_id, SharedState::default());
-        self.registry
-            .lock()
-            .await
-            .servers
-            .insert(server_id, entry.clone());
         let op = ServerOp::Create {
             new_server,
             creator,
         };
-        match send(entry.mailbox, op, auth).await? {
+        match self
+            .create_owner::<ServerActor>(ServerId::new(), op, auth)
+            .await?
+        {
             ServerOutput::Server(server) => Ok(server),
             output => Err(unexpected(output)),
         }
@@ -385,6 +646,78 @@ impl Actors {
         }
     }
 
+    /// Create a DM channel, already cached by its remote members' home hosts,
+    /// with its members and the records of its remote members.
+    pub async fn create_dm_channel(
+        &self,
+        dm_channel: DmChannel,
+        members: Vec<(UserRef, DmChannelRole)>,
+        remote_users: Vec<User>,
+        auth: Authorization,
+    ) -> ApiResult<DmChannel> {
+        let dm_channel_id = dm_channel.id;
+        let op = DmChannelOp::Create {
+            dm_channel,
+            members,
+            remote_users,
+        };
+        match self
+            .create_owner::<DmChannelActor>(dm_channel_id, op, auth)
+            .await?
+        {
+            DmChannelOutput::DmChannel(dm_channel) => Ok(dm_channel),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn update_dm_channel(
+        &self,
+        dm_channel_id: DmChannelId,
+        update: DmChannelUpdate,
+        auth: Authorization,
+    ) -> ApiResult<DmChannel> {
+        let op = DmChannelOp::Update(update);
+        match self.dm_channel_op(dm_channel_id, op, auth).await? {
+            DmChannelOutput::DmChannel(dm_channel) => Ok(dm_channel),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Add a member to a DM channel or change their role. A remote user's
+    /// record is stored along with the membership.
+    pub async fn upsert_dm_membership(
+        &self,
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+        role: DmChannelRole,
+        remote_user: Option<User>,
+        auth: Authorization,
+    ) -> ApiResult<FullDmChannelMembership> {
+        let op = DmChannelOp::UpsertMember {
+            user_ref,
+            role,
+            remote_user,
+        };
+        match self.dm_channel_op(dm_channel_id, op, auth).await? {
+            DmChannelOutput::Membership(membership) => Ok(*membership),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Remove a member from a DM channel, deleting it once nobody is left.
+    pub async fn delete_dm_membership(
+        &self,
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+        auth: Authorization,
+    ) -> ApiResult<()> {
+        let op = DmChannelOp::DeleteMember(user_ref);
+        match self.dm_channel_op(dm_channel_id, op, auth).await? {
+            DmChannelOutput::Done => Ok(()),
+            output => Err(unexpected(output)),
+        }
+    }
+
     pub async fn create_message(
         &self,
         text_channel_id: TextChannelId,
@@ -482,22 +815,60 @@ impl Actors {
         send(mailbox, op, auth).await
     }
 
+    /// Start a new owner's actor and create the owner with `op`. The actor
+    /// exists before the owner does, so nothing can overtake the creation's
+    /// updates. Nobody else knows the new ID yet.
+    async fn create_owner<A: OwnerActor>(
+        &self,
+        id: A::Id,
+        op: A::Op,
+        auth: Authorization,
+    ) -> ApiResult<A::Output> {
+        let owner = A::owner(id);
+        let entry = self.spawn_owner(owner, SharedState::default());
+        self.registry
+            .lock()
+            .await
+            .owners
+            .insert(owner, entry.clone());
+        send(owner_mailbox::<A>(entry)?, op, auth).await
+    }
+
     async fn server_op(
         &self,
         server_id: ServerId,
         op: ServerOp,
         auth: Authorization,
     ) -> ApiResult<ServerOutput> {
-        let mailbox = self.server(server_id).await?.mailbox;
-        send(mailbox, op, auth).await
+        self.owner_op::<ServerActor>(server_id, op, auth).await
     }
 
-    /// Get a server's actor, starting it if needed.
-    async fn server(&self, server_id: ServerId) -> ApiResult<ServerEntry> {
+    async fn dm_channel_op(
+        &self,
+        dm_channel_id: DmChannelId,
+        op: DmChannelOp,
+        auth: Authorization,
+    ) -> ApiResult<DmChannelOutput> {
+        self.owner_op::<DmChannelActor>(dm_channel_id, op, auth)
+            .await
+    }
+
+    async fn owner_op<A: OwnerActor>(
+        &self,
+        id: A::Id,
+        op: A::Op,
+        auth: Authorization,
+    ) -> ApiResult<A::Output> {
+        let entry = self.owner(A::owner(id)).await?;
+        send(owner_mailbox::<A>(entry)?, op, auth).await
+    }
+
+    /// Get an owner's actor, starting it if needed.
+    async fn owner(&self, owner: TextChannelOwner) -> ApiResult<OwnerEntry> {
         loop {
             let stopped = {
                 let mut registry = self.registry.lock().await;
-                match registry.servers.get(&server_id) {
+                match registry.owners.get(&owner) {
                     Some(entry) if !entry.mailbox.is_closed() => {
                         return Ok(entry.clone());
                     }
@@ -506,28 +877,28 @@ impl Actors {
                     Some(entry) => {
                         let state = entry.state.clone();
                         *state.write().await =
-                            ServerState::load(&self.ctx, server_id).await?;
-                        let entry = self.spawn_server(server_id, state);
-                        registry.servers.insert(server_id, entry.clone());
+                            OwnerState::load(&self.ctx, owner).await?;
+                        let entry = self.spawn_owner(owner, state);
+                        registry.owners.insert(owner, entry.clone());
                         return Ok(entry);
                     }
-                    None => registry.stopped_servers,
+                    None => registry.stopped_owners,
                 }
             };
             // Loaded without holding the registry, so that unknown IDs and
-            // slow loads never hold up other lookups. Only a server's actor
+            // slow loads never hold up other lookups. Only an owner's actor
             // changes it, so what was loaded is still current unless an actor
             // started and then stopped meanwhile.
-            let loaded = ServerState::load(&self.ctx, server_id).await?;
+            let loaded = OwnerState::load(&self.ctx, owner).await?;
             let mut registry = self.registry.lock().await;
-            match registry.servers.get(&server_id) {
+            match registry.owners.get(&owner) {
                 Some(entry) if !entry.mailbox.is_closed() => {
                     return Ok(entry.clone());
                 }
-                None if registry.stopped_servers == stopped => {
-                    let entry = self
-                        .spawn_server(server_id, Arc::new(RwLock::new(loaded)));
-                    registry.servers.insert(server_id, entry.clone());
+                None if registry.stopped_owners == stopped => {
+                    let entry =
+                        self.spawn_owner(owner, Arc::new(RwLock::new(loaded)));
+                    registry.owners.insert(owner, entry.clone());
                     return Ok(entry);
                 }
                 _ => {}
@@ -547,14 +918,14 @@ impl Actors {
             return Ok(mailbox.clone());
         }
         // Only needed to start the actor, and looked up without holding the
-        // registry. A channel never moves to another server.
-        let server_id = queries::channels::get_server_id_by_text_channel(
+        // registry. A text channel never moves to another owner.
+        let owner = queries::channels::get_owner_by_text_channel(
             &self.ctx.db_pool,
             text_channel_id,
         )
         .await?;
-        let state = self.server(server_id).await?.state;
-        // Checked without holding the registry, which a busy server operation
+        let state = self.owner(owner).await?.state;
+        // Checked without holding the registry, which a busy owner operation
         // would otherwise hold up for every other actor. A channel deleted
         // right after this check gets an actor that answers `NotFound` and
         // leaves the registry.
@@ -570,7 +941,7 @@ impl Actors {
         let mailbox = channel::spawn(
             self.ctx.clone(),
             self.registry.clone(),
-            server_id,
+            owner,
             text_channel_id,
             state,
         );
@@ -578,18 +949,31 @@ impl Actors {
         Ok(mailbox)
     }
 
-    fn spawn_server(
+    fn spawn_owner(
         &self,
-        server_id: ServerId,
+        owner: TextChannelOwner,
         state: SharedState,
-    ) -> ServerEntry {
-        let mailbox = server::spawn(
-            self.ctx.clone(),
-            self.registry.clone(),
-            server_id,
-            state.clone(),
-        );
-        ServerEntry { mailbox, state }
+    ) -> OwnerEntry {
+        let (ctx, registry) = (self.ctx.clone(), self.registry.clone());
+        let mailbox = match owner {
+            TextChannelOwner::Server(server_id) => {
+                OwnerMailbox::Server(spawn_owner::<ServerActor>(
+                    ctx,
+                    registry,
+                    server_id,
+                    state.clone(),
+                ))
+            }
+            TextChannelOwner::DmChannel(dm_channel_id) => {
+                OwnerMailbox::DmChannel(spawn_owner::<DmChannelActor>(
+                    ctx,
+                    registry,
+                    dm_channel_id,
+                    state.clone(),
+                ))
+            }
+        };
+        OwnerEntry { mailbox, state }
     }
 }
 
@@ -601,8 +985,8 @@ async fn send<Op, Output>(
     auth: Authorization,
 ) -> ApiResult<Output> {
     let (reply, result) = oneshot::channel();
-    // Server and channel actors stop for good once their server or channel
-    // is gone, and also when a server's state can no longer be trusted.
+    // Owner and channel actors stop for good once their owner or channel is
+    // gone, and also when an owner's state can no longer be trusted.
     mailbox
         .send(Envelope { op, auth, reply })
         .await
@@ -613,6 +997,12 @@ async fn send<Op, Output>(
     result
         .await
         .map_err(|_| ApiError::Internal("Actor stopped unexpectedly".into()))?
+}
+
+fn owner_mailbox<A: OwnerActor>(
+    entry: OwnerEntry,
+) -> ApiResult<OwnerSender<A>> {
+    A::mailbox(&entry.mailbox).ok_or_else(|| unexpected(entry.mailbox))
 }
 
 fn unexpected(output: impl std::fmt::Debug) -> ApiError {
@@ -645,7 +1035,9 @@ mod tests {
         let url = std::env::var("DATABASE_URL")
             .expect("Set DATABASE_URL to a migrated test database");
         let pool = Arc::new(DbPool::connect(&url).await.unwrap());
-        let config = HostConfig::for_test(url);
+        let mut config = HostConfig::for_test(url);
+        // Small enough for tests to reach.
+        config.max_group_dm_members = 3;
         let user_ref = UserRef::new(
             format!("actors-test-{}", ServerId::new().as_uuid().simple()),
             config.public_host().clone(),
@@ -667,6 +1059,8 @@ mod tests {
             Capability::MembershipsEvents,
             Capability::MessagesEvents,
             Capability::UsersEvents,
+            Capability::DmChannelsEvents,
+            Capability::DmMembershipsEvents,
         ]
         .into_iter()
         .map(|capability| {
@@ -742,6 +1136,32 @@ mod tests {
                 reply_to: None,
                 metadata: None,
             }
+        }
+
+        /// Another local user, removed by `cleanup_user`.
+        async fn other_user(&self, label: &str) -> UserRef {
+            let user_ref = UserRef::new(
+                format!("{}-{label}", self.user_ref.name),
+                self.user_ref.host.clone(),
+            );
+            sqlx::query(
+                "INSERT INTO users (name, host, role) VALUES ($1, $2, 'user')",
+            )
+            .bind(&user_ref.name)
+            .bind(&user_ref.host)
+            .execute(&*self.pool)
+            .await
+            .unwrap();
+            user_ref
+        }
+
+        async fn cleanup_user(&self, user_ref: &UserRef) {
+            sqlx::query("DELETE FROM users WHERE name = $1 AND host = $2")
+                .bind(&user_ref.name)
+                .bind(&user_ref.host)
+                .execute(&*self.pool)
+                .await
+                .unwrap();
         }
 
         async fn cleanup(self) {
@@ -865,7 +1285,7 @@ mod tests {
             Err(ApiError::NotFound)
         ));
         let registry = f.actors.registry.lock().await;
-        assert!(registry.servers.is_empty() && registry.channels.is_empty());
+        assert!(registry.owners.is_empty() && registry.channels.is_empty());
         drop(registry);
         f.cleanup().await;
     }
@@ -973,7 +1393,10 @@ mod tests {
             ]
         ));
         let registry = f.actors.registry.lock().await;
-        let state = registry.servers[&server.id].state.read().await;
+        let state = registry.owners[&TextChannelOwner::Server(server.id)]
+            .state
+            .read()
+            .await;
         assert!(state.members.is_empty());
         drop(state);
         drop(registry);
@@ -1025,10 +1448,12 @@ mod tests {
         // Leave the state as a panic in the server actor would, holding the
         // registry so that the channel actor stops before it is reloaded.
         let registry = f.actors.registry.lock().await;
-        let state = registry.servers[&server.id].state.clone();
+        let state = registry.owners[&TextChannelOwner::Server(server.id)]
+            .state
+            .clone();
         let live = std::mem::replace(
             &mut *state.write().await,
-            ServerState {
+            OwnerState {
                 stopped: true,
                 ..Default::default()
             },
@@ -1066,6 +1491,268 @@ mod tests {
             .delete_server(server.id, Authorization::host())
             .await
             .unwrap();
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_holding_the_state_marks_it_stopped() {
+        let state = SharedState::default();
+        let text_channel_id = TextChannelId::new();
+        state.write().await.text_channels.insert(text_channel_id);
+
+        // Released normally, the state is left as it is.
+        drop(StopOnPanic(state.write().await));
+        {
+            let state = state.read().await;
+            assert!(!state.stopped);
+            assert!(state.text_channels.contains(&text_channel_id));
+        }
+
+        // Held across an await, like the actor holds it, so that it is
+        // dropped along with the panicked task.
+        let held = state.clone();
+        let task = tokio::spawn(async move {
+            let _state = StopOnPanic(held.write().await);
+            tokio::task::yield_now().await;
+            panic!("panic while holding the state");
+        });
+        assert!(task.await.unwrap_err().is_panic());
+        let state = state.read().await;
+        assert!(state.stopped);
+        assert!(state.text_channels.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn group_dm_channels_keep_an_admin_until_their_last_member_leaves() {
+        let mut f = fixture().await;
+        let other = f.other_user("other").await;
+        let now = time::OffsetDateTime::now_utc();
+        let dm_channel = DmChannel {
+            id: DmChannelId::new(),
+            host: f.user_ref.host.clone(),
+            content: runelink_types::dm_channel::DmChannelContent::Group {
+                title: None,
+            },
+            text_channel_id: TextChannelId::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        let owner = TextChannelOwner::DmChannel(dm_channel.id);
+        f.actors
+            .create_dm_channel(
+                dm_channel.clone(),
+                vec![
+                    (f.user_ref.clone(), DmChannelRole::Admin),
+                    (other.clone(), DmChannelRole::Member),
+                ],
+                Vec::new(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let as_member = |user_ref: &UserRef| {
+            Authorization::for_test_user(
+                user_ref.clone(),
+                Requirement::DmChannelMember(dm_channel.to_ref()),
+            )
+        };
+        // A role that is already so needs no admin.
+        let membership = f
+            .actors
+            .upsert_dm_membership(
+                dm_channel.id,
+                f.user_ref.clone(),
+                DmChannelRole::Admin,
+                None,
+                as_member(&other),
+            )
+            .await
+            .unwrap();
+        assert_eq!(membership.role, DmChannelRole::Admin);
+        let message = f
+            .actors
+            .create_message(
+                dm_channel.text_channel_id,
+                f.message("member".into()),
+                as_member(&f.user_ref),
+            )
+            .await
+            .unwrap();
+
+        // Non-members can't leave, and host admins can't delete messages.
+        let outsider = f.other_user("outsider").await;
+        sqlx::query("UPDATE users SET role = 'admin' WHERE name = $1")
+            .bind(&outsider.name)
+            .execute(&*f.pool)
+            .await
+            .unwrap();
+        let result = f
+            .actors
+            .delete_dm_membership(
+                dm_channel.id,
+                outsider.clone(),
+                Authorization::for_test_user(
+                    outsider.clone(),
+                    crate::ops::dm_channels::auth::delete_base(
+                        dm_channel.to_ref(),
+                        outsider.clone(),
+                    ),
+                ),
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        let location = queries::messages::get_location(
+            &f.pool,
+            &dm_channel.host,
+            message.id,
+        )
+        .await
+        .unwrap();
+        let delete = crate::ops::messages::auth::delete_local(&location);
+        let result = f
+            .actors
+            .delete_message(
+                dm_channel.text_channel_id,
+                message.id,
+                Authorization::for_test_user(outsider.clone(), delete),
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+
+        // The only admin leaves, so the remaining member becomes one.
+        f.actors
+            .delete_dm_membership(
+                dm_channel.id,
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.received().as_slice(),
+            [
+                ClientWsUpdate::DmChannelUpserted(_),
+                ClientWsUpdate::DmMembershipUpserted(_),
+                ClientWsUpdate::MessageUpserted(_),
+                ClientWsUpdate::DmMembershipDeleted { .. },
+                ClientWsUpdate::DmMembershipUpserted(membership),
+            ] if membership.user.as_ref() == other
+                && membership.role == DmChannelRole::Admin
+        ));
+        let result = f
+            .actors
+            .create_message(
+                dm_channel.text_channel_id,
+                f.message("former member".into()),
+                as_member(&f.user_ref),
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+
+        // The last member leaves, which deletes the DM channel.
+        f.actors
+            .delete_dm_membership(
+                dm_channel.id,
+                other.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        assert!(!f.actors.registry.lock().await.owners.contains_key(&owner));
+        assert!(matches!(
+            queries::dm_channels::get_by_id(
+                &*f.pool,
+                &dm_channel.host,
+                dm_channel.id
+            )
+            .await,
+            Err(ApiError::NotFound)
+        ));
+        f.cleanup_user(&other).await;
+        f.cleanup_user(&outsider).await;
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn group_dm_channel_upserts_check_roles_and_the_member_limit() {
+        let f = fixture().await;
+        let [ben, cat, dan] = [
+            f.other_user("ben").await,
+            f.other_user("cat").await,
+            f.other_user("dan").await,
+        ];
+        let now = crate::db::now();
+        let dm_channel = DmChannel {
+            id: DmChannelId::new(),
+            host: f.user_ref.host.clone(),
+            content: runelink_types::dm_channel::DmChannelContent::Group {
+                title: None,
+            },
+            text_channel_id: TextChannelId::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        f.actors
+            .create_dm_channel(
+                dm_channel.clone(),
+                vec![
+                    (f.user_ref.clone(), DmChannelRole::Admin),
+                    (ben.clone(), DmChannelRole::Member),
+                ],
+                Vec::new(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let upsert = |user_ref: &UserRef, role, auth| {
+            f.actors.upsert_dm_membership(
+                dm_channel.id,
+                user_ref.clone(),
+                role,
+                None,
+                auth,
+            )
+        };
+        let as_member = |user_ref: &UserRef| {
+            Authorization::for_test_user(
+                user_ref.clone(),
+                Requirement::DmChannelMember(dm_channel.to_ref()),
+            )
+        };
+
+        // Members change no roles, not even their own.
+        for (user_ref, role) in [
+            (&f.user_ref, DmChannelRole::Member),
+            (&ben, DmChannelRole::Admin),
+        ] {
+            let result = upsert(user_ref, role, as_member(&ben)).await;
+            assert!(
+                matches!(result, Err(ApiError::AuthError(_))),
+                "{result:?}"
+            );
+        }
+
+        // The only admin can't be demoted, not even by themselves.
+        let result =
+            upsert(&f.user_ref, DmChannelRole::Member, as_member(&f.user_ref))
+                .await;
+        assert!(matches!(result, Err(ApiError::BadRequest(_))), "{result:?}");
+
+        // Members add members, up to the host's limit.
+        upsert(&cat, DmChannelRole::Member, as_member(&ben))
+            .await
+            .unwrap();
+        let result = upsert(&dan, DmChannelRole::Member, as_member(&ben)).await;
+        assert!(matches!(result, Err(ApiError::BadRequest(_))), "{result:?}");
+
+        queries::dm_channels::delete(&*f.pool, dm_channel.id)
+            .await
+            .unwrap();
+        for user_ref in [&ben, &cat, &dan] {
+            f.cleanup_user(user_ref).await;
+        }
         f.cleanup().await;
     }
 }

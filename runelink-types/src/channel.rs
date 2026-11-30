@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 
 use crate::{
     host::Host,
-    ids::{ServerId, ServerRef},
+    ids::{DmChannelId, ServerId, ServerRef},
     metadata::Metadata,
 };
 
@@ -55,6 +55,52 @@ pub struct ServerChannel {
 pub enum ServerChannelContent {
     Text { text_channel_id: TextChannelId },
     Category,
+}
+
+/// What owns a text channel on its host: a server channel of a server, or a
+/// DM channel. Hosts name it in updates about the text channel so that peers
+/// know whom to send them to. On the wire it is exactly one of `server_id` or
+/// `dm_channel_id`, so it is flattened into what holds it.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawTextChannelOwner", into = "RawTextChannelOwner")]
+pub enum TextChannelOwner {
+    Server(ServerId),
+    DmChannel(DmChannelId),
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawTextChannelOwner {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_id: Option<ServerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dm_channel_id: Option<DmChannelId>,
+}
+
+impl TryFrom<RawTextChannelOwner> for TextChannelOwner {
+    type Error = &'static str;
+
+    fn try_from(raw: RawTextChannelOwner) -> Result<Self, Self::Error> {
+        match (raw.server_id, raw.dm_channel_id) {
+            (Some(server_id), None) => Ok(Self::Server(server_id)),
+            (None, Some(dm_channel_id)) => Ok(Self::DmChannel(dm_channel_id)),
+            _ => Err("expected exactly one of server_id or dm_channel_id"),
+        }
+    }
+}
+
+impl From<TextChannelOwner> for RawTextChannelOwner {
+    fn from(owner: TextChannelOwner) -> Self {
+        match owner {
+            TextChannelOwner::Server(server_id) => Self {
+                server_id: Some(server_id),
+                dm_channel_id: None,
+            },
+            TextChannelOwner::DmChannel(dm_channel_id) => Self {
+                server_id: None,
+                dm_channel_id: Some(dm_channel_id),
+            },
+        }
+    }
 }
 
 /// A new server channel, placed after its future siblings.

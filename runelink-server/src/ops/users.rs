@@ -67,13 +67,21 @@ pub async fn get_by_ref(
         Ok(user)
     } else {
         let host = user_ref.host.clone();
-        federation::request!(
+        let user = federation::request!(
             state,
             &host,
             None,
-            FederationWsRequest::UsersGetByRef { user_ref },
+            FederationWsRequest::UsersGetByRef {
+                user_ref: user_ref.clone()
+            },
             FederationWsReply::UsersGetByRef(user) => user
-        )
+        )?;
+        if user.as_ref() != user_ref {
+            return Err(ApiError::BadRequest(format!(
+                "{host} returned another user than {user_ref}"
+            )));
+        }
+        Ok(user)
     }
 }
 

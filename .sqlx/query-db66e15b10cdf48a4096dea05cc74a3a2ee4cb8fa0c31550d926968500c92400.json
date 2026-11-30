@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            (SELECT server_id FROM server_channels WHERE text_channel_id = $1)\n                AS server_id,\n            (SELECT id FROM dm_channels WHERE text_channel_id = $1)\n                AS dm_channel_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "dm_channel_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "db66e15b10cdf48a4096dea05cc74a3a2ee4cb8fa0c31550d926968500c92400"
+}

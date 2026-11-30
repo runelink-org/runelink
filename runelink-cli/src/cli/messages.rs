@@ -5,6 +5,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use runelink_client::requests;
 use runelink_types::{
     channel::{ServerChannelId, TextChannelId, TextChannelRef},
+    dm_channel::DmChannelId,
     message::{Message, MessageId, MessageRef, NewMessage},
     server::ServerId,
 };
@@ -57,7 +58,7 @@ pub struct MessageGetArgs {
     /// The ID of the message to fetch
     #[clap(long)]
     pub message_id: MessageId,
-    /// The host of the server the message is in
+    /// The host of the message
     #[clap(long)]
     pub host: Option<String>,
 }
@@ -83,13 +84,19 @@ pub struct TextChannelArgs {
     /// The server to select a channel from
     #[clap(long, conflicts_with_all = ["channel_id", "text_channel_id"])]
     pub server_id: Option<ServerId>,
+    /// The ID of a DM channel
+    #[clap(
+        long,
+        conflicts_with_all = ["server_id", "channel_id", "text_channel_id"]
+    )]
+    pub dm_channel_id: Option<DmChannelId>,
     /// The ID of the channel
     #[clap(long, conflicts_with = "text_channel_id")]
     pub channel_id: Option<ServerChannelId>,
     /// The ID of the underlying text channel
     #[clap(long)]
     pub text_channel_id: Option<TextChannelId>,
-    /// The host of the server
+    /// The host of the server or DM channel
     #[clap(long)]
     pub host: Option<String>,
 }
@@ -99,7 +106,7 @@ pub struct MessageDeleteArgs {
     /// The ID of the message to delete
     #[clap(long)]
     pub message_id: MessageId,
-    /// The host of the server
+    /// The host of the message
     #[clap(long)]
     pub host: Option<String>,
 }
@@ -262,6 +269,14 @@ async fn resolve_text_channel(
     if let Some(text_channel_id) = args.text_channel_id {
         let host = ctx.resource_host(args.host.as_deref())?;
         return Ok(TextChannelRef::new(host, text_channel_id));
+    }
+    if let Some(dm_channel_id) = args.dm_channel_id {
+        return super::dms::resolve_text_channel(
+            ctx,
+            dm_channel_id,
+            args.host.as_deref(),
+        )
+        .await;
     }
     let channel = get_channel_selection_with_inputs(
         ctx,
@@ -499,8 +514,10 @@ mod tests {
 pub struct MessageEditArgs {
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataEditArgs,
+    /// The ID of the message to edit
     #[clap(long)]
     pub message_id: MessageId,
+    /// The host of the message
     #[clap(long)]
     pub host: Option<String>,
     /// Replacement message text

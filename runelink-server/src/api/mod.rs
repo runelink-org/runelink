@@ -8,6 +8,7 @@ use tower_http::cors;
 mod auth;
 mod capabilities;
 mod channels;
+mod dm_channels;
 mod memberships;
 mod messages;
 mod servers;
@@ -42,6 +43,10 @@ pub fn router() -> Router<AppState> {
             "/users/{host}/{name}/servers",
             get(memberships::get_by_user),
         )
+        .route(
+            "/users/{host}/{name}/dm_channels",
+            get(dm_channels::get_by_user),
+        )
         .route("/messages", get(messages::get_all))
         .route(
             "/messages/{host}/{id}",
@@ -61,6 +66,19 @@ pub fn router() -> Router<AppState> {
                 .patch(channels::update),
         )
         .route("/channels/{host}/{id}/move", post(channels::move_channel))
+        .route("/dm_channels", post(dm_channels::create))
+        .route(
+            "/dm_channels/{host}/{id}",
+            get(dm_channels::get_by_id).patch(dm_channels::update),
+        )
+        .route(
+            "/dm_channels/{host}/{id}/users",
+            get(dm_channels::get_members).post(dm_channels::upsert_membership),
+        )
+        .route(
+            "/dm_channels/{host}/{id}/users/{user_host}/{name}",
+            axum::routing::delete(dm_channels::delete_membership),
+        )
         .route("/servers", get(servers::get_all).post(servers::create))
         .route(
             "/servers/{host}/{id}",

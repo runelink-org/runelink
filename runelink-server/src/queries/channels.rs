@@ -1,7 +1,7 @@
 use runelink_types::{
     channel::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
-        ServerChannelKind, TextChannelId,
+        ServerChannelKind, TextChannelId, TextChannelOwner,
     },
     host::Host,
     server::ServerId,
@@ -150,18 +150,39 @@ pub async fn get_server_id(
     Ok(server_id.into())
 }
 
-/// Get the server whose channel owns a text channel.
-pub async fn get_server_id_by_text_channel(
+/// Get what owns a text channel: a server channel's server, or a DM channel.
+pub async fn get_owner_by_text_channel(
     pool: &DbPool,
     text_channel_id: TextChannelId,
-) -> ApiResult<ServerId> {
-    let server_id = sqlx::query_scalar!(
-        "SELECT server_id FROM server_channels WHERE text_channel_id = $1;",
+) -> ApiResult<TextChannelOwner> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            (SELECT server_id FROM server_channels WHERE text_channel_id = $1)
+                AS server_id,
+            (SELECT id FROM dm_channels WHERE text_channel_id = $1)
+                AS dm_channel_id
+        "#,
         text_channel_id.as_uuid(),
     )
     .fetch_one(pool)
     .await?;
-    Ok(server_id.into())
+    owner(row.server_id, row.dm_channel_id)
+}
+
+/// A text channel's owner, from the IDs of the server or DM channel that owns
+/// it, if any.
+pub(super) fn owner(
+    server_id: Option<Uuid>,
+    dm_channel_id: Option<Uuid>,
+) -> ApiResult<TextChannelOwner> {
+    match (server_id, dm_channel_id) {
+        (Some(server_id), _) => Ok(TextChannelOwner::Server(server_id.into())),
+        (None, Some(dm_channel_id)) => {
+            Ok(TextChannelOwner::DmChannel(dm_channel_id.into()))
+        }
+        (None, None) => Err(ApiError::NotFound),
+    }
 }
 
 /// The servers whose channels own the given text channels, leaving out text

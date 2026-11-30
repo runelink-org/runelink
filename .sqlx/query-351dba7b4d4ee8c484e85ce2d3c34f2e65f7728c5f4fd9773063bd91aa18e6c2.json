@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM user_remote_dm_channel_memberships\n        WHERE remote_dm_channel_host = $1 AND remote_dm_channel_id = $2\n            AND user_name = $3 AND user_host = $4\n        RETURNING announced\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "announced",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "user_remote_dm_channel_memberships",
+            "name": "announced"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "351dba7b4d4ee8c484e85ce2d3c34f2e65f7728c5f4fd9773063bd91aa18e6c2"
+}

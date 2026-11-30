@@ -233,6 +233,125 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::MembershipsDelete)
         }
 
+        ClientWsRequest::DmChannelsCreate {
+            new_dm_channel,
+            target_host,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::create(),
+            )
+            .await?;
+            let dm_channel = ops::dm_channels::create(
+                state,
+                &session,
+                &new_dm_channel,
+                target_host.as_ref(),
+            )
+            .await?;
+            Ok(ClientWsReply::DmChannelsCreate(dm_channel))
+        }
+
+        ClientWsRequest::DmChannelsGetById { dm_channel_ref } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::get_by_id(dm_channel_ref.clone()),
+            )
+            .await?;
+            let dm_channel =
+                ops::dm_channels::get_by_id(state, &session, &dm_channel_ref)
+                    .await?;
+            Ok(ClientWsReply::DmChannelsGetById(dm_channel))
+        }
+
+        ClientWsRequest::DmChannelsUpdate {
+            dm_channel_ref,
+            dm_channel_update,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::update(dm_channel_ref.clone()),
+            )
+            .await?;
+            let dm_channel = ops::dm_channels::update(
+                state,
+                &session,
+                &dm_channel_ref,
+                &dm_channel_update,
+            )
+            .await?;
+            Ok(ClientWsReply::DmChannelsUpdate(dm_channel))
+        }
+
+        ClientWsRequest::DmMembershipsGetByUser { user_ref } => {
+            authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::get_by_user(user_ref.clone()),
+            )
+            .await?;
+            let memberships =
+                ops::dm_channels::get_by_user(state, &user_ref).await?;
+            Ok(ClientWsReply::DmMembershipsGetByUser(memberships))
+        }
+
+        ClientWsRequest::DmMembershipsGetMembersByDmChannel {
+            dm_channel_ref,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::get_members(dm_channel_ref.clone()),
+            )
+            .await?;
+            let members =
+                ops::dm_channels::get_members(state, &session, &dm_channel_ref)
+                    .await?;
+            Ok(ClientWsReply::DmMembershipsGetMembersByDmChannel(members))
+        }
+
+        ClientWsRequest::DmMembershipsUpsert { new_membership } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::upsert(&new_membership),
+            )
+            .await?;
+            let membership = ops::dm_channels::upsert_membership(
+                state,
+                &session,
+                &new_membership,
+            )
+            .await?;
+            Ok(ClientWsReply::DmMembershipsUpsert(membership))
+        }
+
+        ClientWsRequest::DmMembershipsDelete {
+            dm_channel_ref,
+            user_ref,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::delete(
+                    dm_channel_ref.clone(),
+                    user_ref.clone(),
+                ),
+            )
+            .await?;
+            ops::dm_channels::delete_membership(
+                state,
+                &session,
+                &dm_channel_ref,
+                &user_ref,
+            )
+            .await?;
+            Ok(ClientWsReply::DmMembershipsDelete)
+        }
+
         ClientWsRequest::ServersCreate {
             new_server,
             target_host,

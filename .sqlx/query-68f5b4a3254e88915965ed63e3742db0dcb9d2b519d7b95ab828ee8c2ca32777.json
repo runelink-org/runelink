@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM dm_channel_members\n        WHERE dm_channel_id = $1 AND user_name = $2 AND user_host = $3\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "68f5b4a3254e88915965ed63e3742db0dcb9d2b519d7b95ab828ee8c2ca32777"
+}

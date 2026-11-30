@@ -25,3 +25,11 @@ pub async fn get_pool(config: &HostConfig) -> sqlx::Result<DbPool> {
         .connect(&config.database_url)
         .await
 }
+
+/// Now, at the database's microsecond precision, so that a time stored and
+/// read back, or sent to peers, compares equal.
+pub fn now() -> time::OffsetDateTime {
+    let now = time::OffsetDateTime::now_utc();
+    now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .expect("truncating nanoseconds keeps them in range")
+}

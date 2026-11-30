@@ -14,6 +14,7 @@ use crate::{
 pub mod account;
 pub mod channels;
 pub mod context;
+pub mod dms;
 pub mod input;
 pub mod members;
 pub mod messages;
@@ -68,6 +69,8 @@ pub enum Commands {
     Logout(account::LogoutArgs),
     /// Manage channels and categories
     Channel(channels::ChannelArgs),
+    /// Manage direct message (DM) channels
+    Dm(dms::DmArgs),
     /// Manage messages
     Message(messages::MessageArgs),
     /// Manage servers
@@ -140,6 +143,9 @@ pub async fn handle_cli(
         }
         Commands::Channel(args) => {
             channels::handle_channel_commands(ctx, args).await?;
+        }
+        Commands::Dm(args) => {
+            dms::handle_dm_commands(ctx, args).await?;
         }
         Commands::Message(args) => {
             messages::handle_message_commands(ctx, args).await?;

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT user_name, user_host AS \"user_host: Host\"\n        FROM user_remote_dm_channel_memberships\n        WHERE remote_dm_channel_host = $1 AND remote_dm_channel_id = $2\n            AND announced\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_remote_dm_channel_memberships",
+            "name": "user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_host: Host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_remote_dm_channel_memberships",
+            "name": "user_host"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ba049132014e0ba61e60fe3fcf2f78cb3955f7d4c7512089ea9c2bc679911e45"
+}

@@ -1,5 +1,6 @@
 use runelink_types::{
-    channel::{TextChannelId, TextChannelRef},
+    channel::{TextChannelId, TextChannelOwner, TextChannelRef},
+    dm_channel::DmChannelRef,
     host::Host,
     message::{Message, MessageId, MessageRef, NewMessage},
     server::ServerRef,
@@ -222,16 +223,48 @@ pub mod auth {
     use crate::auth::Requirement as Req;
     use crate::or;
 
+    /// Members of the text channel's server or DM channel.
+    fn owner_member(host: &Host, owner: TextChannelOwner) -> Req {
+        match owner {
+            TextChannelOwner::Server(server_id) => {
+                Req::ServerMember(ServerRef::new(host.clone(), server_id))
+            }
+            TextChannelOwner::DmChannel(dm_channel_id) => Req::DmChannelMember(
+                DmChannelRef::new(host.clone(), dm_channel_id),
+            ),
+        }
+    }
+
+    /// Members read messages, and so do host admins, except in DM channels.
+    fn owner_reader(host: &Host, owner: TextChannelOwner) -> Req {
+        let member = owner_member(host, owner);
+        match owner {
+            TextChannelOwner::Server(_) => member.or_admin(),
+            TextChannelOwner::DmChannel(_) => member,
+        }
+    }
+
+    /// Server admins moderate their servers' messages. DM channels have no
+    /// moderators, so only authors delete their messages there.
+    fn owner_moderator(host: &Host, owner: TextChannelOwner) -> Req {
+        match owner {
+            TextChannelOwner::Server(server_id) => {
+                Req::ServerAdmin(ServerRef::new(host.clone(), server_id))
+            }
+            TextChannelOwner::DmChannel(_) => Req::Never,
+        }
+    }
+
     async fn text_channel_member(
         state: &AppState,
         text_channel_id: TextChannelId,
     ) -> ApiResult<Req> {
-        let server_id = queries::channels::get_server_id_by_text_channel(
+        let owner = queries::channels::get_owner_by_text_channel(
             &state.db_pool,
             text_channel_id,
         )
         .await?;
-        Ok(Req::ServerMember(state.config.local_ref(server_id)))
+        Ok(owner_member(state.config.public_host(), owner))
     }
 
     async fn message_member(
@@ -244,14 +277,14 @@ pub mod auth {
             message_id,
         )
         .await?;
-        Ok(Req::ServerMember(location.server_ref))
+        Ok(owner_member(&location.host, location.owner))
     }
 
     fn delete_base(location: &MessageLocation) -> Req {
-        let admin = Req::ServerAdmin(location.server_ref.clone());
+        let moderator = owner_moderator(&location.host, location.owner);
         match &location.author {
-            Some(author) => or!(Req::User(author.clone()), admin),
-            None => admin,
+            Some(author) => or!(Req::User(author.clone()), moderator),
+            None => moderator,
         }
     }
 
@@ -259,7 +292,7 @@ pub mod auth {
         match &location.author {
             Some(author) => crate::and!(
                 Req::User(author.clone()),
-                Req::ServerMember(location.server_ref.clone())
+                owner_member(&location.host, location.owner)
             ),
             None => Req::Never,
         }
@@ -300,8 +333,12 @@ pub mod auth {
         if state.config.locality(&text_channel_ref.host).is_remote() {
             return Ok(Req::Client);
         }
-        let base = text_channel_member(state, text_channel_ref.id).await?;
-        Ok(base.or_admin().client_only())
+        let owner = queries::channels::get_owner_by_text_channel(
+            &state.db_pool,
+            text_channel_ref.id,
+        )
+        .await?;
+        Ok(owner_reader(&text_channel_ref.host, owner).client_only())
     }
 
     pub async fn get_by_id(
@@ -311,14 +348,27 @@ pub mod auth {
         if state.config.locality(&message_ref.host).is_remote() {
             return Ok(Req::Client);
         }
-        let base = message_member(state, message_ref.id).await?;
-        Ok(base.or_admin().client_only())
+        let location = queries::messages::get_location(
+            &state.db_pool,
+            &message_ref.host,
+            message_ref.id,
+        )
+        .await?;
+        Ok(owner_reader(&location.host, location.owner).client_only())
+    }
+
+    /// Host admins have no say over DM channels' messages.
+    pub(crate) fn delete_local(location: &MessageLocation) -> Req {
+        match location.owner {
+            TextChannelOwner::Server(_) => delete_base(location).or_admin(),
+            TextChannelOwner::DmChannel(_) => delete_base(location),
+        }
     }
 
     pub fn delete(target: &MessageTarget) -> Req {
         match target {
             MessageTarget::Local(location) => {
-                delete_base(location).or_admin().client_only()
+                delete_local(location).client_only()
             }
             MessageTarget::Remote(_) => Req::Client,
         }

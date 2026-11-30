@@ -1,5 +1,7 @@
 use log::debug;
 use runelink_types::{
+    channel::TextChannelOwner,
+    dm_channel::{DmChannelRef, NewDmChannelMembership},
     host::Host,
     presence::ServerChannelTyping,
     server::ServerRef,
@@ -34,6 +36,25 @@ async fn fanout_remote_server_update(
     else {
         return Ok(());
     };
+    let _ = state
+        .client_ws_manager
+        .send_update_to_users(local_users, client_update)
+        .await;
+    Ok(())
+}
+
+/// Fanout a remote DM channel update to its local members whose memberships are
+/// announced (best effort).
+async fn fanout_remote_dm_channel_update(
+    state: &AppState,
+    dm_channel_ref: &DmChannelRef,
+    client_update: ClientWsUpdate,
+) -> ApiResult<()> {
+    let local_users = queries::dm_channels::get_remote_members(
+        &state.db_pool,
+        dm_channel_ref,
+    )
+    .await?;
     let _ = state
         .client_ws_manager
         .send_update_to_users(local_users, client_update)
@@ -200,13 +221,127 @@ pub(super) async fn handle_federation_update(
             .await?;
         }
 
-        FederationWsUpdate::MessageUpserted { server_id, message } => {
-            fanout_remote_server_update(
-                state,
-                &ServerRef::new(message.host.clone(), server_id),
-                ClientWsUpdate::MessageUpserted(message),
+        FederationWsUpdate::MessageUpserted { owner, message } => {
+            let host = message.host.clone();
+            let update = ClientWsUpdate::MessageUpserted(message);
+            match owner {
+                TextChannelOwner::Server(server_id) => {
+                    fanout_remote_server_update(
+                        state,
+                        &ServerRef::new(host, server_id),
+                        update,
+                    )
+                    .await?;
+                }
+                TextChannelOwner::DmChannel(dm_channel_id) => {
+                    fanout_remote_dm_channel_update(
+                        state,
+                        &DmChannelRef::new(host, dm_channel_id),
+                        update,
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        FederationWsUpdate::DmChannelUpserted(dm_channel) => {
+            // Announces the memberships a new DM channel was created with,
+            // first so that they hear about it too. Later adds are announced
+            // by their own `DmMembershipUpserted`.
+            queries::dm_channels::announce_remote_founders(
+                &state.db_pool,
+                &dm_channel.to_ref(),
             )
             .await?;
+            // Stale or uncached DM channels are not worth telling anyone
+            // about.
+            if !queries::dm_channels::update_remote(&state.db_pool, &dm_channel)
+                .await?
+            {
+                return Ok(());
+            }
+            fanout_remote_dm_channel_update(
+                state,
+                &dm_channel.to_ref(),
+                ClientWsUpdate::DmChannelUpserted(dm_channel),
+            )
+            .await?;
+        }
+
+        FederationWsUpdate::DmChannelDeleted { dm_channel_ref } => {
+            fanout_remote_dm_channel_update(
+                state,
+                &dm_channel_ref,
+                ClientWsUpdate::DmChannelDeleted {
+                    dm_channel_ref: dm_channel_ref.clone(),
+                },
+            )
+            .await?;
+            // Cached memberships go with it.
+            queries::dm_channels::delete_remote(
+                &state.db_pool,
+                &dm_channel_ref,
+            )
+            .await?;
+        }
+
+        FederationWsUpdate::DmMembershipUpserted(membership) => {
+            // As for servers, only local users' memberships are cached.
+            if state.config.locality(&membership.user.host).is_local() {
+                ops::dm_channels::store_cached(
+                    state,
+                    &[membership.clone().into()],
+                    true,
+                )
+                .await?;
+            } else {
+                queries::dm_channels::update_remote(
+                    &state.db_pool,
+                    &membership.dm_channel,
+                )
+                .await?;
+            }
+            fanout_remote_dm_channel_update(
+                state,
+                &membership.dm_channel.to_ref(),
+                ClientWsUpdate::DmMembershipUpserted(membership),
+            )
+            .await?;
+        }
+
+        FederationWsUpdate::DmMembershipDeleted {
+            dm_channel_ref,
+            user_ref,
+        } => {
+            // Collected first, so that a local user who left hears about it.
+            // A user whose membership was never announced never saw it.
+            let targets = queries::dm_channels::get_remote_members(
+                &state.db_pool,
+                &dm_channel_ref,
+            )
+            .await?;
+            if state.config.locality(&user_ref.host).is_local() {
+                let announced = queries::dm_channels::delete_remote_membership(
+                    &state.db_pool,
+                    &dm_channel_ref,
+                    &user_ref,
+                )
+                .await?;
+                // A forgotten add that nobody here heard about.
+                if announced == Some(false) {
+                    return Ok(());
+                }
+            }
+            let _ = state
+                .client_ws_manager
+                .send_update_to_users(
+                    targets,
+                    ClientWsUpdate::DmMembershipDeleted {
+                        dm_channel_ref,
+                        user_ref,
+                    },
+                )
+                .await;
         }
 
         FederationWsUpdate::RemoteUserDeleted { user_ref } => {
@@ -756,6 +891,156 @@ pub(super) async fn handle_federation_request(
             )
             .await?;
             Ok(FederationWsReply::MessagesDelete(message))
+        }
+
+        FederationWsRequest::DmChannelsCreate(new_dm_channel) => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::create(),
+            )
+            .await?;
+            let dm_channel = ops::dm_channels::create(
+                state,
+                &session,
+                &new_dm_channel,
+                None,
+            )
+            .await?;
+            Ok(FederationWsReply::DmChannelsCreate(dm_channel))
+        }
+
+        FederationWsRequest::DmChannelsGetById { dm_channel_id } => {
+            let dm_channel_ref = state.config.local_ref(dm_channel_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::get_by_id(
+                    dm_channel_ref.clone(),
+                ),
+            )
+            .await?;
+            let dm_channel =
+                ops::dm_channels::get_by_id(state, &session, &dm_channel_ref)
+                    .await?;
+            Ok(FederationWsReply::DmChannelsGetById(dm_channel))
+        }
+
+        FederationWsRequest::DmChannelsUpdate {
+            dm_channel_id,
+            dm_channel_update,
+        } => {
+            let dm_channel_ref = state.config.local_ref(dm_channel_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::update(
+                    dm_channel_ref.clone(),
+                ),
+            )
+            .await?;
+            let dm_channel = ops::dm_channels::update(
+                state,
+                &session,
+                &dm_channel_ref,
+                &dm_channel_update,
+            )
+            .await?;
+            Ok(FederationWsReply::DmChannelsUpdate(dm_channel))
+        }
+
+        FederationWsRequest::DmMembershipsGetMembersByDmChannel {
+            dm_channel_id,
+        } => {
+            let dm_channel_ref = state.config.local_ref(dm_channel_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::get_members(
+                    dm_channel_ref.clone(),
+                ),
+            )
+            .await?;
+            let members =
+                ops::dm_channels::get_members(state, &session, &dm_channel_ref)
+                    .await?;
+            Ok(FederationWsReply::DmMembershipsGetMembersByDmChannel(
+                members,
+            ))
+        }
+
+        FederationWsRequest::DmMembershipsUpsert {
+            dm_channel_id,
+            user_ref,
+            role,
+        } => {
+            let new_membership = NewDmChannelMembership {
+                dm_channel_ref: state.config.local_ref(dm_channel_id),
+                user_ref,
+                role,
+            };
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::upsert(&new_membership),
+            )
+            .await?;
+            let membership = ops::dm_channels::upsert_membership(
+                state,
+                &session,
+                &new_membership,
+            )
+            .await?;
+            Ok(FederationWsReply::DmMembershipsUpsert(membership))
+        }
+
+        FederationWsRequest::DmMembershipsDelete {
+            dm_channel_id,
+            user_ref,
+        } => {
+            let dm_channel_ref = state.config.local_ref(dm_channel_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::delete(
+                    dm_channel_ref.clone(),
+                    user_ref.clone(),
+                ),
+            )
+            .await?;
+            ops::dm_channels::delete_membership(
+                state,
+                &session,
+                &dm_channel_ref,
+                &user_ref,
+            )
+            .await?;
+            Ok(FederationWsReply::DmMembershipsDelete)
+        }
+
+        FederationWsRequest::DmMembershipsCache(memberships) => {
+            authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::cache(),
+            )
+            .await?;
+            let sender = state
+                .federation_ws_manager
+                .authenticated_host(conn_id)
+                .await
+                .ok_or_else(|| {
+                    ApiError::AuthError("Only peers add DM channels".into())
+                })?;
+            ops::dm_channels::cache(state, &sender, &memberships).await?;
+            Ok(FederationWsReply::DmMembershipsCache)
         }
 
         FederationWsRequest::PresenceStatusesGet { server_ids } => {

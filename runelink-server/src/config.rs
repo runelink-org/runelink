@@ -67,6 +67,8 @@ pub struct HostConfig {
     pub bind_port: u16,
     pub secure: bool,
     pub key_dir: PathBuf,
+    /// The most members a group DM channel owned by this host may have.
+    pub max_group_dm_members: usize,
 }
 
 impl HostConfig {
@@ -117,6 +119,7 @@ impl HostConfig {
             bind_port: 7000,
             secure: false,
             key_dir: PathBuf::new(),
+            max_group_dm_members: DEFAULT_MAX_GROUP_DM_MEMBERS,
         }
     }
 
@@ -211,6 +214,8 @@ struct RawHostConfig {
     #[serde(default = "default_secure")]
     secure: bool,
     key_dir: Option<PathBuf>,
+    #[serde(default = "default_max_group_dm_members")]
+    max_group_dm_members: usize,
 }
 
 impl RawHostConfig {
@@ -243,6 +248,12 @@ impl RawHostConfig {
                 reason: "bind_host cannot be empty".to_string(),
             });
         }
+        if self.max_group_dm_members < 2 {
+            return Err(ConfigError::InvalidHostEntry {
+                index,
+                reason: "max_group_dm_members must be at least 2".to_string(),
+            });
+        }
         let bind_port = self.bind_port.unwrap_or(self.public_port);
         let key_dir = self
             .key_dir
@@ -254,12 +265,19 @@ impl RawHostConfig {
             bind_port,
             secure: self.secure,
             key_dir,
+            max_group_dm_members: self.max_group_dm_members,
         })
     }
 }
 
 fn default_public_port() -> u16 {
     DEFAULT_PORT
+}
+
+const DEFAULT_MAX_GROUP_DM_MEMBERS: usize = 1024;
+
+fn default_max_group_dm_members() -> usize {
+    DEFAULT_MAX_GROUP_DM_MEMBERS
 }
 
 fn default_secure() -> bool {

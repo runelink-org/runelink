@@ -52,8 +52,10 @@ use crate::{capabilities::federation_websocket, ids::ConnId, state::AppState};
 type PendingFederationReplySender =
     oneshot::Sender<Result<FederationWsReply, WsError>>;
 
-/// The updates that cache a request's result here. Only the host's updates
-/// write these caches, so a request is refused unless the host sends them.
+/// The updates that keep a request's result cached, here or, for DM
+/// memberships cached on a member's home host, there. Only the owning host's
+/// updates write these caches, so a request is refused unless both hosts
+/// support them.
 fn cached_by(request: &FederationWsRequest) -> &'static [Capability] {
     match request {
         FederationWsRequest::ServersCreate(_) => {
@@ -66,6 +68,18 @@ fn cached_by(request: &FederationWsRequest) -> &'static [Capability] {
         FederationWsRequest::MembershipsUpsert { .. }
         | FederationWsRequest::MembershipsDelete { .. } => {
             &[Capability::MembershipsEvents]
+        }
+        FederationWsRequest::DmChannelsCreate(_)
+        | FederationWsRequest::DmMembershipsCache(_) => &[
+            Capability::DmChannelsEvents,
+            Capability::DmMembershipsEvents,
+        ],
+        FederationWsRequest::DmChannelsUpdate { .. } => {
+            &[Capability::DmChannelsEvents]
+        }
+        FederationWsRequest::DmMembershipsUpsert { .. }
+        | FederationWsRequest::DmMembershipsDelete { .. } => {
+            &[Capability::DmMembershipsEvents]
         }
         _ => &[],
     }

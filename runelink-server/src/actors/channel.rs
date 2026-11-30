@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use runelink_types::{
-    channel::TextChannelId,
+    channel::{TextChannelId, TextChannelOwner},
     host::Host,
     message::{Message, MessageId, MessageUpdate, NewMessage},
-    server::ServerId,
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use sqlx::PgConnection;
@@ -14,8 +13,8 @@ use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, mpsc};
 
 use super::{
-    ActorCtx, ActorFacts, ChannelMailbox, Envelope, MAILBOX_CAPACITY, Registry,
-    ServerState, SharedState, Update,
+    ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
+    SharedState, Update, begin_checked,
 };
 use crate::{
     auth::Authorization,
@@ -36,7 +35,7 @@ pub(super) enum ChannelOp {
 pub(super) fn spawn(
     ctx: ActorCtx,
     registry: Arc<Mutex<Registry>>,
-    server_id: ServerId,
+    owner: TextChannelOwner,
     text_channel_id: TextChannelId,
     state: SharedState,
 ) -> ChannelMailbox {
@@ -45,16 +44,16 @@ pub(super) fn spawn(
     tokio::spawn(async move {
         let mut clock = Clock::default();
         while let Some(Envelope { op, auth, reply }) = inbox.recv().await {
-            // Held until the message is fanned out, so that server operations
+            // Held until the message is fanned out, so that owner operations
             // never interleave with it.
             let state = state.read().await;
             if !state.text_channels.contains(&text_channel_id) {
                 let _ = reply.send(Err(ApiError::NotFound));
                 drop(state);
-                // The channel is gone, or its server actor panicked and a
+                // The channel is gone, or its owner's actor panicked and a
                 // reload can restore it. Either way, this actor refuses what
                 // it has queued without checking the state again, and stops.
-                // It leaves the registry here if its server actor didn't
+                // It leaves the registry here if its owner's actor didn't
                 // clear it.
                 inbox.close();
                 let mut registry = registry.lock().await;
@@ -73,7 +72,7 @@ pub(super) fn spawn(
             }
             let result = execute(
                 &ctx,
-                server_id,
+                owner,
                 text_channel_id,
                 &state,
                 &mut clock,
@@ -88,7 +87,7 @@ pub(super) fn spawn(
                             message.clone(),
                         ),
                         federation: FederationWsUpdate::MessageUpserted {
-                            server_id,
+                            owner,
                             message: message.clone(),
                         },
                     };
@@ -106,20 +105,14 @@ pub(super) fn spawn(
 /// Run one operation in its own transaction.
 async fn execute(
     ctx: &ActorCtx,
-    server_id: ServerId,
+    owner: TextChannelOwner,
     text_channel_id: TextChannelId,
-    state: &ServerState,
+    state: &OwnerState,
     clock: &mut Clock,
     op: ChannelOp,
     auth: Authorization,
 ) -> ApiResult<Message> {
-    let mut tx = ctx.db_pool.begin().await?;
-    let mut facts = ActorFacts {
-        conn: &mut tx,
-        server_ref: ctx.config.local_ref(server_id),
-        state,
-    };
-    auth.check(&ctx.config, &mut facts).await?;
+    let mut tx = begin_checked(ctx, owner, state, &auth).await?;
     let now = clock.next(&mut tx, text_channel_id).await?;
     let message =
         apply(&mut tx, ctx.config.public_host(), text_channel_id, op, now)
@@ -224,10 +217,7 @@ impl Clock {
                 queries::messages::latest_time(conn, text_channel_id).await?
             }
         };
-        let now = OffsetDateTime::now_utc();
-        let now = now
-            .replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
-            .expect("truncating nanoseconds keeps them in range");
+        let now = crate::db::now();
         let next = match last {
             Some(last) => now.max(last + Duration::microseconds(1)),
             None => now,

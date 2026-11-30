@@ -9,8 +9,8 @@ use runelink_types::capability::{
     Capability, CapabilityDiscovery, CapabilityVersion, HTTP_CAPABILITY_HEADER,
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
-        NEGOTIATION_VERSION, auth, channels, memberships, messages, servers,
-        users,
+        NEGOTIATION_VERSION, auth, channels, dm_channels, dm_memberships,
+        memberships, messages, servers, users,
     },
 };
 use runelink_types::host::Host;
@@ -135,6 +135,28 @@ fn required_capability(
         | (&Method::DELETE, "/servers/{host}/{id}/users/{user_host}/{name}") => {
             required(Capability::MembershipsWrite, memberships::WRITE_VERSIONS)
         }
+        (&Method::POST, "/dm_channels") => {
+            required(Capability::DmChannelsCreate, dm_channels::CREATE_VERSIONS)
+        }
+        (&Method::GET, "/dm_channels/{host}/{id}") => {
+            required(Capability::DmChannelsRead, dm_channels::READ_VERSIONS)
+        }
+        (&Method::PATCH, "/dm_channels/{host}/{id}") => {
+            required(Capability::DmChannelsUpdate, dm_channels::UPDATE_VERSIONS)
+        }
+        (&Method::GET, "/users/{host}/{name}/dm_channels")
+        | (&Method::GET, "/dm_channels/{host}/{id}/users") => required(
+            Capability::DmMembershipsRead,
+            dm_memberships::READ_VERSIONS,
+        ),
+        (&Method::POST, "/dm_channels/{host}/{id}/users")
+        | (
+            &Method::DELETE,
+            "/dm_channels/{host}/{id}/users/{user_host}/{name}",
+        ) => required(
+            Capability::DmMembershipsWrite,
+            dm_memberships::WRITE_VERSIONS,
+        ),
         (&Method::GET, "/servers")
         | (&Method::GET, "/servers/{host}/{id}")
         | (&Method::GET, "/servers/{host}/{id}/with_channels") => {

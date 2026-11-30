@@ -1,8 +1,8 @@
 use runelink_types::{
-    channel::TextChannelId,
+    channel::{TextChannelId, TextChannelOwner},
     host::Host,
     message::{Message, MessageContent, MessageId, NewMessage},
-    server::{ServerId, ServerRef},
+    server::ServerId,
     user::{User, UserRef},
 };
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,7 @@ pub async fn insert(
     row.into_message(host)
 }
 
+/// All messages in servers on this host, leaving out DM channels.
 pub async fn get_all(pool: &DbPool, host: &Host) -> ApiResult<Vec<Message>> {
     let rows = sqlx::query_as!(
         DbMessage,
@@ -152,6 +153,7 @@ pub async fn get_all(pool: &DbPool, host: &Host) -> ApiResult<Vec<Message>> {
             m.edited_at,
             to_jsonb(a) AS "author: Json<User>"
         FROM messages m
+        JOIN server_channels c ON c.text_channel_id = m.text_channel_id
         LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
         ORDER BY m.created_at DESC;
         "#
@@ -254,11 +256,13 @@ pub async fn get_by_id(
     db_message.into_message(host)
 }
 
-/// Where a message lives, and its author if they still exist.
+/// Where a message lives on this host, and its author if they still exist.
 #[derive(Debug)]
 pub struct MessageLocation {
     pub message_id: MessageId,
-    pub server_ref: ServerRef,
+    /// This host.
+    pub host: Host,
+    pub owner: TextChannelOwner,
     pub text_channel_id: TextChannelId,
     pub author: Option<UserRef>,
 }
@@ -271,23 +275,27 @@ pub async fn get_location(
 ) -> ApiResult<MessageLocation> {
     let row = sqlx::query!(
         r#"
-        SELECT c.server_id, m.text_channel_id, m.author_name,
+        SELECT c.server_id AS "server_id?", d.id AS "dm_channel_id?",
+            m.text_channel_id AS "text_channel_id!", m.author_name,
             m.author_host AS "author_host: Host"
         FROM messages m
-        JOIN server_channels c ON c.text_channel_id = m.text_channel_id
+        LEFT JOIN server_channels c ON c.text_channel_id = m.text_channel_id
+        LEFT JOIN dm_channels d ON d.text_channel_id = m.text_channel_id
         WHERE m.id = $1
         "#,
         message_id.as_uuid(),
     )
     .fetch_one(pool)
     .await?;
+    let owner = super::channels::owner(row.server_id, row.dm_channel_id)?;
     let author = row
         .author_name
         .zip(row.author_host)
         .map(|(name, host)| UserRef::new(name, host));
     Ok(MessageLocation {
         message_id,
-        server_ref: ServerRef::new(host.clone(), row.server_id.into()),
+        host: host.clone(),
+        owner,
         text_channel_id: row.text_channel_id.into(),
         author,
     })
@@ -485,6 +493,32 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].reply_to, None);
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    /// `GET /messages` is for host admins, who can't read DM channels.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn all_messages_leave_out_dm_channels() {
+        let pool = test_pool().await;
+        let host = &Host::parse("localhost").unwrap();
+        let text_channel: Uuid = sqlx::query_scalar(
+            "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO dm_channels (id, kind, text_channel_id) VALUES ($1, 'group', $2)")
+            .bind(Uuid::new_v4()).bind(text_channel).execute(&pool).await.unwrap();
+        let message: Uuid = sqlx::query_scalar("INSERT INTO messages (text_channel_id, body) VALUES ($1, 'private') RETURNING id")
+            .bind(text_channel).fetch_one(&pool).await.unwrap();
+        assert!(
+            !get_all(&pool, host)
+                .await
+                .unwrap()
+                .iter()
+                .any(|m| m.id == message.into())
+        );
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 
