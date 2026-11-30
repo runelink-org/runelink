@@ -8,7 +8,7 @@ use runelink_types::{
 
 use crate::{
     bearer_auth::{ClientAuth, FederationAuth},
-    config::ServerConfig,
+    config::HostConfig,
     error::{ApiError, ApiResult},
     queries,
     state::AppState,
@@ -98,7 +98,7 @@ impl Requirement {
     async fn check(
         &self,
         auth: &Authorization,
-        config: &ServerConfig,
+        config: &HostConfig,
         facts: &mut impl Facts,
     ) -> ApiResult<Option<String>> {
         match self {
@@ -273,7 +273,7 @@ impl Authorization {
     /// Check the requirement, failing with an auth error if it does not hold.
     pub async fn check(
         &self,
-        config: &ServerConfig,
+        config: &HostConfig,
         facts: &mut impl Facts,
     ) -> ApiResult<()> {
         match self.requirement.check(self, config, facts).await? {

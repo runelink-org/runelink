@@ -1,7 +1,7 @@
 use sqlx::{Pool, Postgres, Transaction, postgres::PgPoolOptions};
 use std::time::Duration;
 
-use crate::config::ServerConfig;
+use crate::config::HostConfig;
 
 pub type DbPool = Pool<Postgres>;
 
@@ -16,7 +16,7 @@ pub async fn begin_snapshot(
     Ok(tx)
 }
 
-pub async fn get_pool(config: &ServerConfig) -> sqlx::Result<DbPool> {
+pub async fn get_pool(config: &HostConfig) -> sqlx::Result<DbPool> {
     PgPoolOptions::new()
         .max_connections(50)
         // Includes checking idle connections and reconnecting. Allow time for

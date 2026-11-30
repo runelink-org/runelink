@@ -13,7 +13,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, types::Json};
 use time::OffsetDateTime;
 
 use crate::{
-    config::ServerConfig,
+    config::HostConfig,
     db::DbPool,
     error::{ApiError, ApiResult},
     state::AppState,
@@ -63,7 +63,7 @@ struct ServerMembershipRow {
 impl ServerMembershipRow {
     fn try_into_server_membership(
         self,
-        config: &ServerConfig,
+        config: &HostConfig,
     ) -> ApiResult<ServerMembership> {
         let server_host = self
             .server_host_from_db
@@ -277,7 +277,7 @@ pub async fn get_remote_server_members(
 
 pub async fn get_local_by_user_and_server(
     executor: impl PgExecutor<'_>,
-    config: &ServerConfig,
+    config: &HostConfig,
     server_id: ServerId,
     user_ref: UserRef,
 ) -> ApiResult<ServerMembership> {

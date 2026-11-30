@@ -3,7 +3,7 @@ use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
 
 use crate::{
-    config::ServerConfig,
+    config::HostConfig,
     db::DbPool,
     error::{ApiError, ApiResult},
 };
@@ -19,7 +19,7 @@ struct LocalServerRow {
 }
 
 impl LocalServerRow {
-    fn into_server(self, config: &ServerConfig) -> Server {
+    fn into_server(self, config: &HostConfig) -> Server {
         Server {
             id: self.id,
             host: config.public_host().clone(),
@@ -33,7 +33,7 @@ impl LocalServerRow {
 
 pub async fn insert(
     executor: impl PgExecutor<'_>,
-    config: &ServerConfig,
+    config: &HostConfig,
     server_id: ServerId,
     new_server: &NewServer,
 ) -> ApiResult<Server> {
@@ -126,7 +126,7 @@ pub async fn delete_remote(
 
 pub async fn get_by_id(
     executor: impl PgExecutor<'_>,
-    config: &ServerConfig,
+    config: &HostConfig,
     server_id: ServerId,
 ) -> ApiResult<Server> {
     let row = sqlx::query_as!(
@@ -141,7 +141,7 @@ pub async fn get_by_id(
 
 pub async fn get_all(
     pool: &DbPool,
-    config: &ServerConfig,
+    config: &HostConfig,
 ) -> ApiResult<Vec<Server>> {
     let rows = sqlx::query_as!(LocalServerRow, "SELECT * FROM servers",)
         .fetch_all(pool)
@@ -169,7 +169,7 @@ pub async fn delete(
 
 pub async fn update(
     conn: &mut PgConnection,
-    config: &ServerConfig,
+    config: &HostConfig,
     server_id: ServerId,
     update: &runelink_types::edit::DetailsUpdate,
 ) -> ApiResult<Server> {

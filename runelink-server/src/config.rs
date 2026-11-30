@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use runelink_types::{
     host::{DEFAULT_PORT, Host},
@@ -16,14 +19,19 @@ pub enum ConfigError {
     #[error("Failed to parse config file `{0}`: {1}")]
     ParseConfigFile(PathBuf, #[source] toml::de::Error),
 
-    #[error("Config file `{0}` must contain at least one [[servers]] entry")]
-    NoServers(PathBuf),
-
-    #[error("Invalid server config at index {index}: {reason}")]
-    InvalidServerEntry { index: usize, reason: String },
+    #[error("Config file `{0}` must contain at least one [[hosts]] entry")]
+    NoHosts(PathBuf),
 
     #[error(
-        "Invalid cluster config: duplicate public address `{public_address}` used by servers at indices {first_index} and {second_index}"
+        "Config file `{0}` can't contain both [[hosts]] and [[servers]] entries, since [[servers]] is the old name for [[hosts]]"
+    )]
+    HostsAndServers(PathBuf),
+
+    #[error("Invalid host config at index {index}: {reason}")]
+    InvalidHostEntry { index: usize, reason: String },
+
+    #[error(
+        "Invalid cluster config: duplicate public address `{public_address}` used by hosts at indices {first_index} and {second_index}"
     )]
     DuplicatePublicAddress {
         public_address: String,
@@ -32,7 +40,7 @@ pub enum ConfigError {
     },
 
     #[error(
-        "Invalid cluster config: duplicate bind address `{bind_host}:{bind_port}` used by servers at indices {first_index} and {second_index}"
+        "Invalid cluster config: duplicate bind address `{bind_host}:{bind_port}` used by hosts at indices {first_index} and {second_index}"
     )]
     DuplicateBindAddress {
         bind_host: String,
@@ -42,7 +50,7 @@ pub enum ConfigError {
     },
 
     #[error(
-        "Invalid cluster config: duplicate database_url `{database_url}` used by servers at indices {first_index} and {second_index}"
+        "Invalid cluster config: duplicate database_url `{database_url}` used by hosts at indices {first_index} and {second_index}"
     )]
     DuplicateDatabaseUrl {
         database_url: String,
@@ -52,7 +60,7 @@ pub enum ConfigError {
 }
 
 #[derive(Clone, Debug)]
-pub struct ServerConfig {
+pub struct HostConfig {
     host: Host,
     pub database_url: String,
     pub bind_host: String,
@@ -61,17 +69,30 @@ pub struct ServerConfig {
     pub key_dir: PathBuf,
 }
 
-impl ServerConfig {
+impl HostConfig {
+    /// Reads the `[[hosts]]` entries of a config file. A file that still uses
+    /// the old `[[servers]]` name is read the same way and rewritten to use
+    /// `[[hosts]]`, so that support for the old name can be removed later.
     pub fn from_toml_file(path: &PathBuf) -> ConfigResult<Vec<Self>> {
         let file_contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadConfigFile(path.clone(), e))?;
         let parsed: RootConfig = toml::from_str(&file_contents)
             .map_err(|e| ConfigError::ParseConfigFile(path.clone(), e))?;
-        if parsed.servers.is_empty() {
-            return Err(ConfigError::NoServers(path.clone()));
+        let raw_configs = match (parsed.hosts, parsed.servers) {
+            (Some(_), Some(_)) => {
+                return Err(ConfigError::HostsAndServers(path.clone()));
+            }
+            (Some(hosts), None) => hosts,
+            (None, Some(servers)) => {
+                migrate_servers_to_hosts(path, &file_contents);
+                servers
+            }
+            (None, None) => Vec::new(),
+        };
+        if raw_configs.is_empty() {
+            return Err(ConfigError::NoHosts(path.clone()));
         }
-        let configs = parsed
-            .servers
+        let configs = raw_configs
             .into_iter()
             .enumerate()
             .map(|(index, raw)| raw.resolve(index))
@@ -145,12 +166,41 @@ impl Locality<'_> {
 
 #[derive(Deserialize, Debug)]
 struct RootConfig {
-    #[serde(default)]
-    servers: Vec<RawServerConfig>,
+    hosts: Option<Vec<RawHostConfig>>,
+    /// The old name for `hosts`.
+    servers: Option<Vec<RawHostConfig>>,
+}
+
+/// Rewrites a config file that uses the old `[[servers]]` name to use
+/// `[[hosts]]`, keeping everything else, such as comments, as written. The
+/// old name still works for now, so failing to rewrite the file only warns.
+fn migrate_servers_to_hosts(path: &Path, contents: &str) {
+    let warn = |reason: &str| {
+        log::warn!(
+            "Couldn't rename [[servers]] to [[hosts]] in config file `{}`: \
+             {reason}. Rename it by hand, since a later version will only \
+             read [[hosts]].",
+            path.display()
+        );
+    };
+    let migrated = contents.replace("[[servers]]", "[[hosts]]");
+    if migrated == contents {
+        warn("it doesn't contain `[[servers]]` as written");
+        return;
+    }
+    // Rewriting the file in place keeps its permissions, owner, and links.
+    if let Err(error) = std::fs::write(path, migrated) {
+        warn(&error.to_string());
+        return;
+    }
+    log::info!(
+        "Renamed [[servers]] to [[hosts]] in config file `{}`",
+        path.display()
+    );
 }
 
 #[derive(Deserialize, Debug)]
-struct RawServerConfig {
+struct RawHostConfig {
     public_host: String,
     database_url: String,
     #[serde(default = "default_public_port")]
@@ -163,10 +213,10 @@ struct RawServerConfig {
     key_dir: Option<PathBuf>,
 }
 
-impl RawServerConfig {
-    fn resolve(self, index: usize) -> ConfigResult<ServerConfig> {
+impl RawHostConfig {
+    fn resolve(self, index: usize) -> ConfigResult<HostConfig> {
         let invalid =
-            |reason: String| ConfigError::InvalidServerEntry { index, reason };
+            |reason: String| ConfigError::InvalidHostEntry { index, reason };
         let host = Host::parse(&format!(
             "{}:{}",
             self.public_host.trim(),
@@ -181,14 +231,14 @@ impl RawServerConfig {
         })?;
         let database_url = self.database_url.trim().to_string();
         if database_url.is_empty() {
-            return Err(ConfigError::InvalidServerEntry {
+            return Err(ConfigError::InvalidHostEntry {
                 index,
                 reason: "database_url cannot be empty".to_string(),
             });
         }
         let bind_host = self.bind_host.trim().to_string();
         if bind_host.is_empty() {
-            return Err(ConfigError::InvalidServerEntry {
+            return Err(ConfigError::InvalidHostEntry {
                 index,
                 reason: "bind_host cannot be empty".to_string(),
             });
@@ -197,7 +247,7 @@ impl RawServerConfig {
         let key_dir = self
             .key_dir
             .unwrap_or_else(|| default_key_dir(self.public_port));
-        Ok(ServerConfig {
+        Ok(HostConfig {
             host,
             database_url,
             bind_host,
@@ -226,7 +276,7 @@ fn default_key_dir(port: u16) -> PathBuf {
     path
 }
 
-fn validate_unique_resources(configs: &[ServerConfig]) -> ConfigResult<()> {
+fn validate_unique_resources(configs: &[HostConfig]) -> ConfigResult<()> {
     let mut index_by_public_host = HashMap::<&Host, usize>::new();
     let mut index_by_bind_addr = HashMap::<String, usize>::new();
     let mut index_by_database_url = HashMap::<String, usize>::new();

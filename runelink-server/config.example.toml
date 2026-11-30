@@ -1,13 +1,13 @@
 # Copy this file to `runelink-server/config.toml` and edit values locally.
 #
-# Default single-server setup.
-# Add another `[[servers]]` block for local federation testing.
-# If there is more than one entry, the server will infer cluster mode and
-# start all configured instances in one process.
-# In cluster mode, each server must use a unique public address, bind address,
+# Default single-host setup.
+# Add another `[[hosts]]` block for local federation testing.
+# If there is more than one entry, `runelink-server` infers cluster mode and
+# starts all configured hosts in one process.
+# In cluster mode, each host must use a unique public address, bind address,
 # and `database_url` (reusing either will fail config validation).
 
-[[servers]]
+[[hosts]]
 public_host = "localhost"
 public_port = 7000
 # bind_host = "0.0.0.0"

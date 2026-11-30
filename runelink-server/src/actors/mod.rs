@@ -53,7 +53,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 
 use crate::{
     auth::{Authorization, Facts},
-    config::ServerConfig,
+    config::HostConfig,
     db::{self, DbPool},
     error::{ApiError, ApiResult},
     queries,
@@ -71,7 +71,7 @@ const MAILBOX_CAPACITY: usize = 256;
 #[derive(Clone, Debug)]
 pub struct ActorCtx {
     db_pool: Arc<DbPool>,
-    config: Arc<ServerConfig>,
+    config: Arc<HostConfig>,
     client_ws_manager: ClientWsManager,
     federation_ws_manager: FederationWsManager,
 }
@@ -79,7 +79,7 @@ pub struct ActorCtx {
 impl ActorCtx {
     pub fn new(
         db_pool: Arc<DbPool>,
-        config: Arc<ServerConfig>,
+        config: Arc<HostConfig>,
         client_ws_manager: ClientWsManager,
         federation_ws_manager: FederationWsManager,
     ) -> Self {
@@ -120,7 +120,7 @@ struct Targets {
 }
 
 impl Targets {
-    fn add(&mut self, config: &ServerConfig, user_ref: &UserRef) {
+    fn add(&mut self, config: &HostConfig, user_ref: &UserRef) {
         if config.locality(&user_ref.host).is_local() {
             self.local_users.push(user_ref.clone());
         } else {
@@ -159,7 +159,7 @@ impl ServerState {
         })
     }
 
-    fn targets(&self, config: &ServerConfig) -> Targets {
+    fn targets(&self, config: &HostConfig) -> Targets {
         let mut targets = Targets::default();
         for user in self.members.keys() {
             targets.add(config, user);
@@ -645,7 +645,7 @@ mod tests {
         let url = std::env::var("DATABASE_URL")
             .expect("Set DATABASE_URL to a migrated test database");
         let pool = Arc::new(DbPool::connect(&url).await.unwrap());
-        let config = ServerConfig::for_test(url);
+        let config = HostConfig::for_test(url);
         let user_ref = UserRef::new(
             format!("actors-test-{}", ServerId::new().as_uuid().simple()),
             config.public_host().clone(),
