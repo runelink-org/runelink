@@ -183,7 +183,7 @@ impl ServerChannel {
     pub fn raw_id(&self) -> Option<String> {
         match self.content {
             ServerChannelContent::Text { text_channel_id } => {
-                Some(format!("text: {text_channel_id}"))
+                Some(format!("text:{text_channel_id}"))
             }
             ServerChannelContent::Category => None,
         }
@@ -284,7 +284,7 @@ mod tests {
         }
         assert_eq!(
             channel(Text { text_channel_id }).raw_id(),
-            Some(format!("text: {text_channel_id}"))
+            Some(format!("text:{text_channel_id}"))
         );
         assert_eq!(channel(Category).raw_id(), None);
     }

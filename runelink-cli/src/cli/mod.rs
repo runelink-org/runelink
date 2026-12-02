@@ -42,10 +42,10 @@ pub struct Cli {
     /// Fail instead of prompting when input is missing, for scripts
     #[clap(long, global = true, env = "RUNE_NON_INTERACTIVE", action = clap::ArgAction::SetTrue, value_parser = FalseyValueParser::new())]
     pub non_interactive: bool,
-    /// Show each server's host in server lists and prompts
+    /// Show server and DM channel hosts, and DM channel users' hosts, in lists and prompts
     #[clap(long, global = true, conflicts_with = "hide_hosts")]
     pub show_hosts: bool,
-    /// Hide server hosts in server lists and prompts (the default)
+    /// Hide hosts in lists and prompts (the default)
     #[clap(long, global = true)]
     pub hide_hosts: bool,
     /// Print returned data as JSON instead of human-readable text

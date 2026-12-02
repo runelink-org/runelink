@@ -20,7 +20,7 @@ pub struct CliContext<'a> {
     pub auth_cache: &'a mut AuthCache,
     pub account: Option<&'a AccountConfig>,
     pub strict_input: bool,
-    /// Show each server's host in server lists and prompts
+    /// Show server and DM channel hosts, and DM channel users' hosts, in lists and prompts
     pub show_hosts: bool,
     /// Print returned data as JSON, and nothing else, on stdout
     pub json: bool,

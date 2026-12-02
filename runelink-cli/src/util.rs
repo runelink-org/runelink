@@ -113,13 +113,23 @@ pub fn server_label(
     show_ids: bool,
     show_hosts: bool,
 ) -> String {
+    hosted_label(server, &server.host, server.id, show_ids, show_hosts)
+}
+
+/// Format a resource for lists and prompts, with its optional owning host and
+/// full ID.
+pub fn hosted_label(
+    label: impl Display,
+    host: &Host,
+    id: impl Display,
+    show_ids: bool,
+    show_hosts: bool,
+) -> String {
     match (show_ids, show_hosts) {
-        (true, true) => {
-            format!("{server} [{} / {}]", server.host, server.id)
-        }
-        (true, false) => format!("{server} [{}]", server.id),
-        (false, true) => format!("{server} [{}]", server.host),
-        (false, false) => server.to_string(),
+        (true, true) => format!("{label} [{host} / {id}]"),
+        (true, false) => format!("{label} [{id}]"),
+        (false, true) => format!("{label} [{host}]"),
+        (false, false) => label.to_string(),
     }
 }
 
