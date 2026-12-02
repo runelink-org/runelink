@@ -1,5 +1,7 @@
 use runelink_client::validation::{validate_host, validate_username};
-use runelink_types::{Host, Server, ServerMembership, UserRef};
+use runelink_types::{
+    Host, Server, ServerMembership, UserRef, channel::ServerChannel,
+};
 use std::{collections::HashMap, fmt::Display};
 use time::OffsetDateTime;
 
@@ -117,43 +119,75 @@ pub fn format_timestamp(timestamp: OffsetDateTime) -> String {
         .unwrap_or_else(|_| timestamp.to_string())
 }
 
-/// Format an optional full ID consistently across CLI lists.
-pub fn list_label(
-    label: impl Display,
-    id: impl Display,
-    show_ids: bool,
-) -> String {
-    if show_ids {
-        format!("{label} [{id}]")
-    } else {
-        label.to_string()
+/// Which IDs lists, prompts, and other output show, from `--show-ids` and
+/// `--show-raw-ids`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShowIds {
+    #[default]
+    Hide,
+    Ids,
+    /// The IDs of underlying resources, such as a channel's text channel.
+    /// A resource without one, such as a server, is shown with its own ID,
+    /// and a category, which has none, without an ID.
+    Raw,
+}
+
+impl ShowIds {
+    /// The ID to show for a resource with `id`, and `raw_id` for its
+    /// underlying resource.
+    pub fn pick(
+        self,
+        id: impl Display,
+        raw_id: Option<impl Display>,
+    ) -> Option<String> {
+        match self {
+            ShowIds::Hide => None,
+            ShowIds::Ids => Some(id.to_string()),
+            ShowIds::Raw => raw_id.map(|raw_id| raw_id.to_string()),
+        }
+    }
+
+    /// `pick` for a resource that is its own underlying resource.
+    pub fn own(self, id: impl Display) -> Option<String> {
+        self.pick(&id, Some(&id))
     }
 }
 
-/// Format a server for lists and prompts, with its optional full ID and
-/// host.
+/// Format an optional ID consistently across CLI lists.
+pub fn list_label(label: impl Display, id: Option<String>) -> String {
+    match id {
+        Some(id) => format!("{label} [{id}]"),
+        None => label.to_string(),
+    }
+}
+
+/// Format a server for lists and prompts, with its optional ID and host.
 pub fn server_label(
     server: &Server,
-    show_ids: bool,
+    show_ids: ShowIds,
     show_hosts: bool,
 ) -> String {
-    hosted_label(server, &server.host, server.id, show_ids, show_hosts)
+    hosted_label(server, &server.host, show_ids.own(server.id), show_hosts)
+}
+
+/// Format a channel or category for lists and prompts, with its optional ID.
+pub fn channel_label(channel: &ServerChannel, show_ids: ShowIds) -> String {
+    list_label(channel, show_ids.pick(channel.id, channel.raw_id()))
 }
 
 /// Format a resource for lists and prompts, with its optional owning host and
-/// full ID.
+/// ID.
 pub fn hosted_label(
     label: impl Display,
     host: &Host,
-    id: impl Display,
-    show_ids: bool,
+    id: Option<String>,
     show_hosts: bool,
 ) -> String {
-    match (show_ids, show_hosts) {
-        (true, true) => format!("{label} [{host} / {id}]"),
-        (true, false) => format!("{label} [{id}]"),
-        (false, true) => format!("{label} [{host}]"),
-        (false, false) => label.to_string(),
+    match (id, show_hosts) {
+        (Some(id), true) => format!("{label} [{host} / {id}]"),
+        (Some(id), false) => format!("{label} [{id}]"),
+        (None, true) => format!("{label} [{host}]"),
+        (None, false) => label.to_string(),
     }
 }
 

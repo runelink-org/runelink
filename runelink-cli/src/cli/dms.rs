@@ -33,7 +33,7 @@ pub struct DmArgs {
 #[derive(clap::Subcommand, Debug)]
 pub enum DmCommands {
     /// List your DM channels, most recent first
-    List(DmListArgs),
+    List,
     /// Start a one-to-one DM channel, or a group with --group
     Create(DmCreateArgs),
     /// Get a DM channel
@@ -44,16 +44,6 @@ pub enum DmCommands {
     Member(DmMemberArgs),
     /// Leave a group DM channel
     Leave(DmChannelArgs),
-}
-
-#[derive(clap::Args, Debug)]
-pub struct DmListArgs {
-    /// Show the full DM channel ID
-    #[clap(long, conflicts_with = "show_raw_ids")]
-    pub show_ids: bool,
-    /// Show the ID of the underlying text channel instead
-    #[clap(long)]
-    pub show_raw_ids: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -272,32 +262,28 @@ async fn fetch_dm_channel_name(
 }
 
 /// A DM channel's name for lists and prompts, with its optional owning host
-/// and `id`, such as its full ID.
+/// and ID. Its raw ID is its text channel's.
 async fn dm_channel_label(
     ctx: &mut CliContext<'_>,
     dm_channel: &DmChannel,
-    id: Option<String>,
 ) -> Result<String, CliError> {
     let name = fetch_dm_channel_name(ctx, dm_channel).await?;
-    Ok(hosted_label(
-        name,
-        &dm_channel.host,
-        id.as_deref().unwrap_or_default(),
-        id.is_some(),
-        ctx.show_hosts,
-    ))
+    let id = ctx.show_ids.pick(
+        dm_channel.id,
+        Some(format!("text:{}", dm_channel.text_channel_id)),
+    );
+    Ok(hosted_label(name, &dm_channel.host, id, ctx.show_hosts))
 }
 
 /// `dm_channel_label`, skipped with `--json`, which doesn't print it.
 async fn human_label(
     ctx: &mut CliContext<'_>,
     dm_channel: &DmChannel,
-    id: Option<String>,
 ) -> Result<String, CliError> {
     if ctx.json {
         return Ok(String::new());
     }
-    dm_channel_label(ctx, dm_channel, id).await
+    dm_channel_label(ctx, dm_channel).await
 }
 
 async fn fetch_members(
@@ -353,7 +339,7 @@ async fn resolve_dm_channel_ref(
     }
     let mut choices = Vec::with_capacity(memberships.len());
     for membership in &memberships {
-        let label = dm_channel_label(ctx, &membership.dm_channel, None).await?;
+        let label = dm_channel_label(ctx, &membership.dm_channel).await?;
         choices.push((membership, label));
     }
     let (membership, _) = select_inline(
@@ -420,17 +406,11 @@ pub async fn handle_dm_commands(
 ) -> Result<(), CliError> {
     let account = ctx.account.ok_or(CliError::MissingAccount)?;
     match &dm_args.command {
-        DmCommands::List(list_args) => {
+        DmCommands::List => {
             let memberships = fetch_memberships(ctx).await?;
             let mut labels = Vec::with_capacity(memberships.len());
             for membership in &memberships {
-                let dm_channel = &membership.dm_channel;
-                let id = if list_args.show_raw_ids {
-                    Some(format!("text:{}", dm_channel.text_channel_id))
-                } else {
-                    list_args.show_ids.then(|| dm_channel.id.to_string())
-                };
-                labels.push(human_label(ctx, dm_channel, id).await?);
+                labels.push(human_label(ctx, &membership.dm_channel).await?);
             }
             ctx.output(&memberships, || {
                 for label in &labels {
@@ -476,9 +456,7 @@ pub async fn handle_dm_commands(
                 target_host.as_ref(),
             )
             .await?;
-            let label =
-                human_label(ctx, &dm_channel, Some(dm_channel.id.to_string()))
-                    .await?;
+            let label = human_label(ctx, &dm_channel).await?;
             ctx.output(&dm_channel, || {
                 println!("Created DM channel: {label}")
             })?;
@@ -548,7 +526,7 @@ pub async fn handle_dm_commands(
                 &update,
             )
             .await?;
-            let label = human_label(ctx, &dm_channel, None).await?;
+            let label = human_label(ctx, &dm_channel).await?;
             ctx.output(&dm_channel, || {
                 println!("Updated DM channel: {label}")
             })?;
@@ -561,8 +539,11 @@ pub async fn handle_dm_commands(
         DmCommands::Leave(leave_args) => {
             let dm_channel_ref =
                 resolve_dm_channel_ref(ctx, leave_args, true).await?;
+            // Named first, since a former member can't fetch it
+            let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
+            let label = human_label(ctx, &dm_channel).await?;
             delete_member(ctx, &dm_channel_ref, &account.user_ref).await?;
-            ctx.message(format!("Left DM channel: {}", dm_channel_ref.id));
+            ctx.message(format!("Left DM channel: {label}"));
         }
     }
     Ok(())

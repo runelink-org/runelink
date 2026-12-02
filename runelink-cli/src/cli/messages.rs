@@ -12,7 +12,7 @@ use runelink_types::{
 
 use crate::{
     error::CliError,
-    util::{format_timestamp, list_label},
+    util::{ShowIds, channel_label, format_timestamp, list_label},
 };
 
 use super::{
@@ -46,12 +46,6 @@ pub enum MessageCommands {
 
 #[derive(clap::Args, Debug)]
 pub struct MessageListArgs {
-    /// Show the full message ID
-    #[clap(long, conflicts_with = "hide_ids")]
-    pub show_ids: bool,
-    /// Hide IDs (the default)
-    #[clap(long)]
-    pub hide_ids: bool,
     /// Include deleted messages. Without it, replies may refer to deleted
     /// messages that are left out.
     #[clap(long)]
@@ -72,9 +66,6 @@ pub struct MessageGetArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct MessageSendArgs {
-    /// Show the full message ID
-    #[clap(long)]
-    pub show_ids: bool,
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataArgs,
     /// The message to reply to, within the same text channel
@@ -171,14 +162,18 @@ pub async fn handle_message_commands(
             .await?;
             ctx.output(&resource, || {
                 println!(
-                    "Updated message: {}",
+                    "{}: {}",
+                    list_label(
+                        "Updated message",
+                        ctx.show_ids.own(resource.id)
+                    ),
                     resource.content.body().unwrap_or_default()
                 )
             })?;
         }
 
         MessageCommands::List(list_args) => {
-            let show_ids = list_args.show_ids && !list_args.hide_ids;
+            let show_ids = ctx.show_ids;
             ctx.account.ok_or(CliError::MissingAccount)?;
             let text_channel =
                 resolve_text_channel(ctx, &list_args.channel).await?;
@@ -218,12 +213,16 @@ pub async fn handle_message_commands(
                                 messages_by_id.get(&reply_to).copied(),
                                 width,
                                 show_ids,
+                                ctx.show_hosts,
                             )
                         );
                     }
                     let body =
                         message.content.body().unwrap_or("[Message deleted]");
-                    println!("{}: {body}", author_label(message, show_ids));
+                    println!(
+                        "{}: {body}",
+                        author_label(message, show_ids, ctx.show_hosts)
+                    );
                 }
             })?;
         }
@@ -309,7 +308,7 @@ pub async fn handle_message_commands(
             .await?;
             ctx.output(&message, || {
                 let label =
-                    list_label("Sent message", message.id, send_args.show_ids);
+                    list_label("Sent message", ctx.show_ids.own(message.id));
                 println!("{label}: {}", new_message.body);
             })?;
         }
@@ -329,7 +328,10 @@ pub async fn handle_message_commands(
                 &message_ref,
             )
             .await?;
-            ctx.message(format!("Deleted message: {}", delete_args.message_id));
+            ctx.message(list_label(
+                "Deleted message",
+                ctx.show_ids.own(delete_args.message_id),
+            ));
         }
     };
     Ok(())
@@ -385,7 +387,7 @@ async fn resolve_text_channel(
     channel.text_channel_ref().ok_or_else(|| {
         CliError::InvalidArgument(format!(
             "{} is not a text channel.",
-            channel.verbose()
+            channel_label(&channel, ctx.show_ids)
         ))
     })
 }
@@ -393,19 +395,24 @@ async fn resolve_text_channel(
 /// The author of a message whose author was deleted, which clears it.
 const DELETED_USER: &str = "[deleted user]";
 
-fn author_label(message: &Message, show_ids: bool) -> String {
-    let name = message
-        .author
-        .as_ref()
-        .map(|author| author.name.as_str())
-        .unwrap_or(DELETED_USER);
-    list_label(name, message.id, show_ids)
+fn author_label(
+    message: &Message,
+    show_ids: ShowIds,
+    show_hosts: bool,
+) -> String {
+    let name = match &message.author {
+        Some(author) if show_hosts => author.as_ref().to_string(),
+        Some(author) => author.name.clone(),
+        None => DELETED_USER.into(),
+    };
+    list_label(name, show_ids.own(message.id))
 }
 
 fn reply_preview(
     target: Option<&Message>,
     columns: usize,
-    show_ids: bool,
+    show_ids: ShowIds,
+    show_hosts: bool,
 ) -> String {
     let (prefix, preview) = match target {
         Some(message) => match message.content.body() {
@@ -416,7 +423,10 @@ fn reply_preview(
                 // Keep tabs and other controls from changing the preview layout.
                 let first_line = first_line.replace(char::is_control, " ");
                 (
-                    format!("  ┌─ {}: ", author_label(message, show_ids)),
+                    format!(
+                        "  ┌─ {}: ",
+                        author_label(message, show_ids, show_hosts)
+                    ),
                     format!(
                         "{first_line}{}",
                         if more_lines { " ..." } else { "" }
@@ -509,6 +519,7 @@ mod tests {
             reply_preview(
                 Some(&original("Does 5 PM work for you?")),
                 80,
+                ShowIds::Hide,
                 false
             ),
             "  ┌─ mandar: Does 5 PM work for you?"
@@ -519,7 +530,7 @@ mod tests {
             "First line\n",
         ] {
             assert_eq!(
-                reply_preview(Some(&original(body)), 80, false),
+                reply_preview(Some(&original(body)), 80, ShowIds::Hide, false),
                 "  ┌─ mandar: First line ..."
             );
         }
@@ -528,11 +539,21 @@ mod tests {
     #[test]
     fn width_limit_includes_indent_author_and_multiline_marker() {
         assert_eq!(
-            reply_preview(Some(&original("abcdefghijklmnop")), 22, false),
+            reply_preview(
+                Some(&original("abcdefghijklmnop")),
+                22,
+                ShowIds::Hide,
+                false
+            ),
             "  ┌─ mandar: abcdef..."
         );
         assert_eq!(
-            reply_preview(Some(&original("First line\nSecond")), 26, false),
+            reply_preview(
+                Some(&original("First line\nSecond")),
+                26,
+                ShowIds::Hide,
+                false
+            ),
             "  ┌─ mandar: First line..."
         );
     }
@@ -542,22 +563,25 @@ mod tests {
         let mut message = original("abcdefghijklmnop");
         let id = "7f3b0d26-0000-4000-8000-000000000001";
         message.id = id.parse().unwrap();
-        assert_eq!(author_label(&message, true), format!("mandar [{id}]"));
         assert_eq!(
-            reply_preview(Some(&message), 80, true),
+            author_label(&message, ShowIds::Ids, false),
+            format!("mandar [{id}]")
+        );
+        assert_eq!(
+            reply_preview(Some(&message), 80, ShowIds::Ids, false),
             format!("  ┌─ mandar [{id}]: abcdefghijklmnop")
         );
         assert_eq!(
-            reply_preview(Some(&message), 61, true),
+            reply_preview(Some(&message), 61, ShowIds::Ids, false),
             format!("  ┌─ mandar [{id}]: abcdef...")
         );
         for columns in [0, 1, 2, 8, 16] {
             assert_eq!(
-                reply_preview(Some(&message), columns, true),
+                reply_preview(Some(&message), columns, ShowIds::Ids, false),
                 format!("  ┌─ mandar [{id}]: ...")
             );
             assert_eq!(
-                reply_preview(Some(&message), columns, false),
+                reply_preview(Some(&message), columns, ShowIds::Hide, false),
                 "  ┌─ mandar: ..."
             );
         }
@@ -582,6 +606,7 @@ mod tests {
                 "5. Unicode width: 界界界 cafe\u{301} 👨‍👩‍👧‍👦. Wide characters and combined emoji should stay intact when truncated.",
             )),
             80,
+            ShowIds::Hide,
             false,
         );
         let separate_columns: usize =
@@ -598,11 +623,11 @@ mod tests {
             deleted_at: OffsetDateTime::UNIX_EPOCH,
         };
         assert_eq!(
-            reply_preview(Some(&message), 80, false),
+            reply_preview(Some(&message), 80, ShowIds::Hide, false),
             "  ┌─ Original message was deleted"
         );
         assert_eq!(
-            reply_preview(None, 80, false),
+            reply_preview(None, 80, ShowIds::Hide, false),
             "  ┌─ Original message unavailable"
         );
     }

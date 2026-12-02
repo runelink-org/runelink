@@ -41,12 +41,6 @@ pub enum ServerCommands {
 
 #[derive(clap::Args, Debug)]
 pub struct ServerListArgs {
-    /// Show the full server ID
-    #[clap(long, conflicts_with = "hide_ids")]
-    pub show_ids: bool,
-    /// Hide IDs (the default)
-    #[clap(long)]
-    pub hide_ids: bool,
     /// The host to list servers from (if not provided, lists servers the user is a member of)
     #[clap(long)]
     pub host: Option<String>,
@@ -146,11 +140,15 @@ pub async fn handle_server_commands(
                 &update,
             )
             .await?;
-            ctx.output(&resource, || println!("Updated server: {resource}"))?;
+            ctx.output(&resource, || {
+                println!(
+                    "Updated server: {}",
+                    server_label(&resource, ctx.show_ids, ctx.show_hosts)
+                )
+            })?;
         }
 
         ServerCommands::List(list_args) => {
-            let show_ids = list_args.show_ids && !list_args.hide_ids;
             let api_url = ctx.home_api_url().await?;
             let target_host = parse_optional_host_input(
                 list_args.host.as_deref(),
@@ -172,7 +170,7 @@ pub async fn handle_server_commands(
                     for server in &servers {
                         println!(
                             "{}",
-                            server_label(server, show_ids, ctx.show_hosts)
+                            server_label(server, ctx.show_ids, ctx.show_hosts)
                         );
                     }
                 })?;
@@ -206,7 +204,11 @@ pub async fn handle_server_commands(
                             let server = &membership.server;
                             print!(
                                 "    {}",
-                                server_label(server, show_ids, ctx.show_hosts)
+                                server_label(
+                                    server,
+                                    ctx.show_ids,
+                                    ctx.show_hosts
+                                )
                             );
                             if membership.role == ServerRole::Admin {
                                 println!(" - admin");
@@ -287,7 +289,10 @@ pub async fn handle_server_commands(
             )
             .await?;
             ctx.output(&server, || {
-                println!("Created server: {}", server.verbose())
+                println!(
+                    "Created server: {}",
+                    server_label(&server, ctx.show_ids, ctx.show_hosts)
+                )
             })?;
         }
 
@@ -324,7 +329,10 @@ pub async fn handle_server_commands(
             )
             .await?;
             ctx.output(&membership, || {
-                println!("Joined server: {}", server.verbose())
+                println!(
+                    "Joined server: {}",
+                    server_label(&server, ctx.show_ids, ctx.show_hosts)
+                )
             })?;
         }
 
@@ -356,7 +364,10 @@ pub async fn handle_server_commands(
                 account.user_ref.clone(),
             )
             .await?;
-            ctx.message(format!("Left server: {}", server.verbose()));
+            ctx.message(format!(
+                "Left server: {}",
+                server_label(&server, ctx.show_ids, ctx.show_hosts)
+            ));
         }
 
         ServerCommands::Delete(delete_args) => {
@@ -377,6 +388,13 @@ pub async fn handle_server_commands(
                 .await?
                 .to_ref()
             };
+            // Fetched first to name it once it's gone
+            let server = requests::servers::fetch_by_id(
+                ctx.client,
+                &api_url,
+                &server_ref,
+            )
+            .await?;
             requests::servers::delete(
                 ctx.client,
                 &api_url,
@@ -384,7 +402,10 @@ pub async fn handle_server_commands(
                 &server_ref,
             )
             .await?;
-            ctx.message(format!("Deleted server: {}", server_ref.id));
+            ctx.message(format!(
+                "Deleted server: {}",
+                server_label(&server, ctx.show_ids, ctx.show_hosts)
+            ));
         }
 
         ServerCommands::Member(member_args) => {
