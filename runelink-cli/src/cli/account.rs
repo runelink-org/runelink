@@ -323,8 +323,7 @@ pub async fn handle_account_commands(
                 && (login_args.new || login_args.existing)
             {
                 return Err(CliError::InvalidArgument(
-                    "--new and --existing can't be used with --account."
-                        .into(),
+                    "--new and --existing can't be used with --account.".into(),
                 ));
             }
             // Name and host prompts, and the account picker, would consume
