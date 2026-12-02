@@ -88,7 +88,8 @@ impl fmt::Display for Message {
             self.author
                 .as_ref()
                 .map(|u| u.name.as_str())
-                .unwrap_or("anon"),
+                // Deleting a user clears the author of their messages
+                .unwrap_or("[deleted user]"),
             self.content.body().unwrap_or("[Message deleted]")
         )
     }
