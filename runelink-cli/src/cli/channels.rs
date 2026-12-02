@@ -14,7 +14,9 @@ use crate::{
         tree_order,
     },
     error::CliError,
-    util::{format_timestamp, list_label, parse_optional_host_input},
+    util::{
+        ShowIds, channel_label, format_timestamp, parse_optional_host_input,
+    },
 };
 
 use super::{
@@ -46,6 +48,7 @@ fn parse_index(input: &str) -> Result<u32, String> {
 fn select_parent(
     channels: &[ServerChannel],
     excluded: Option<ServerChannelId>,
+    show_ids: ShowIds,
 ) -> Result<Option<ServerChannelId>, CliError> {
     // The excluded subtree follows it in tree order at a greater depth
     let mut parents = vec![(0, None)];
@@ -70,7 +73,7 @@ fn select_parent(
         |_| true,
         |(_, parent)| match parent {
             None => "(server root)".into(),
-            Some(c) => c.to_string(),
+            Some(c) => channel_label(c, show_ids),
         },
     )?
     .ok_or(CliError::Cancellation)?;
@@ -102,16 +105,6 @@ pub enum ChannelCommands {
 
 #[derive(clap::Args, Debug)]
 pub struct ChannelListArgs {
-    /// Show the full channel or category ID
-    #[clap(long, conflicts_with = "hide_ids")]
-    pub show_ids: bool,
-    /// Show the ID of the underlying channel, such as the text channel ID
-    /// of a text channel. Categories have none.
-    #[clap(long, conflicts_with = "hide_ids")]
-    pub show_raw_ids: bool,
-    /// Hide IDs (the default)
-    #[clap(long)]
-    pub hide_ids: bool,
     /// Optional: Filter channels and categories by Server ID
     #[clap(long)]
     pub server_id: Option<ServerId>,
@@ -245,11 +238,15 @@ pub async fn handle_channel_commands(
                 &update,
             )
             .await?;
-            ctx.output(&resource, || println!("Updated channel: {resource}"))?;
+            ctx.output(&resource, || {
+                println!(
+                    "Updated channel: {}",
+                    channel_label(&resource, ctx.show_ids)
+                )
+            })?;
         }
 
         ChannelCommands::List(list_args) => {
-            let show_ids = list_args.show_ids && !list_args.hide_ids;
             ctx.account.ok_or(CliError::MissingAccount)?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
@@ -311,17 +308,10 @@ pub async fn handle_channel_commands(
                     )
                 }
                 for (depth, channel) in &ordered {
-                    let mut label = list_label(
-                        indented(*depth, channel),
-                        channel.id,
-                        show_ids,
+                    println!(
+                        "{}",
+                        indented(*depth, channel_label(channel, ctx.show_ids))
                     );
-                    if list_args.show_raw_ids
-                        && let Some(raw_id) = channel.raw_id()
-                    {
-                        label = format!("{label} [{raw_id}]");
-                    }
-                    println!("{label}");
                 }
             })?;
         }
@@ -419,7 +409,7 @@ pub async fn handle_channel_commands(
                             &server_ref,
                         )
                         .await?;
-                        select_parent(&channels, None)?
+                        select_parent(&channels, None, ctx.show_ids)?
                     }
                 };
             let kind = match (create_args.text, create_args.category) {
@@ -476,7 +466,7 @@ pub async fn handle_channel_commands(
                 println!(
                     "Created {}: {}",
                     label(channel.kind()).to_lowercase(),
-                    channel.verbose()
+                    channel_label(&channel, ctx.show_ids)
                 )
             })?;
         }
@@ -504,7 +494,7 @@ pub async fn handle_channel_commands(
             ctx.message(format!(
                 "Deleted {}: {}",
                 label(channel.kind()).to_lowercase(),
-                channel.verbose()
+                channel_label(&channel, ctx.show_ids)
             ));
         }
 
@@ -533,7 +523,7 @@ pub async fn handle_channel_commands(
                         &channel.server_ref(),
                     )
                     .await?;
-                    select_parent(&channels, Some(channel.id))?
+                    select_parent(&channels, Some(channel.id), ctx.show_ids)?
                 }
             };
             let index = match move_args.index {
@@ -560,13 +550,13 @@ pub async fn handle_channel_commands(
                     println!(
                         "{} already in place: {}",
                         label(channel.kind()),
-                        channel.verbose()
+                        channel_label(&channel, ctx.show_ids)
                     );
                 } else {
                     println!(
                         "Moved {}: {}",
                         label(channel.kind()).to_lowercase(),
-                        channel.verbose()
+                        channel_label(&channel, ctx.show_ids)
                     );
                 }
             })?;

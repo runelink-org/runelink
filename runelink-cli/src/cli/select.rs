@@ -15,7 +15,10 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io::Write;
 
-use crate::{error::CliError, util::server_label};
+use crate::{
+    error::CliError,
+    util::{channel_label, server_label},
+};
 
 use super::{
     context::CliContext,
@@ -228,7 +231,7 @@ pub async fn get_server_selection(
         )));
     }
     let server = select_inline(&servers, "Select server", flags, |server| {
-        server_label(server, false, ctx.show_hosts)
+        server_label(server, ctx.show_ids, ctx.show_hosts)
     })?
     .ok_or(CliError::Cancellation)?;
     eprintln!();
@@ -268,7 +271,9 @@ pub async fn get_server_or_dms_selection(
             flags,
             |choice| match choice {
                 None => "[Direct messages]".into(),
-                Some(server) => server_label(server, false, ctx.show_hosts),
+                Some(server) => {
+                    server_label(server, ctx.show_ids, ctx.show_hosts)
+                }
             },
         )?
         .ok_or(CliError::Cancellation)?;
@@ -348,7 +353,7 @@ pub async fn get_channel_selection(
         flags,
         |(depth, _)| *depth,
         |(_, c)| selectable(c),
-        |(_, c)| c.to_string(),
+        |(_, c)| channel_label(c, ctx.show_ids),
     )?
     .ok_or(CliError::Cancellation)?;
     eprintln!();

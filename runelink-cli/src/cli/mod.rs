@@ -8,7 +8,7 @@ use crate::{
     error::CliError,
     storage::AppConfig,
     storage_auth::AuthCache,
-    util::{parse_host_input, parse_optional_user_ref_input},
+    util::{ShowIds, parse_host_input, parse_optional_user_ref_input},
 };
 
 pub mod account;
@@ -39,12 +39,21 @@ pub struct Cli {
     /// Fail instead of prompting when input is missing, for scripts
     #[clap(long, global = true, env = "RUNE_NON_INTERACTIVE", action = clap::ArgAction::SetTrue, value_parser = FalseyValueParser::new())]
     pub non_interactive: bool,
-    /// Show server and DM channel hosts, and DM channel users' hosts, in lists and prompts
+    /// Show hosts of servers, DMs, and users in lists, prompts, and confirmations
     #[clap(long, global = true, conflicts_with = "hide_hosts")]
     pub show_hosts: bool,
-    /// Hide hosts in lists and prompts (the default)
+    /// Hide hosts in lists, prompts, and confirmations (the default)
     #[clap(long, global = true)]
     pub hide_hosts: bool,
+    /// Show full IDs in lists, prompts, and confirmations
+    #[clap(long, global = true, conflicts_with_all = ["show_raw_ids", "hide_ids"])]
+    pub show_ids: bool,
+    /// Show raw IDs, such as text channel IDs for channels and DMs
+    #[clap(long, global = true, conflicts_with = "hide_ids")]
+    pub show_raw_ids: bool,
+    /// Hide IDs in lists, prompts, and confirmations (the default)
+    #[clap(long, global = true)]
+    pub hide_ids: bool,
     /// Print returned data as JSON instead of human-readable text
     #[clap(long, global = true, env = "RUNE_JSON", action = clap::ArgAction::SetTrue, value_parser = FalseyValueParser::new())]
     pub json: bool,
@@ -108,12 +117,24 @@ pub async fn handle_cli(
         .iter()
         .map(|host| parse_host_input(host, cli.strict_input))
         .collect::<Result<_, _>>()?;
-    // Clap only sees the conflict when both come before the subcommand
+    // Clap only sees these conflicts when both come before the subcommand
     if cli.show_hosts && cli.hide_hosts {
         return Err(CliError::InvalidArgument(
             "--show-hosts and --hide-hosts can't be used together.".into(),
         ));
     }
+    let show_ids = match (cli.show_ids, cli.show_raw_ids, cli.hide_ids) {
+        (false, false, _) => ShowIds::Hide,
+        (true, false, false) => ShowIds::Ids,
+        (false, true, false) => ShowIds::Raw,
+        _ => {
+            return Err(CliError::InvalidArgument(
+                "Only one of --show-ids, --show-raw-ids, and --hide-ids can \
+                 be used."
+                    .into(),
+            ));
+        }
+    };
     let requested_account = parse_optional_user_ref_input(
         cli.account.as_deref(),
         cli.strict_input,
@@ -146,6 +167,7 @@ pub async fn handle_cli(
         requested_account,
         strict_input: cli.strict_input,
         show_hosts: cli.show_hosts,
+        show_ids,
         json: cli.json,
     };
     let ctx = &mut ctx_owned;

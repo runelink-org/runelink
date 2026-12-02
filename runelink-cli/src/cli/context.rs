@@ -10,6 +10,7 @@ use crate::cli::input::{can_prompt, read_password};
 use crate::error::CliError;
 use crate::storage::{AccountConfig, AppConfig, TryGetHost, resolve_api_url};
 use crate::storage_auth::{AccountAuth, AuthCache};
+use crate::util::ShowIds;
 use crate::util::parse_optional_host_input;
 
 const MAX_PASSWORD_ATTEMPTS: u32 = 3;
@@ -22,8 +23,10 @@ pub struct CliContext<'a> {
     /// The account named with `--account`, which may not be saved yet
     pub requested_account: Option<UserRef>,
     pub strict_input: bool,
-    /// Show server and DM channel hosts, and DM channel users' hosts, in lists and prompts
+    /// Show hosts of servers, DMs, and users in lists, prompts, and confirmations
     pub show_hosts: bool,
+    /// Which IDs to show in lists, prompts, and other output
+    pub show_ids: ShowIds,
     /// Print returned data as JSON, and nothing else, on stdout
     pub json: bool,
 }
