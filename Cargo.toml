@@ -10,6 +10,11 @@ resolver = "2"
 [workspace.package]
 repository = "https://github.com/runelink-org/runelink"
 
+# Line tables keep file and line numbers in backtraces, and rebuild much faster
+# than full debug info.
+[profile.dev]
+debug = "line-tables-only"
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
