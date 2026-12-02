@@ -19,6 +19,8 @@ pub struct CliContext<'a> {
     pub config: &'a mut AppConfig,
     pub auth_cache: &'a mut AuthCache,
     pub account: Option<&'a AccountConfig>,
+    /// The account named with `--account`, which may not be saved yet
+    pub requested_account: Option<UserRef>,
     pub strict_input: bool,
     /// Show server and DM channel hosts, and DM channel users' hosts, in lists and prompts
     pub show_hosts: bool,
@@ -192,9 +194,8 @@ impl<'a> CliContext<'a> {
         if password.is_none() && !can_prompt() {
             return Err(CliError::AuthenticationFailed(format!(
                 "Cannot prompt for the password of {user_ref} without a \
-                 terminal or with --non-interactive. Run `rune login --name \
-                 {} --host {} --password-stdin`.",
-                user_ref.name, user_ref.host
+                 terminal or with --non-interactive. Run `rune login \
+                 --account {user_ref} --password-stdin`."
             )));
         }
 

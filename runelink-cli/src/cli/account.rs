@@ -43,12 +43,6 @@ pub enum AccountCommands {
 
 #[derive(clap::Args, Debug)]
 pub struct SwitchArgs {
-    /// The account's username
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    /// The host name of the account's host
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
     /// Log in first when the account is logged out (the default)
     #[clap(long, conflicts_with = "no_login")]
     pub login: bool,
@@ -59,26 +53,14 @@ pub struct SwitchArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct CreateAccountArgs {
-    /// The account's username
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    /// The host name of the account's host
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
     /// Read the password from the first line of stdin
     // Name and host prompts would consume stdin
-    #[clap(long, requires = "name")]
+    #[clap(long, requires = "account")]
     pub password_stdin: bool,
 }
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct LoginArgs {
-    /// The account's username
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    /// The host name of the account's host
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
     /// Read the password from the first line of stdin
     #[clap(long)]
     pub password_stdin: bool,
@@ -87,39 +69,21 @@ pub struct LoginArgs {
     #[clap(long)]
     pub switch: bool,
     /// Prompt for the host and name of an account that isn't saved yet
-    #[clap(long, conflicts_with_all = ["name", "host", "existing"])]
+    #[clap(long, conflicts_with_all = ["account", "existing"])]
     pub new: bool,
     /// Select a saved account, even when there is an active account
-    #[clap(long, conflicts_with_all = ["name", "host"])]
+    #[clap(long, conflicts_with = "account")]
     pub existing: bool,
 }
 
 #[derive(clap::Args, Clone, Debug)]
-pub struct LogoutArgs {
-    /// The account's username
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    /// The host name of the account's host
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
-}
+pub struct LogoutArgs {}
 
 #[derive(clap::Args, Debug)]
-pub struct StatusArgs {
-    /// The account's username
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    /// The host name of the account's host
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
-}
+pub struct StatusArgs {}
 
 #[derive(clap::Args, Debug)]
 pub struct DeleteAccountArgs {
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
     /// Delete without the confirmation prompt. Must match the account.
     #[clap(long, value_name = "NAME@HOST")]
     pub dangerously_confirm_delete: Option<String>,
@@ -171,7 +135,7 @@ impl<'a> AccountStatus<'a> {
 /// fails naming the flags that would provide them instead.
 fn read_user_ref(strict: bool) -> Result<UserRef, CliError> {
     if is_non_interactive() {
-        return Err(missing_argument("--name and --host"));
+        return Err(missing_argument("--account"));
     }
     let read = |prompt: &str, field: &str| {
         read_input_preserving_whitespace(prompt)?.ok_or_else(|| {
@@ -191,10 +155,8 @@ fn choose_login_account(ctx: &CliContext<'_>) -> Result<UserRef, CliError> {
     }
     let choices = ["Saved account", "Another account"];
     let choice =
-        select_inline(&choices, "Log in to", "--name and --host", |c| {
-            c.to_string()
-        })?
-        .ok_or(CliError::Cancellation)?;
+        select_inline(&choices, "Log in to", "--account", |c| c.to_string())?
+            .ok_or(CliError::Cancellation)?;
     eprintln!();
     if *choice == choices[1] {
         return read_user_ref(ctx.strict_input);
@@ -212,7 +174,7 @@ fn select_saved_account(ctx: &CliContext<'_>) -> Result<UserRef, CliError> {
     let account = select_inline(
         &ctx.config.accounts,
         "Select account",
-        "--name and --host",
+        "--account",
         AccountConfig::to_string,
     )?
     .ok_or(CliError::Cancellation)?;
@@ -250,13 +212,10 @@ pub async fn handle_account_commands(
         }
 
         AccountCommands::Create(create_args) => {
-            let UserRef { name, host } =
-                match (&create_args.name, &create_args.host) {
-                    (Some(name), Some(host)) => {
-                        parse_user_ref_input(name, host, ctx.strict_input)?
-                    }
-                    _ => read_user_ref(ctx.strict_input)?,
-                };
+            let UserRef { name, host } = match ctx.requested_account.clone() {
+                Some(user_ref) => user_ref,
+                None => read_user_ref(ctx.strict_input)?,
+            };
             let api_url =
                 resolve_api_url(ctx.client, ctx.config, &host).await?;
             let password = if create_args.password_stdin {
@@ -298,8 +257,7 @@ pub async fn handle_account_commands(
             {
                 eprintln!(
                     "Created account: {user}, but logging in failed. Run \
-                     `rune login --name {} --host {}` to retry.",
-                    user_ref.name, user_ref.host
+                     `rune login --account {user_ref}` to retry."
                 );
                 return Err(error);
             }
@@ -310,14 +268,16 @@ pub async fn handle_account_commands(
 
         AccountCommands::Login(login_args) => {
             // Get or discover account
-            let user_ref = match (&login_args.name, &login_args.host) {
-                (Some(name), Some(host)) => {
-                    Some(parse_user_ref_input(name, host, ctx.strict_input)?)
+            let user_ref = match ctx.requested_account.clone() {
+                Some(user_ref) => Some(user_ref),
+                None if login_args.new => {
+                    Some(read_user_ref(ctx.strict_input)?)
                 }
-                _ if login_args.new => Some(read_user_ref(ctx.strict_input)?),
-                _ if login_args.existing => Some(select_saved_account(ctx)?),
-                _ if ctx.account.is_none() => Some(choose_login_account(ctx)?),
-                _ => None,
+                None if login_args.existing => Some(select_saved_account(ctx)?),
+                None if ctx.account.is_none() => {
+                    Some(choose_login_account(ctx)?)
+                }
+                None => None,
             };
             let explicit_account = user_ref.is_some();
             let account = if let Some(user_ref) = user_ref {
@@ -368,7 +328,7 @@ pub async fn handle_account_commands(
                 } else {
                     eprintln!(
                         "Logging in to {account_display} \
-                         (use --name and --host to change)"
+                         (use --account to change)"
                     );
                 }
                 let password = if login_args.password_stdin {
@@ -396,18 +356,8 @@ pub async fn handle_account_commands(
             ctx.output(&status, || println!("{message}: {account_display}"))?;
         }
 
-        AccountCommands::Logout(logout_args) => {
-            let account = if let (Some(name), Some(host)) =
-                (&logout_args.name, &logout_args.host)
-            {
-                let user_ref =
-                    parse_user_ref_input(name, host, ctx.strict_input)?;
-                ctx.config
-                    .get_account_config(user_ref.clone())
-                    .ok_or_else(|| CliError::account_not_found(&user_ref))?
-            } else {
-                ctx.account.ok_or(CliError::MissingAccount)?
-            };
+        AccountCommands::Logout(_) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
 
             *ctx.auth_cache = AuthCache::load()?;
             let message = if ctx.auth_cache.remove(&account.user_ref).is_some()
@@ -425,18 +375,8 @@ pub async fn handle_account_commands(
             ctx.output(&status, || println!("{message}: {account}"))?;
         }
 
-        AccountCommands::Status(status_args) => {
-            let account = if let (Some(name), Some(host)) =
-                (&status_args.name, &status_args.host)
-            {
-                let user_ref =
-                    parse_user_ref_input(name, host, ctx.strict_input)?;
-                ctx.config
-                    .get_account_config(user_ref.clone())
-                    .ok_or_else(|| CliError::account_not_found(&user_ref))?
-            } else {
-                ctx.account.ok_or(CliError::MissingAccount)?
-            };
+        AccountCommands::Status(_) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
 
             let status = AccountStatus::new(
                 &account.user_ref,
@@ -479,20 +419,15 @@ pub async fn handle_account_commands(
                 ));
             }
 
-            let user_ref = if let (Some(name), Some(host)) =
-                (&delete_args.name, &delete_args.host)
+            // `handle_cli` checked that a requested account is saved
+            let user_ref = if let Some(user_ref) = ctx.requested_account.clone()
             {
-                let user_ref =
-                    parse_user_ref_input(name, host, ctx.strict_input)?;
-                ctx.config
-                    .get_account_config(user_ref.clone())
-                    .ok_or_else(|| CliError::account_not_found(&user_ref))?;
                 user_ref
             } else {
                 let account = select_inline(
                     &ctx.config.accounts,
                     "Select account to delete",
-                    "--name and --host",
+                    "--account",
                     AccountConfig::to_string,
                 )?
                 .ok_or(CliError::Cancellation)?;
@@ -562,14 +497,9 @@ pub async fn handle_account_commands(
         }
 
         AccountCommands::Switch(switch_args) => {
-            let user_ref = if let (Some(name), Some(host)) =
-                (&switch_args.name, &switch_args.host)
+            // `handle_cli` checked that a requested account is saved
+            let user_ref = if let Some(user_ref) = ctx.requested_account.clone()
             {
-                let user_ref =
-                    parse_user_ref_input(name, host, ctx.strict_input)?;
-                ctx.config
-                    .get_account_config(user_ref.clone())
-                    .ok_or_else(|| CliError::account_not_found(&user_ref))?;
                 user_ref
             } else {
                 select_saved_account(ctx)?

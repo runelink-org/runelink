@@ -6,7 +6,10 @@ use runelink_types::{
 
 use crate::{
     error::CliError,
-    util::{format_timestamp, parse_optional_host_input, parse_user_ref_input},
+    util::{
+        format_timestamp, parse_optional_host_input,
+        parse_optional_user_ref_input,
+    },
 };
 
 use super::context::CliContext;
@@ -27,12 +30,9 @@ pub enum UserCommands {
 
 #[derive(clap::Args, Debug)]
 pub struct UserGetArgs {
-    /// The host of the user
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
-    /// The name of the user (default: your account)
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
+    /// The user's reference (default: your account)
+    #[clap(long, value_name = "NAME@HOST")]
+    pub user: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -86,11 +86,12 @@ pub async fn handle_user_commands(
         }
 
         UserCommands::Get(get_args) => {
-            let user_ref = match (&get_args.name, &get_args.host) {
-                (Some(name), Some(host)) => {
-                    parse_user_ref_input(name, host, ctx.strict_input)?
-                }
-                _ => ctx
+            let user_ref = match parse_optional_user_ref_input(
+                get_args.user.as_deref(),
+                ctx.strict_input,
+            )? {
+                Some(user_ref) => user_ref,
+                None => ctx
                     .account
                     .ok_or(CliError::MissingAccount)?
                     .user_ref
