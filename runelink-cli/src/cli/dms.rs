@@ -358,7 +358,7 @@ async fn resolve_dm_channel_ref(
     }
     let (membership, _) = select_inline(
         &choices,
-        "Select DM channel",
+        "Select DM",
         "--dm-channel-id",
         |(_, label)| label.clone(),
     )?
@@ -382,14 +382,18 @@ async fn fetch_memberships(
     .await?)
 }
 
-/// Resolve a DM channel's text channel, for `message` commands.
+/// Resolve a DM channel's text channel, or one the user selects, for
+/// `message` commands.
 pub async fn resolve_text_channel(
     ctx: &mut CliContext<'_>,
-    dm_channel_id: DmChannelId,
+    dm_channel_id: Option<DmChannelId>,
     host: Option<&str>,
 ) -> Result<runelink_types::channel::TextChannelRef, CliError> {
-    let dm_channel_ref =
-        DmChannelRef::new(ctx.resource_host(host)?, dm_channel_id);
+    let args = DmChannelArgs {
+        dm_channel_id,
+        host: host.map(str::to_owned),
+    };
+    let dm_channel_ref = resolve_dm_channel_ref(ctx, &args, false).await?;
     Ok(fetch_dm_channel(ctx, &dm_channel_ref)
         .await?
         .text_channel_ref())

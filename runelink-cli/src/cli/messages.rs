@@ -16,8 +16,12 @@ use crate::{
 };
 
 use super::{
-    context::CliContext, input::unwrap_or_prompt,
-    select::get_channel_selection_with_inputs,
+    context::CliContext,
+    input::unwrap_or_prompt,
+    select::{
+        ServerOrDms, get_channel_selection, get_channel_selection_with_inputs,
+        get_server_or_dms_selection,
+    },
 };
 
 #[derive(clap::Args, Debug)]
@@ -81,9 +85,25 @@ pub struct MessageSendArgs {
 }
 
 /// The text channel to list or send messages in. Prompts for a channel when
-/// no ID is given.
+/// no ID is given, first choosing between direct messages and the servers.
 #[derive(clap::Args, Debug)]
+#[clap(group(
+    clap::ArgGroup::new("ids")
+        .args(["server_id", "dm_channel_id", "channel_id", "text_channel_id"])
+        .multiple(true)
+))]
 pub struct TextChannelArgs {
+    /// Select a DM channel, skipping the choice between DMs and servers
+    #[clap(
+        long,
+        conflicts_with_all = [
+            "server", "server_id", "channel_id", "text_channel_id",
+        ]
+    )]
+    pub dm: bool,
+    /// Select a server's channel, skipping the choice between DMs and servers
+    #[clap(long, conflicts_with = "dm_channel_id")]
+    pub server: bool,
     /// The server to select a channel from
     #[clap(long, conflicts_with_all = ["channel_id", "text_channel_id"])]
     pub server_id: Option<ServerId>,
@@ -100,7 +120,7 @@ pub struct TextChannelArgs {
     #[clap(long)]
     pub text_channel_id: Option<TextChannelId>,
     /// The host of the server or DM channel
-    #[clap(long)]
+    #[clap(long, requires = "ids")]
     pub host: Option<String>,
 }
 
@@ -312,23 +332,44 @@ async fn resolve_text_channel(
         let host = ctx.resource_host(args.host.as_deref())?;
         return Ok(TextChannelRef::new(host, text_channel_id));
     }
-    if let Some(dm_channel_id) = args.dm_channel_id {
+    if args.dm_channel_id.is_some() || args.dm {
         return super::dms::resolve_text_channel(
             ctx,
-            dm_channel_id,
+            args.dm_channel_id,
             args.host.as_deref(),
         )
         .await;
     }
-    let channel = get_channel_selection_with_inputs(
-        ctx,
-        args.channel_id,
-        args.server_id,
-        args.host.as_deref(),
-        true,
-        "--channel-id or --text-channel-id",
-    )
-    .await?;
+    let flags = "--channel-id or --text-channel-id";
+    let channel = if args.server
+        || args.channel_id.is_some()
+        || args.server_id.is_some()
+    {
+        get_channel_selection_with_inputs(
+            ctx,
+            args.channel_id,
+            args.server_id,
+            args.host.as_deref(),
+            true,
+            flags,
+        )
+        .await?
+    } else {
+        match get_server_or_dms_selection(
+            ctx,
+            "--dm-channel-id, --channel-id, or --text-channel-id",
+        )
+        .await?
+        {
+            ServerOrDms::Dms => {
+                return super::dms::resolve_text_channel(ctx, None, None).await;
+            }
+            ServerOrDms::Server(server) => {
+                get_channel_selection(ctx, &server.to_ref(), true, flags)
+                    .await?
+            }
+        }
+    };
     channel.text_channel_ref().ok_or_else(|| {
         CliError::InvalidArgument(format!(
             "{} is not a text channel.",
