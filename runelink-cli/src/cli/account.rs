@@ -185,6 +185,50 @@ fn select_saved_account(ctx: &CliContext<'_>) -> Result<UserRef, CliError> {
     Ok(account.user_ref.clone())
 }
 
+/// Confirms deleting `user_ref`, called the `kind` (such as "account"), with
+/// `confirmation` from `--dangerously-confirm-delete`, or at a prompt.
+pub fn confirm_user_deletion(
+    user_ref: &UserRef,
+    confirmation: Option<&str>,
+    kind: &str,
+) -> Result<(), CliError> {
+    // Also accepted with the default port
+    let accepted = [
+        user_ref.to_string(),
+        format!("{}@{}", user_ref.name, user_ref.host.authority()),
+    ];
+    if let Some(confirmation) = confirmation {
+        if !accepted.iter().any(|a| a == confirmation) {
+            return Err(CliError::InvalidArgument(format!(
+                "--dangerously-confirm-delete does not match the {kind}: {}",
+                accepted[0]
+            )));
+        }
+        return Ok(());
+    }
+    if is_non_interactive() {
+        return Err(missing_argument(&format!(
+            "--dangerously-confirm-delete {}",
+            accepted[0]
+        )));
+    }
+    eprintln!(
+        "This permanently deletes the {kind} {user_ref} on its home host."
+    );
+    let input = read_input_preserving_whitespace(&format!(
+        "Type \"delete {}\" to confirm: ",
+        accepted[0]
+    ))?;
+    if !input
+        .as_deref()
+        .and_then(|input| input.strip_prefix("delete "))
+        .is_some_and(|input| accepted.iter().any(|a| a == input))
+    {
+        return Err(CliError::Cancellation);
+    }
+    Ok(())
+}
+
 pub async fn handle_account_commands(
     ctx: &mut CliContext<'_>,
     command: &AccountCommands,
@@ -463,41 +507,11 @@ pub async fn handle_account_commands(
                 account.user_ref.clone()
             };
 
-            // Also accepted with the default port
-            let accepted = [
-                user_ref.to_string(),
-                format!("{}@{}", user_ref.name, user_ref.host.authority()),
-            ];
-            if let Some(confirmation) = &delete_args.dangerously_confirm_delete
-            {
-                if !accepted.contains(confirmation) {
-                    return Err(CliError::InvalidArgument(format!(
-                        "--dangerously-confirm-delete does not match the \
-                         account: {}",
-                        accepted[0]
-                    )));
-                }
-            } else if is_non_interactive() {
-                return Err(missing_argument(&format!(
-                    "--dangerously-confirm-delete {}",
-                    accepted[0]
-                )));
-            } else {
-                eprintln!(
-                    "This permanently deletes the account {user_ref} on its home host."
-                );
-                let input = read_input_preserving_whitespace(&format!(
-                    "Type \"delete {}\" to confirm: ",
-                    accepted[0]
-                ))?;
-                if !input
-                    .as_deref()
-                    .and_then(|input| input.strip_prefix("delete "))
-                    .is_some_and(|input| accepted.iter().any(|a| a == input))
-                {
-                    return Err(CliError::Cancellation);
-                }
-            }
+            confirm_user_deletion(
+                &user_ref,
+                delete_args.dangerously_confirm_delete.as_deref(),
+                "account",
+            )?;
 
             let api_url =
                 resolve_api_url(ctx.client, ctx.config, &user_ref.host).await?;
