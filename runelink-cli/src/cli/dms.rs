@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::{
     error::CliError,
     util::{
-        list_label, parse_optional_host_input, parse_optional_user_ref_input,
+        hosted_label, parse_optional_host_input, parse_optional_user_ref_input,
     },
 };
 
@@ -54,8 +54,11 @@ pub enum DmCommands {
 #[derive(clap::Args, Debug)]
 pub struct DmListArgs {
     /// Show the full DM channel ID
-    #[clap(long)]
+    #[clap(long, conflicts_with = "show_raw_ids")]
     pub show_ids: bool,
+    /// Show the ID of the underlying text channel instead
+    #[clap(long)]
+    pub show_raw_ids: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -129,18 +132,135 @@ struct MemberOutput<'a> {
     member: &'a DmChannelMember,
 }
 
-/// What a DM channel is called for `me`: the other user of a one-to-one DM
-/// channel, or a group's title.
-fn dm_channel_label(dm_channel: &DmChannel, me: &UserRef) -> String {
-    match &dm_channel.content {
-        DmChannelContent::OneToOne { user_refs } => user_refs
-            .iter()
-            .find(|user_ref| *user_ref != me)
-            .unwrap_or(&user_refs[0])
-            .to_string(),
-        DmChannelContent::Group { title: Some(title) } => title.clone(),
-        DmChannelContent::Group { title: None } => "Untitled group".into(),
+/// A user in a DM channel's name: their name, or `name@host` with hosts shown.
+fn user_name(user_ref: &UserRef, show_hosts: bool) -> String {
+    if show_hosts {
+        user_ref.to_string()
+    } else {
+        user_ref.name.clone()
     }
+}
+
+/// A group's title, if it has one that isn't blank.
+fn group_title(dm_channel: &DmChannel) -> Option<&str> {
+    dm_channel
+        .title()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+}
+
+/// What a DM channel is called for `me`, matching the web client: a
+/// one-to-one DM channel's other user, or a group's title. A group without a
+/// title is named for its other members, admins first and then by name, or
+/// for `me` when it has none.
+fn dm_channel_name(
+    dm_channel: &DmChannel,
+    me: &UserRef,
+    members: &[DmChannelMember],
+    show_hosts: bool,
+) -> String {
+    if let DmChannelContent::OneToOne { user_refs } = &dm_channel.content {
+        let other = if user_refs[0] == *me {
+            &user_refs[1]
+        } else {
+            &user_refs[0]
+        };
+        return user_name(other, show_hosts);
+    }
+    if let Some(title) = group_title(dm_channel) {
+        return title.to_string();
+    }
+    let mut others: Vec<_> = members
+        .iter()
+        .filter(|member| member.user.as_ref() != *me)
+        .collect();
+    if others.is_empty() {
+        // Listed members include `me`
+        return if members.is_empty() {
+            "Group DM".into()
+        } else {
+            format!("{}'s Group", user_name(me, show_hosts))
+        };
+    }
+    others.sort_by_cached_key(|member| {
+        (
+            member.role != DmChannelRole::Admin,
+            member.user.name.to_lowercase(),
+        )
+    });
+    others
+        .iter()
+        .map(|member| user_name(&member.user.as_ref(), show_hosts))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `dm_channel_name` for the account, fetching an untitled group's members to
+/// name it for them. Without them, such as when the DM channel's host is
+/// unreachable, the group gets the generic name.
+async fn fetch_dm_channel_name(
+    ctx: &mut CliContext<'_>,
+    dm_channel: &DmChannel,
+) -> Result<String, CliError> {
+    let account = ctx.account.ok_or(CliError::MissingAccount)?;
+    let members = match dm_channel.content {
+        DmChannelContent::Group { .. } if group_title(dm_channel).is_none() => {
+            fetch_members(ctx, &dm_channel.to_ref())
+                .await
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    Ok(dm_channel_name(
+        dm_channel,
+        &account.user_ref,
+        &members,
+        ctx.show_hosts,
+    ))
+}
+
+/// A DM channel's name for lists and prompts, with its optional owning host
+/// and `id`, such as its full ID.
+async fn dm_channel_label(
+    ctx: &mut CliContext<'_>,
+    dm_channel: &DmChannel,
+    id: Option<String>,
+) -> Result<String, CliError> {
+    let name = fetch_dm_channel_name(ctx, dm_channel).await?;
+    Ok(hosted_label(
+        name,
+        &dm_channel.host,
+        id.as_deref().unwrap_or_default(),
+        id.is_some(),
+        ctx.show_hosts,
+    ))
+}
+
+/// `dm_channel_label`, skipped with `--json`, which doesn't print it.
+async fn human_label(
+    ctx: &mut CliContext<'_>,
+    dm_channel: &DmChannel,
+    id: Option<String>,
+) -> Result<String, CliError> {
+    if ctx.json {
+        return Ok(String::new());
+    }
+    dm_channel_label(ctx, dm_channel, id).await
+}
+
+async fn fetch_members(
+    ctx: &mut CliContext<'_>,
+    dm_channel_ref: &DmChannelRef,
+) -> Result<Vec<DmChannelMember>, CliError> {
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    Ok(requests::dm_channels::fetch_members(
+        ctx.client,
+        &api_url,
+        &access_token,
+        dm_channel_ref,
+    )
+    .await?)
 }
 
 fn member_label(member: &DmChannelMember) -> String {
@@ -168,14 +288,16 @@ async fn resolve_dm_channel_ref(
             "You have no DM channels.".into(),
         ));
     }
-    let account = ctx.account.ok_or(CliError::MissingAccount)?;
-    let membership = select_inline(
-        &memberships,
+    let mut choices = Vec::with_capacity(memberships.len());
+    for membership in &memberships {
+        let label = dm_channel_label(ctx, &membership.dm_channel, None).await?;
+        choices.push((membership, label));
+    }
+    let (membership, _) = select_inline(
+        &choices,
         "Select DM channel",
         "--dm-channel-id",
-        |membership| {
-            dm_channel_label(&membership.dm_channel, &account.user_ref)
-        },
+        |(_, label)| label.clone(),
     )?
     .ok_or(CliError::Cancellation)?;
     eprintln!();
@@ -233,17 +355,19 @@ pub async fn handle_dm_commands(
     match &dm_args.command {
         DmCommands::List(list_args) => {
             let memberships = fetch_memberships(ctx).await?;
+            let mut labels = Vec::with_capacity(memberships.len());
+            for membership in &memberships {
+                let dm_channel = &membership.dm_channel;
+                let id = if list_args.show_raw_ids {
+                    Some(format!("text:{}", dm_channel.text_channel_id))
+                } else {
+                    list_args.show_ids.then(|| dm_channel.id.to_string())
+                };
+                labels.push(human_label(ctx, dm_channel, id).await?);
+            }
             ctx.output(&memberships, || {
-                for membership in &memberships {
-                    let dm_channel = &membership.dm_channel;
-                    println!(
-                        "{}",
-                        list_label(
-                            dm_channel_label(dm_channel, &account.user_ref),
-                            dm_channel.id,
-                            list_args.show_ids,
-                        )
-                    );
+                for label in &labels {
+                    println!("{label}");
                 }
             })?;
         }
@@ -285,25 +409,28 @@ pub async fn handle_dm_commands(
                 target_host.as_ref(),
             )
             .await?;
+            let label =
+                human_label(ctx, &dm_channel, Some(dm_channel.id.to_string()))
+                    .await?;
             ctx.output(&dm_channel, || {
-                println!(
-                    "Created DM channel: {} [{}]",
-                    dm_channel_label(&dm_channel, &account.user_ref),
-                    dm_channel.id
-                )
+                println!("Created DM channel: {label}")
             })?;
         }
 
         DmCommands::Get(get_args) => {
             let dm_channel_ref = resolve_dm_channel_ref(ctx, get_args).await?;
             let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
+            let name = if ctx.json {
+                String::new()
+            } else {
+                fetch_dm_channel_name(ctx, &dm_channel).await?
+            };
             ctx.output(&dm_channel, || {
-                println!(
-                    "{} ({}, text channel {})",
-                    dm_channel_label(&dm_channel, &account.user_ref),
-                    dm_channel.kind(),
-                    dm_channel.text_channel_id
-                )
+                println!("{name}");
+                println!("Kind: {}", dm_channel.kind());
+                println!("Host: {}", dm_channel.host);
+                println!("ID: {}", dm_channel.id);
+                println!("Text channel ID: {}", dm_channel.text_channel_id);
             })?;
         }
 
@@ -325,26 +452,16 @@ pub async fn handle_dm_commands(
                 &update,
             )
             .await?;
+            let label = human_label(ctx, &dm_channel, None).await?;
             ctx.output(&dm_channel, || {
-                println!(
-                    "Updated DM channel: {}",
-                    dm_channel_label(&dm_channel, &account.user_ref)
-                )
+                println!("Updated DM channel: {label}")
             })?;
         }
 
         DmCommands::Members(members_args) => {
             let dm_channel_ref =
                 resolve_dm_channel_ref(ctx, members_args).await?;
-            let api_url = ctx.home_api_url().await?;
-            let access_token = ctx.get_access_token().await?;
-            let members = requests::dm_channels::fetch_members(
-                ctx.client,
-                &api_url,
-                &access_token,
-                &dm_channel_ref,
-            )
-            .await?;
+            let members = fetch_members(ctx, &dm_channel_ref).await?;
             let output: Vec<_> = members
                 .iter()
                 .map(|member| MemberOutput {
