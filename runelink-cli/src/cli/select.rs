@@ -235,6 +235,50 @@ pub async fn get_server_selection(
     Ok(server.clone())
 }
 
+/// A choice in `get_server_or_dms_selection`.
+pub enum ServerOrDms {
+    Dms,
+    Server(Server),
+}
+
+/// Interactively select one of the user's servers, or their direct messages,
+/// which come first like in the web client's server rail.
+pub async fn get_server_or_dms_selection(
+    ctx: &mut CliContext<'_>,
+    flags: &str,
+) -> Result<ServerOrDms, CliError> {
+    if is_non_interactive() {
+        return Err(missing_argument(flags));
+    }
+    let api_url = ctx.home_api_url().await?;
+    let account = ctx.account.ok_or(CliError::MissingAccount)?;
+    let servers = requests::servers::fetch_by_user(
+        ctx.client,
+        &api_url,
+        account.user_ref.clone(),
+    )
+    .await?;
+    let choices: Vec<_> = std::iter::once(None)
+        .chain(servers.iter().map(Some))
+        .collect();
+    let choice =
+        select_inline(
+            &choices,
+            "Select server",
+            flags,
+            |choice| match choice {
+                None => "[Direct messages]".into(),
+                Some(server) => server_label(server, false, ctx.show_hosts),
+            },
+        )?
+        .ok_or(CliError::Cancellation)?;
+    eprintln!();
+    Ok(match choice {
+        None => ServerOrDms::Dms,
+        Some(server) => ServerOrDms::Server((*server).clone()),
+    })
+}
+
 /// Order channels depth-first through the category tree, with each
 /// channel's depth.
 pub fn tree_order(channels: &[ServerChannel]) -> Vec<(usize, &ServerChannel)> {
