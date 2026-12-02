@@ -54,8 +54,9 @@ pub struct SwitchArgs {
 #[derive(clap::Args, Debug)]
 pub struct CreateAccountArgs {
     /// Read the password from the first line of stdin
-    // Name and host prompts would consume stdin
-    #[clap(long, requires = "account")]
+    // Name and host prompts would consume stdin. Clap can't check that
+    // `--account` is passed, as it is global, so the handler does.
+    #[clap(long)]
     pub password_stdin: bool,
 }
 
@@ -69,10 +70,12 @@ pub struct LoginArgs {
     #[clap(long)]
     pub switch: bool,
     /// Prompt for the host and name of an account that isn't saved yet
-    #[clap(long, conflicts_with_all = ["account", "existing"])]
+    // Clap can't check conflicts with the global `--account`, so the
+    // handler does
+    #[clap(long, conflicts_with = "existing")]
     pub new: bool,
     /// Select a saved account, even when there is an active account
-    #[clap(long, conflicts_with = "account")]
+    #[clap(long)]
     pub existing: bool,
 }
 
@@ -212,6 +215,11 @@ pub async fn handle_account_commands(
         }
 
         AccountCommands::Create(create_args) => {
+            if create_args.password_stdin && ctx.requested_account.is_none() {
+                return Err(CliError::InvalidArgument(
+                    "--password-stdin requires --account.".into(),
+                ));
+            }
             let UserRef { name, host } = match ctx.requested_account.clone() {
                 Some(user_ref) => user_ref,
                 None => read_user_ref(ctx.strict_input)?,
@@ -267,6 +275,26 @@ pub async fn handle_account_commands(
         }
 
         AccountCommands::Login(login_args) => {
+            if ctx.requested_account.is_some()
+                && (login_args.new || login_args.existing)
+            {
+                return Err(CliError::InvalidArgument(
+                    "--new and --existing can't be used with --account."
+                        .into(),
+                ));
+            }
+            // Name and host prompts, and the account picker, would consume
+            // stdin
+            if login_args.password_stdin
+                && ctx.requested_account.is_none()
+                && (login_args.new
+                    || login_args.existing
+                    || ctx.account.is_none())
+            {
+                return Err(CliError::InvalidArgument(
+                    "--password-stdin requires --account here.".into(),
+                ));
+            }
             // Get or discover account
             let user_ref = match ctx.requested_account.clone() {
                 Some(user_ref) => Some(user_ref),
