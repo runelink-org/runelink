@@ -1,3 +1,4 @@
+use reqwest::StatusCode;
 use runelink_client::requests;
 use runelink_types::{
     ServerMember,
@@ -9,7 +10,9 @@ use serde::Serialize;
 
 use crate::{
     error::CliError,
-    util::{format_timestamp, parse_optional_user_ref_input},
+    util::{
+        format_timestamp, parse_optional_user_ref_input, parse_user_ref_arg,
+    },
 };
 
 use super::{
@@ -30,6 +33,12 @@ pub enum MemberCommands {
     List(MemberServerArgs),
     /// Get a server member
     Get(MemberGetArgs),
+    /// Add a user to a server, for host admins. The server and user must be on
+    /// the admin's host.
+    // TODO: add `rune server member invite` as the way for users who aren't
+    // host admins to add members, with `--role admin` for server admins. The
+    // host should then limit adding members directly to host admins too.
+    Add(MemberAddArgs),
     /// Change a server member's role
     Edit(MemberEditArgs),
     /// Remove a member from a server
@@ -62,6 +71,18 @@ pub struct MemberGetArgs {
     /// Show the server's title, host, and ID
     #[clap(long)]
     pub show_server: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MemberAddArgs {
+    #[clap(flatten)]
+    pub server: MemberServerArgs,
+    /// The user to add
+    #[clap(long, value_name = "NAME@HOST")]
+    pub user: String,
+    /// The new member's role
+    #[clap(long, value_enum, default_value = "member")]
+    pub role: RoleArg,
 }
 
 #[derive(clap::Args, Debug)]
@@ -270,6 +291,95 @@ pub async fn handle_member_commands(
                     println!("Host: {}", server.host);
                     println!("Server ID: {}", server.id);
                 }
+            })?;
+        }
+
+        MemberCommands::Add(add_args) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
+            let host = account.user_ref.host.clone();
+            let user_ref =
+                parse_user_ref_arg(&add_args.user, ctx.strict_input)?;
+            if user_ref.host != host {
+                return Err(CliError::NoActionPossible(format!(
+                    "Host admins can only add users on their own host: {host}"
+                )));
+            }
+            let api_url = ctx.home_api_url().await?;
+            // Checked before the server picker to fail early
+            let me = requests::users::fetch_by_ref(
+                ctx.client,
+                &api_url,
+                account.user_ref.clone(),
+            )
+            .await?;
+            if !me.is_admin() {
+                return Err(CliError::NoActionPossible(
+                    "Only host admins can add members.".into(),
+                ));
+            }
+            let server_ref = match add_args.server.server_id {
+                Some(server_id) => ServerRef::new(
+                    ctx.resource_host(add_args.server.host.as_deref())?,
+                    server_id,
+                ),
+                None => get_server_selection(
+                    ctx,
+                    ServerSelectionType::All { host: &host },
+                    "--server-id",
+                )
+                .await?
+                .to_ref(),
+            };
+            if server_ref.host != host {
+                return Err(CliError::NoActionPossible(format!(
+                    "Host admins can only add members to servers on their own \
+                     host: {host}"
+                )));
+            }
+            let access_token = ctx.get_access_token().await?;
+            // Creating a membership for a member would change their role
+            match requests::memberships::fetch_member_by_user_and_server(
+                ctx.client,
+                &api_url,
+                &server_ref,
+                user_ref.clone(),
+            )
+            .await
+            {
+                Ok(_) => {
+                    return Err(CliError::NoActionPossible(format!(
+                        "{user_ref} is already a member. Use `rune server \
+                         member edit` to change their role."
+                    )));
+                }
+                Err(runelink_client::Error::Status(
+                    StatusCode::NOT_FOUND,
+                    _,
+                )) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let membership = requests::memberships::create(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &NewServerMembership {
+                    user_ref,
+                    server_ref: server_ref.clone(),
+                    role: add_args.role.into(),
+                },
+            )
+            .await?;
+            let server_title = membership.server.title.clone();
+            let member = ServerMember::from(membership);
+            let output = MemberOutput {
+                server_ref: &server_ref,
+                member: &member,
+            };
+            ctx.output(&output, || {
+                println!(
+                    "Added member to {server_title}: {}",
+                    member_label(&member)
+                )
             })?;
         }
 
