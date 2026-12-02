@@ -76,6 +76,16 @@ pub fn parse_user_ref_input(
     ))
 }
 
+/// Parse a `name@host` user reference from a flag.
+pub fn parse_user_ref_arg(
+    input: &str,
+    strict: bool,
+) -> Result<UserRef, CliError> {
+    parse_optional_user_ref_input(Some(input), strict)?.ok_or_else(|| {
+        CliError::InvalidArgument("Expected a user as NAME@HOST".into())
+    })
+}
+
 /// Parse an optional `name@host` user reference, normalizing it like
 /// `parse_user_ref_input`. Fails without an `@`.
 pub fn parse_optional_user_ref_input(

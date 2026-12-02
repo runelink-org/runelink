@@ -13,7 +13,7 @@ use crate::{
     error::CliError,
     util::{
         format_timestamp, hosted_label, parse_optional_host_input,
-        parse_optional_user_ref_input,
+        parse_user_ref_arg,
     },
 };
 
@@ -117,12 +117,6 @@ pub struct DmRoleArgs {
     /// The member's new role
     #[clap(long, value_enum)]
     pub role: RoleArg,
-}
-
-fn parse_user(input: &str, strict: bool) -> Result<UserRef, CliError> {
-    parse_optional_user_ref_input(Some(input), strict)?.ok_or_else(|| {
-        CliError::InvalidArgument("Expected a user as NAME@HOST".into())
-    })
 }
 
 /// A DM channel member in `dm members` output.
@@ -396,7 +390,7 @@ pub async fn handle_dm_commands(
             let user_refs = create_args
                 .users
                 .iter()
-                .map(|user| parse_user(user, ctx.strict_input))
+                .map(|user| parse_user_ref_arg(user, ctx.strict_input))
                 .collect::<Result<Vec<_>, _>>()?;
             let new_dm_channel = match (create_args.group, user_refs.as_slice())
             {
@@ -534,7 +528,8 @@ pub async fn handle_dm_commands(
         }
 
         DmCommands::Remove(member_args) => {
-            let user_ref = parse_user(&member_args.user, ctx.strict_input)?;
+            let user_ref =
+                parse_user_ref_arg(&member_args.user, ctx.strict_input)?;
             let dm_channel_ref =
                 resolve_dm_channel_ref(ctx, &member_args.dm_channel).await?;
             delete_member(ctx, &dm_channel_ref, &user_ref).await?;
@@ -557,7 +552,7 @@ async fn upsert_member(
     role: DmChannelRole,
     existing: bool,
 ) -> Result<(), CliError> {
-    let user_ref = parse_user(&args.user, ctx.strict_input)?;
+    let user_ref = parse_user_ref_arg(&args.user, ctx.strict_input)?;
     let dm_channel_ref = resolve_dm_channel_ref(ctx, &args.dm_channel).await?;
     let api_url = ctx.home_api_url().await?;
     let access_token = ctx.get_access_token().await?;

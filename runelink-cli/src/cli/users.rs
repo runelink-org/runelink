@@ -8,11 +8,11 @@ use crate::{
     error::CliError,
     util::{
         format_timestamp, parse_optional_host_input,
-        parse_optional_user_ref_input,
+        parse_optional_user_ref_input, parse_user_ref_arg,
     },
 };
 
-use super::context::CliContext;
+use super::{account::confirm_user_deletion, context::CliContext};
 
 #[derive(clap::Args, Debug)]
 pub struct UserArgs {
@@ -26,6 +26,18 @@ pub enum UserCommands {
     List(UserListArgs),
     /// Get a user, or your own account's user
     Get(UserGetArgs),
+    /// Delete another user on your home host (host admins only)
+    Delete(UserDeleteArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct UserDeleteArgs {
+    /// The user's reference
+    #[clap(long, value_name = "NAME@HOST")]
+    pub user: String,
+    /// Delete without the confirmation prompt. Must match the user.
+    #[clap(long, value_name = "NAME@HOST")]
+    pub dangerously_confirm_delete: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -83,6 +95,52 @@ pub async fn handle_user_commands(
                     println!("{user}");
                 }
             })?;
+        }
+
+        UserCommands::Delete(delete_args) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
+            let user_ref =
+                parse_user_ref_arg(&delete_args.user, ctx.strict_input)?;
+            let own_account_hint =
+                "To delete your own account, use `rune account delete`.";
+            if user_ref == account.user_ref {
+                return Err(CliError::InvalidArgument(own_account_hint.into()));
+            }
+            if user_ref.host != account.user_ref.host {
+                return Err(CliError::NoActionPossible(format!(
+                    "Host admins can only delete users on their own host: {}",
+                    account.user_ref.host
+                )));
+            }
+            let api_url = ctx.home_api_url().await?;
+            // Checked before the confirmation prompt to fail early. The host
+            // checks it again.
+            let me = requests::users::fetch_by_ref(
+                ctx.client,
+                &api_url,
+                account.user_ref.clone(),
+            )
+            .await?;
+            if !me.is_admin() {
+                return Err(CliError::NoActionPossible(format!(
+                    "Only host admins can delete other users. \
+                     {own_account_hint}"
+                )));
+            }
+            confirm_user_deletion(
+                &user_ref,
+                delete_args.dangerously_confirm_delete.as_deref(),
+                "user",
+            )?;
+            let access_token = ctx.get_access_token().await?;
+            requests::users::delete(
+                ctx.client,
+                &api_url,
+                &access_token,
+                user_ref.clone(),
+            )
+            .await?;
+            ctx.message(format!("Deleted user: {user_ref}"));
         }
 
         UserCommands::Get(get_args) => {
