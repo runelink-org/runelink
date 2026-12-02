@@ -218,7 +218,7 @@ pub async fn handle_message_commands(
             ctx.output(&message, || {
                 match &message.author {
                     Some(author) => println!("Author: {}", author.as_ref()),
-                    None => println!("Author: none"),
+                    None => println!("Author: {DELETED_USER}"),
                 }
                 println!("ID: {}", message.id);
                 if let Some(reply_to) = message.reply_to {
@@ -337,12 +337,15 @@ async fn resolve_text_channel(
     })
 }
 
+/// The author of a message whose author was deleted, which clears it.
+const DELETED_USER: &str = "[deleted user]";
+
 fn author_label(message: &Message, show_ids: bool) -> String {
     let name = message
         .author
         .as_ref()
         .map(|author| author.name.as_str())
-        .unwrap_or("anon");
+        .unwrap_or(DELETED_USER);
     list_label(name, message.id, show_ids)
 }
 
