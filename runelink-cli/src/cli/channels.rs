@@ -1,8 +1,8 @@
 use runelink_client::requests;
 use runelink_types::{
     channel::{
-        NewServerChannel, ServerChannel, ServerChannelId, ServerChannelKind,
-        ServerChannelMove, ServerChannelRef,
+        NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
+        ServerChannelKind, ServerChannelMove, ServerChannelRef,
     },
     server::{ServerId, ServerRef},
 };
@@ -14,7 +14,7 @@ use crate::{
         tree_order,
     },
     error::CliError,
-    util::{list_label, parse_optional_host_input},
+    util::{format_timestamp, list_label, parse_optional_host_input},
 };
 
 use super::{
@@ -90,7 +90,7 @@ pub enum ChannelCommands {
     Edit(ChannelEditArgs),
     /// List all channels and categories
     List(ChannelListArgs),
-    /// Get a channel or category by ID
+    /// Get a channel or category
     Get(ChannelGetArgs),
     /// Create a new channel or category
     Create(ChannelCreateArgs),
@@ -124,13 +124,20 @@ pub struct ChannelListArgs {
 }
 
 #[derive(clap::Args, Debug)]
+#[clap(group(clap::ArgGroup::new("ids").args(["server_id", "channel_id"])))]
 pub struct ChannelGetArgs {
-    /// The host of the server
-    #[clap(long)]
-    pub host: Option<String>,
+    /// The server to select a channel or category from
+    #[clap(long, conflicts_with = "channel_id")]
+    pub server_id: Option<ServerId>,
     /// The ID of the channel or category
     #[clap(long)]
-    pub channel_id: ServerChannelId,
+    pub channel_id: Option<ServerChannelId>,
+    /// The host of the server
+    #[clap(long, requires = "ids")]
+    pub host: Option<String>,
+    /// Show the server's title, host, and ID
+    #[clap(long)]
+    pub show_server: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -321,20 +328,66 @@ pub async fn handle_channel_commands(
 
         ChannelCommands::Get(get_args) => {
             ctx.account.ok_or(CliError::MissingAccount)?;
-            let api_url = ctx.home_api_url().await?;
-            let access_token = ctx.get_access_token().await?;
-            let channel_ref = ServerChannelRef::new(
-                ctx.resource_host(get_args.host.as_deref())?,
+            let channel = get_channel_selection_with_inputs(
+                ctx,
                 get_args.channel_id,
-            );
-            let channel = requests::channels::fetch_by_id(
-                ctx.client,
-                &api_url,
-                &access_token,
-                &channel_ref,
+                get_args.server_id,
+                get_args.host.as_deref(),
+                false,
+                "--channel-id or --server-id",
             )
             .await?;
-            ctx.output(&channel, || println!("{}", channel.verbose()))?;
+            let server = if get_args.show_server && !ctx.json {
+                let api_url = ctx.home_api_url().await?;
+                Some(
+                    requests::servers::fetch_by_id(
+                        ctx.client,
+                        &api_url,
+                        &ServerRef::new(
+                            channel.host.clone(),
+                            channel.server_id,
+                        ),
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            ctx.output(&channel, || {
+                println!("Title: {}", channel.title);
+                if let Some(description) = &channel.description {
+                    println!("Description: {description}");
+                }
+                let kind = match channel.content {
+                    ServerChannelContent::Text { .. } => "text",
+                    ServerChannelContent::Category => "category",
+                };
+                println!("Kind: {kind}");
+                println!("ID: {}", channel.id);
+                if let ServerChannelContent::Text { text_channel_id } =
+                    channel.content
+                {
+                    println!("Text channel ID: {text_channel_id}");
+                }
+                match channel.parent_channel_id {
+                    Some(parent_id) => println!("Parent ID: {parent_id}"),
+                    None => println!("Parent ID: none (server root)"),
+                }
+                println!("Position: {}", channel.position);
+                if let Some(metadata) = &channel.metadata {
+                    println!(
+                        "Metadata: {}",
+                        serde_json::Value::from(metadata.clone())
+                    );
+                }
+                println!("Created: {}", format_timestamp(channel.created_at));
+                println!("Updated: {}", format_timestamp(channel.updated_at));
+                if let Some(server) = &server {
+                    println!("Server: {}", server.title);
+                    println!("Host: {}", server.host);
+                    println!("Server ID: {}", server.id);
+                }
+            })?;
         }
 
         ChannelCommands::Create(create_args) => {

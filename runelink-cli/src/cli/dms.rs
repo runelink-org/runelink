@@ -12,7 +12,8 @@ use serde::Serialize;
 use crate::{
     error::CliError,
     util::{
-        hosted_label, parse_optional_host_input, parse_optional_user_ref_input,
+        format_timestamp, hosted_label, parse_optional_host_input,
+        parse_optional_user_ref_input,
     },
 };
 
@@ -149,6 +150,15 @@ fn group_title(dm_channel: &DmChannel) -> Option<&str> {
         .filter(|title| !title.is_empty())
 }
 
+/// The user of a one-to-one DM channel other than `me`.
+fn other_user<'a>(user_refs: &'a [UserRef; 2], me: &UserRef) -> &'a UserRef {
+    if user_refs[0] == *me {
+        &user_refs[1]
+    } else {
+        &user_refs[0]
+    }
+}
+
 /// What a DM channel is called for `me`, matching the web client: a
 /// one-to-one DM channel's other user, or a group's title. A group without a
 /// title is named for its other members, admins first and then by name, or
@@ -160,27 +170,35 @@ fn dm_channel_name(
     show_hosts: bool,
 ) -> String {
     if let DmChannelContent::OneToOne { user_refs } = &dm_channel.content {
-        let other = if user_refs[0] == *me {
-            &user_refs[1]
-        } else {
-            &user_refs[0]
-        };
-        return user_name(other, show_hosts);
+        return user_name(other_user(user_refs, me), show_hosts);
     }
     if let Some(title) = group_title(dm_channel) {
         return title.to_string();
     }
+    if let Some(names) = other_member_names(members, me, show_hosts) {
+        return names;
+    }
+    // Listed members include `me`
+    if members.is_empty() {
+        "Group DM".into()
+    } else {
+        format!("{}'s Group", user_name(me, show_hosts))
+    }
+}
+
+/// The names of a group's members other than `me`, admins first and then by
+/// name, if it has any.
+fn other_member_names(
+    members: &[DmChannelMember],
+    me: &UserRef,
+    show_hosts: bool,
+) -> Option<String> {
     let mut others: Vec<_> = members
         .iter()
         .filter(|member| member.user.as_ref() != *me)
         .collect();
     if others.is_empty() {
-        // Listed members include `me`
-        return if members.is_empty() {
-            "Group DM".into()
-        } else {
-            format!("{}'s Group", user_name(me, show_hosts))
-        };
+        return None;
     }
     others.sort_by_cached_key(|member| {
         (
@@ -188,11 +206,13 @@ fn dm_channel_name(
             member.user.name.to_lowercase(),
         )
     });
-    others
-        .iter()
-        .map(|member| user_name(&member.user.as_ref(), show_hosts))
-        .collect::<Vec<_>>()
-        .join(", ")
+    Some(
+        others
+            .iter()
+            .map(|member| user_name(&member.user.as_ref(), show_hosts))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 /// `dm_channel_name` for the account, fetching an untitled group's members to
@@ -420,17 +440,44 @@ pub async fn handle_dm_commands(
         DmCommands::Get(get_args) => {
             let dm_channel_ref = resolve_dm_channel_ref(ctx, get_args).await?;
             let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
-            let name = if ctx.json {
-                String::new()
-            } else {
-                fetch_dm_channel_name(ctx, &dm_channel).await?
+            let heading = match &dm_channel.content {
+                _ if ctx.json => String::new(),
+                DmChannelContent::OneToOne { user_refs } => format!(
+                    "User: {}",
+                    other_user(user_refs, &account.user_ref)
+                ),
+                DmChannelContent::Group { .. } => {
+                    match group_title(&dm_channel) {
+                        Some(title) => format!("Title: {title}"),
+                        None => {
+                            let members =
+                                fetch_members(ctx, &dm_channel_ref).await?;
+                            match other_member_names(
+                                &members,
+                                &account.user_ref,
+                                ctx.show_hosts,
+                            ) {
+                                Some(names) => format!("Title: none ({names})"),
+                                None => "Title: none".into(),
+                            }
+                        }
+                    }
+                }
             };
             ctx.output(&dm_channel, || {
-                println!("{name}");
+                println!("{heading}");
                 println!("Kind: {}", dm_channel.kind());
                 println!("Host: {}", dm_channel.host);
                 println!("ID: {}", dm_channel.id);
                 println!("Text channel ID: {}", dm_channel.text_channel_id);
+                println!(
+                    "Created: {}",
+                    format_timestamp(dm_channel.created_at)
+                );
+                println!(
+                    "Updated: {}",
+                    format_timestamp(dm_channel.updated_at)
+                );
             })?;
         }
 
