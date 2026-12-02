@@ -6,11 +6,14 @@ use runelink_client::requests;
 use runelink_types::{
     channel::{ServerChannelId, TextChannelId, TextChannelRef},
     dm_channel::DmChannelId,
-    message::{Message, MessageId, MessageRef, NewMessage},
+    message::{Message, MessageContent, MessageId, MessageRef, NewMessage},
     server::ServerId,
 };
 
-use crate::{error::CliError, util::list_label};
+use crate::{
+    error::CliError,
+    util::{format_timestamp, list_label},
+};
 
 use super::{
     context::CliContext, input::unwrap_or_prompt,
@@ -212,7 +215,46 @@ pub async fn handle_message_commands(
                 &message_ref,
             )
             .await?;
-            ctx.output(&message, || println!("{message}"))?;
+            ctx.output(&message, || {
+                match &message.author {
+                    Some(author) => println!("Author: {}", author.as_ref()),
+                    None => println!("Author: none"),
+                }
+                println!("ID: {}", message.id);
+                if let Some(reply_to) = message.reply_to {
+                    println!("Reply to: {reply_to}");
+                }
+                println!("Text channel ID: {}", message.text_channel_id);
+                println!("Sent: {}", format_timestamp(message.created_at));
+                if let Some(edited_at) = message.edited_at {
+                    println!("Edited: {}", format_timestamp(edited_at));
+                }
+                match message.content {
+                    MessageContent::Deleted { deleted_at, .. } => {
+                        // Deleting sets the update time too
+                        println!("Deleted: {}", format_timestamp(deleted_at));
+                    }
+                    // Shown only when it differs, so it doesn't look edited
+                    MessageContent::Active { .. }
+                        if message.updated_at != message.created_at =>
+                    {
+                        println!(
+                            "Updated: {}",
+                            format_timestamp(message.updated_at)
+                        );
+                    }
+                    MessageContent::Active { .. } => {}
+                }
+                if let Some(metadata) = &message.metadata {
+                    println!(
+                        "Metadata: {}",
+                        serde_json::Value::from(metadata.clone())
+                    );
+                }
+                if let Some(body) = message.content.body() {
+                    println!("Body: \"\"\"\n{body}\n\"\"\"");
+                }
+            })?;
         }
 
         MessageCommands::Send(send_args) => {

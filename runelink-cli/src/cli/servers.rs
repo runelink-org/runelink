@@ -3,7 +3,7 @@ use runelink_types::server::{
     NewServer, NewServerMembership, ServerId, ServerRef, ServerRole,
 };
 
-use crate::util::{parse_optional_host_input, server_label};
+use crate::util::{format_timestamp, parse_optional_host_input, server_label};
 use crate::{error::CliError, util::group_memberships_by_host};
 
 use super::{
@@ -25,7 +25,7 @@ pub enum ServerCommands {
     Edit(ServerEditArgs),
     /// List all servers
     List(ServerListArgs),
-    /// Get a server by ID
+    /// Get a server
     Get(ServerGetArg),
     /// Create a new server
     Create(ServerCreateArgs),
@@ -54,11 +54,11 @@ pub struct ServerListArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct ServerGetArg {
-    /// The ID of the server
+    /// The ID of the server (prompts for one of yours when omitted)
     #[clap(long)]
-    pub server_id: ServerId,
+    pub server_id: Option<ServerId>,
     /// The host of the server
-    #[clap(long)]
+    #[clap(long, requires = "server_id")]
     pub host: Option<String>,
 }
 
@@ -220,11 +220,21 @@ pub async fn handle_server_commands(
         }
 
         ServerCommands::Get(get_args) => {
+            let server_ref = if let Some(server_id) = get_args.server_id {
+                let host = ctx.resource_host(get_args.host.as_deref())?;
+                ServerRef::new(host, server_id)
+            } else {
+                // The picker's servers may be cached copies, so the server is
+                // fetched from its host either way
+                get_server_selection(
+                    ctx,
+                    ServerSelectionType::MemberOnly,
+                    "--server-id",
+                )
+                .await?
+                .to_ref()
+            };
             let api_url = ctx.home_api_url().await?;
-            let server_ref = ServerRef::new(
-                ctx.resource_host(get_args.host.as_deref())?,
-                get_args.server_id,
-            );
             let server = requests::servers::fetch_by_id(
                 ctx.client,
                 &api_url,
@@ -232,12 +242,14 @@ pub async fn handle_server_commands(
             )
             .await?;
             ctx.output(&server, || {
-                println!(
-                    "{host} / {title} ({id})",
-                    host = server.host,
-                    title = server.title,
-                    id = server.id
-                )
+                println!("Title: {}", server.title);
+                if let Some(description) = &server.description {
+                    println!("Description: {description}");
+                }
+                println!("Host: {}", server.host);
+                println!("ID: {}", server.id);
+                println!("Created: {}", format_timestamp(server.created_at));
+                println!("Updated: {}", format_timestamp(server.updated_at));
             })?;
         }
 

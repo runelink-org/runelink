@@ -7,7 +7,10 @@ use runelink_types::{
 };
 use serde::Serialize;
 
-use crate::{error::CliError, util::parse_optional_user_ref_input};
+use crate::{
+    error::CliError,
+    util::{format_timestamp, parse_optional_user_ref_input},
+};
 
 use super::{
     context::CliContext,
@@ -26,7 +29,7 @@ pub enum MemberCommands {
     /// List a server's members
     List(MemberServerArgs),
     /// Get a server member
-    Get(MemberRefArgs),
+    Get(MemberGetArgs),
     /// Change a server member's role
     Edit(MemberEditArgs),
     /// Remove a member from a server
@@ -50,6 +53,15 @@ pub struct MemberRefArgs {
     /// The member's user reference
     #[clap(long, value_name = "NAME@HOST")]
     pub user: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MemberGetArgs {
+    #[clap(flatten)]
+    pub member: MemberRefArgs,
+    /// Show the server's title, host, and ID
+    #[clap(long)]
+    pub show_server: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -215,18 +227,50 @@ pub async fn handle_member_commands(
 
         MemberCommands::Get(get_args) => {
             let user_ref = parse_optional_user_ref_input(
-                get_args.user.as_deref(),
+                get_args.member.user.as_deref(),
                 ctx.strict_input,
             )?;
             let api_url = ctx.home_api_url().await?;
-            let server_ref = resolve_server_ref(ctx, &get_args.server).await?;
+            let server_ref =
+                resolve_server_ref(ctx, &get_args.member.server).await?;
             let member =
                 resolve_member(ctx, &api_url, &server_ref, user_ref).await?;
+            let server = if get_args.show_server && !ctx.json {
+                Some(
+                    requests::servers::fetch_by_id(
+                        ctx.client,
+                        &api_url,
+                        &server_ref,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
             let output = MemberOutput {
                 server_ref: &server_ref,
                 member: &member,
             };
-            ctx.output(&output, || println!("{}", member_label(&member)))?;
+            ctx.output(&output, || {
+                println!("User: {}", member.user.as_ref());
+                let role = match member.role {
+                    ServerRole::Admin => "admin",
+                    ServerRole::Member => "member",
+                };
+                println!("Role: {role}");
+                println!("Joined: {}", format_timestamp(member.joined_at));
+                if member.updated_at != member.joined_at {
+                    println!(
+                        "Updated: {}",
+                        format_timestamp(member.updated_at)
+                    );
+                }
+                if let Some(server) = &server {
+                    println!("Server: {}", server.title);
+                    println!("Host: {}", server.host);
+                    println!("Server ID: {}", server.id);
+                }
+            })?;
         }
 
         MemberCommands::Edit(edit_args) => {

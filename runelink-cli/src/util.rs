@@ -1,6 +1,7 @@
 use runelink_client::validation::{validate_host, validate_username};
 use runelink_types::{Host, Server, ServerMembership, UserRef};
 use std::{collections::HashMap, fmt::Display};
+use time::OffsetDateTime;
 
 use crate::error::CliError;
 
@@ -91,6 +92,19 @@ pub fn parse_optional_user_ref_input(
             parse_user_ref_input(name, host, strict)
         })
         .transpose()
+}
+
+/// Format a timestamp for `get` output in the local time zone, such as
+/// "Oct 23, 2026, 3:12 PM EDT".
+pub fn format_timestamp(timestamp: OffsetDateTime) -> String {
+    jiff::Timestamp::from_nanosecond(timestamp.unix_timestamp_nanos())
+        .map(|timestamp| {
+            timestamp
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%b %-d, %Y, %-I:%M %p %Z")
+                .to_string()
+        })
+        .unwrap_or_else(|_| timestamp.to_string())
 }
 
 /// Format an optional full ID consistently across CLI lists.

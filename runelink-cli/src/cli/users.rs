@@ -1,9 +1,12 @@
 use runelink_client::requests;
-use runelink_types::server::{ServerId, ServerRef};
+use runelink_types::{
+    server::{ServerId, ServerRef},
+    user::UserRole,
+};
 
 use crate::{
     error::CliError,
-    util::{parse_optional_host_input, parse_user_ref_input},
+    util::{format_timestamp, parse_optional_host_input, parse_user_ref_input},
 };
 
 use super::context::CliContext;
@@ -18,18 +21,18 @@ pub struct UserArgs {
 pub enum UserCommands {
     /// List all users
     List(UserListArgs),
-    /// Get a user by ID
+    /// Get a user, or your own account's user
     Get(UserGetArgs),
 }
 
 #[derive(clap::Args, Debug)]
 pub struct UserGetArgs {
     /// The host of the user
-    #[clap(long)]
-    pub host: String,
-    /// The ID of the user to fetch
-    #[clap(long)]
-    pub name: String,
+    #[clap(long, requires = "name")]
+    pub host: Option<String>,
+    /// The name of the user (default: your account)
+    #[clap(long, requires = "host")]
+    pub name: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -83,16 +86,32 @@ pub async fn handle_user_commands(
         }
 
         UserCommands::Get(get_args) => {
-            let user_ref = parse_user_ref_input(
-                &get_args.name,
-                &get_args.host,
-                ctx.strict_input,
-            )?;
+            let user_ref = match (&get_args.name, &get_args.host) {
+                (Some(name), Some(host)) => {
+                    parse_user_ref_input(name, host, ctx.strict_input)?
+                }
+                _ => ctx
+                    .account
+                    .ok_or(CliError::MissingAccount)?
+                    .user_ref
+                    .clone(),
+            };
             let api_url = ctx.home_api_url().await?;
             let user =
                 requests::users::fetch_by_ref(ctx.client, &api_url, user_ref)
                     .await?;
-            ctx.output(&user, || println!("{user}"))?;
+            ctx.output(&user, || {
+                println!("User: {}", user.as_ref());
+                let role = match user.role {
+                    UserRole::User => "user",
+                    UserRole::Admin => "admin",
+                };
+                println!("Role: {role}");
+                println!("Created: {}", format_timestamp(user.created_at));
+                if user.updated_at != user.created_at {
+                    println!("Updated: {}", format_timestamp(user.updated_at));
+                }
+            })?;
         }
     }
     Ok(())
