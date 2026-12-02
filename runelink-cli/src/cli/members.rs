@@ -201,7 +201,11 @@ async fn resolve_member(
     }
 }
 
-fn confirm_self_demotion(confirmed: bool) -> Result<(), CliError> {
+/// Confirms demoting yourself in the `resource`, such as "server".
+pub(super) fn confirm_self_demotion(
+    confirmed: bool,
+    resource: &str,
+) -> Result<(), CliError> {
     if confirmed {
         return Ok(());
     }
@@ -209,7 +213,7 @@ fn confirm_self_demotion(confirmed: bool) -> Result<(), CliError> {
         return Err(missing_argument("--dangerously-confirm-demotion"));
     }
     eprintln!(
-        "You will lose access to member management for this server after \
+        "You will lose your admin permissions for this {resource} after \
          demoting yourself."
     );
     if !confirm("Remove your admin role?")? {
@@ -426,7 +430,10 @@ pub async fn handle_member_commands(
                 && member.role == ServerRole::Admin
                 && role == ServerRole::Member
             {
-                confirm_self_demotion(edit_args.dangerously_confirm_demotion)?;
+                confirm_self_demotion(
+                    edit_args.dangerously_confirm_demotion,
+                    "server",
+                )?;
             }
             let membership = requests::memberships::create(
                 ctx.client,

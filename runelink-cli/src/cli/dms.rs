@@ -13,14 +13,14 @@ use crate::{
     error::CliError,
     util::{
         format_timestamp, hosted_label, parse_optional_host_input,
-        parse_user_ref_arg,
+        parse_optional_user_ref_input, parse_user_ref_arg,
     },
 };
 
 use super::{
     context::CliContext,
     input::{is_non_interactive, missing_argument},
-    members::RoleArg,
+    members::{RoleArg, confirm_self_demotion},
     select::select_inline,
 };
 
@@ -40,14 +40,8 @@ pub enum DmCommands {
     Get(DmChannelArgs),
     /// Set or clear a group DM channel's title (admins only)
     Rename(DmRenameArgs),
-    /// List a DM channel's members
-    Members(DmChannelArgs),
-    /// Add a member to a group DM channel
-    Add(DmMemberArgs),
-    /// Change a group DM channel member's role (admins only)
-    Role(DmRoleArgs),
-    /// Remove a member from a group DM channel (admins only)
-    Remove(DmMemberArgs),
+    /// Manage a DM channel's members
+    Member(DmMemberArgs),
     /// Leave a group DM channel
     Leave(DmChannelArgs),
 }
@@ -103,23 +97,67 @@ pub struct DmRenameArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct DmMemberArgs {
+    #[clap(subcommand)]
+    pub command: DmMemberCommands,
+}
+
+#[derive(clap::Subcommand, Debug)]
+pub enum DmMemberCommands {
+    /// List a DM channel's members
+    List(DmChannelArgs),
+    /// Get a DM channel member
+    Get(DmMemberGetArgs),
+    /// Add a user to a group DM channel (admins only to add admins)
+    Add(DmMemberAddArgs),
+    /// Change a group DM channel member's role (admins only)
+    Edit(DmMemberEditArgs),
+    /// Remove a member from a group DM channel (admins only)
+    Kick(DmMemberRefArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct DmMemberRefArgs {
     #[clap(flatten)]
     pub dm_channel: DmChannelArgs,
     /// The member's user reference
     #[clap(long, value_name = "NAME@HOST")]
-    pub user: String,
+    pub user: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
-pub struct DmRoleArgs {
+pub struct DmMemberGetArgs {
     #[clap(flatten)]
-    pub member: DmMemberArgs,
-    /// The member's new role
-    #[clap(long, value_enum)]
+    pub member: DmMemberRefArgs,
+    /// Show the DM channel's name, host, and ID
+    #[clap(long)]
+    pub show_dm: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct DmMemberAddArgs {
+    #[clap(flatten)]
+    pub dm_channel: DmChannelArgs,
+    /// The user to add
+    #[clap(long, value_name = "NAME@HOST")]
+    pub user: String,
+    /// The new member's role
+    #[clap(long, value_enum, default_value = "member")]
     pub role: RoleArg,
 }
 
-/// A DM channel member in `dm members` output.
+#[derive(clap::Args, Debug)]
+pub struct DmMemberEditArgs {
+    #[clap(flatten)]
+    pub member: DmMemberRefArgs,
+    /// The member's new role
+    #[clap(long, value_enum)]
+    pub role: Option<RoleArg>,
+    /// Demote yourself without the confirmation prompt
+    #[clap(long)]
+    pub dangerously_confirm_demotion: bool,
+}
+
+/// A DM channel member in `dm member` output.
 #[derive(Serialize)]
 struct MemberOutput<'a> {
     dm_channel_ref: &'a DmChannelRef,
@@ -284,10 +322,12 @@ fn member_label(member: &DmChannelMember) -> String {
     }
 }
 
-/// The DM channel that `args` name, or one the user selects from theirs.
+/// The DM channel that `args` name, or one the user selects from theirs, or
+/// from their groups with `groups_only`.
 async fn resolve_dm_channel_ref(
     ctx: &mut CliContext<'_>,
     args: &DmChannelArgs,
+    groups_only: bool,
 ) -> Result<DmChannelRef, CliError> {
     if let Some(dm_channel_id) = args.dm_channel_id {
         let host = ctx.resource_host(args.host.as_deref())?;
@@ -296,11 +336,20 @@ async fn resolve_dm_channel_ref(
     if is_non_interactive() {
         return Err(missing_argument("--dm-channel-id"));
     }
-    let memberships = fetch_memberships(ctx).await?;
+    let mut memberships = fetch_memberships(ctx).await?;
+    if groups_only {
+        memberships.retain(|membership| {
+            matches!(
+                membership.dm_channel.content,
+                DmChannelContent::Group { .. }
+            )
+        });
+    }
     if memberships.is_empty() {
-        return Err(CliError::NoActionPossible(
-            "You have no DM channels.".into(),
-        ));
+        let kind = if groups_only { "group " } else { "" };
+        return Err(CliError::NoActionPossible(format!(
+            "You have no {kind}DM channels."
+        )));
     }
     let mut choices = Vec::with_capacity(memberships.len());
     for membership in &memberships {
@@ -432,7 +481,8 @@ pub async fn handle_dm_commands(
         }
 
         DmCommands::Get(get_args) => {
-            let dm_channel_ref = resolve_dm_channel_ref(ctx, get_args).await?;
+            let dm_channel_ref =
+                resolve_dm_channel_ref(ctx, get_args, false).await?;
             let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
             let heading = match &dm_channel.content {
                 _ if ctx.json => String::new(),
@@ -477,7 +527,8 @@ pub async fn handle_dm_commands(
 
         DmCommands::Rename(rename_args) => {
             let dm_channel_ref =
-                resolve_dm_channel_ref(ctx, &rename_args.dm_channel).await?;
+                resolve_dm_channel_ref(ctx, &rename_args.dm_channel, true)
+                    .await?;
             let original = fetch_dm_channel(ctx, &dm_channel_ref).await?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
@@ -499,9 +550,104 @@ pub async fn handle_dm_commands(
             })?;
         }
 
-        DmCommands::Members(members_args) => {
+        DmCommands::Member(member_args) => {
+            handle_member_commands(ctx, &member_args.command).await?;
+        }
+
+        DmCommands::Leave(leave_args) => {
             let dm_channel_ref =
-                resolve_dm_channel_ref(ctx, members_args).await?;
+                resolve_dm_channel_ref(ctx, leave_args, true).await?;
+            delete_member(ctx, &dm_channel_ref, &account.user_ref).await?;
+            ctx.message(format!("Left DM channel: {}", dm_channel_ref.id));
+        }
+    }
+    Ok(())
+}
+
+/// Interactively select one of the members other than `excluded`.
+fn select_member<'a>(
+    members: &'a [DmChannelMember],
+    excluded: Option<&UserRef>,
+) -> Result<&'a DmChannelMember, CliError> {
+    if is_non_interactive() {
+        return Err(missing_argument("--user"));
+    }
+    let members: Vec<_> = members
+        .iter()
+        .filter(|m| excluded.is_none_or(|e| m.user.as_ref() != *e))
+        .collect();
+    if members.is_empty() {
+        return Err(CliError::NoActionPossible(
+            "No applicable members.".into(),
+        ));
+    }
+    let member = select_inline(&members, "Select member", "--user", |m| {
+        member_label(m)
+    })?
+    .ok_or(CliError::Cancellation)?;
+    eprintln!();
+    Ok(member)
+}
+
+/// Fails early when the member would need a picker that isn't available, so
+/// that a missing `--user` is reported before fetching the members.
+fn check_member_input(user_ref: Option<&UserRef>) -> Result<(), CliError> {
+    if user_ref.is_none() && is_non_interactive() {
+        return Err(missing_argument("--user"));
+    }
+    Ok(())
+}
+
+/// The member that `user` names, or one the user selects.
+fn resolve_member<'a>(
+    members: &'a [DmChannelMember],
+    user_ref: Option<&UserRef>,
+    excluded: Option<&UserRef>,
+) -> Result<&'a DmChannelMember, CliError> {
+    match user_ref {
+        Some(user_ref) => members
+            .iter()
+            .find(|member| member.user.as_ref() == *user_ref)
+            .ok_or_else(|| {
+                CliError::NotFound(format!(
+                    "{user_ref} is not a member of the DM channel"
+                ))
+            }),
+        None => select_member(members, excluded),
+    }
+}
+
+async fn upsert_member(
+    ctx: &mut CliContext<'_>,
+    dm_channel_ref: &DmChannelRef,
+    user_ref: UserRef,
+    role: DmChannelRole,
+) -> Result<DmChannelMember, CliError> {
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    let membership = requests::dm_channels::upsert_membership(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &NewDmChannelMembership {
+            dm_channel_ref: dm_channel_ref.clone(),
+            user_ref,
+            role,
+        },
+    )
+    .await?;
+    Ok(DmChannelMember::from(membership))
+}
+
+async fn handle_member_commands(
+    ctx: &mut CliContext<'_>,
+    command: &DmMemberCommands,
+) -> Result<(), CliError> {
+    let account = ctx.account.ok_or(CliError::MissingAccount)?;
+    match command {
+        DmMemberCommands::List(list_args) => {
+            let dm_channel_ref =
+                resolve_dm_channel_ref(ctx, list_args, false).await?;
             let members = fetch_members(ctx, &dm_channel_ref).await?;
             let output: Vec<_> = members
                 .iter()
@@ -517,83 +663,185 @@ pub async fn handle_dm_commands(
             })?;
         }
 
-        DmCommands::Add(member_args) => {
-            upsert_member(ctx, member_args, DmChannelRole::Member, false)
-                .await?;
+        DmMemberCommands::Get(get_args) => {
+            let user_ref = parse_optional_user_ref_input(
+                get_args.member.user.as_deref(),
+                ctx.strict_input,
+            )?;
+            check_member_input(user_ref.as_ref())?;
+            let dm_channel_ref =
+                resolve_dm_channel_ref(ctx, &get_args.member.dm_channel, false)
+                    .await?;
+            let members = fetch_members(ctx, &dm_channel_ref).await?;
+            let member = resolve_member(&members, user_ref.as_ref(), None)?;
+            let dm_channel_name = if get_args.show_dm && !ctx.json {
+                let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
+                Some(dm_channel_name(
+                    &dm_channel,
+                    &account.user_ref,
+                    &members,
+                    ctx.show_hosts,
+                ))
+            } else {
+                None
+            };
+            let output = MemberOutput {
+                dm_channel_ref: &dm_channel_ref,
+                member,
+            };
+            ctx.output(&output, || {
+                println!("User: {}", member.user.as_ref());
+                let role = match member.role {
+                    DmChannelRole::Admin => "admin",
+                    DmChannelRole::Member => "member",
+                };
+                println!("Role: {role}");
+                println!("Joined: {}", format_timestamp(member.joined_at));
+                if member.updated_at != member.joined_at {
+                    println!(
+                        "Updated: {}",
+                        format_timestamp(member.updated_at)
+                    );
+                }
+                if let Some(name) = &dm_channel_name {
+                    println!("DM channel: {name}");
+                    println!("Host: {}", dm_channel_ref.host);
+                    println!("DM channel ID: {}", dm_channel_ref.id);
+                }
+            })?;
         }
 
-        DmCommands::Role(role_args) => {
-            upsert_member(ctx, &role_args.member, role_args.role.into(), true)
-                .await?;
-        }
-
-        DmCommands::Remove(member_args) => {
+        DmMemberCommands::Add(add_args) => {
             let user_ref =
-                parse_user_ref_arg(&member_args.user, ctx.strict_input)?;
+                parse_user_ref_arg(&add_args.user, ctx.strict_input)?;
             let dm_channel_ref =
-                resolve_dm_channel_ref(ctx, &member_args.dm_channel).await?;
-            delete_member(ctx, &dm_channel_ref, &user_ref).await?;
-            ctx.message(format!("Removed member: {user_ref}"));
+                resolve_dm_channel_ref(ctx, &add_args.dm_channel, true).await?;
+            // The same request changes a member's role
+            let members = fetch_members(ctx, &dm_channel_ref).await?;
+            if members
+                .iter()
+                .any(|member| member.user.as_ref() == user_ref)
+            {
+                return Err(CliError::NoActionPossible(format!(
+                    "{user_ref} is already a member. Use `rune dm member \
+                     edit` to change their role."
+                )));
+            }
+            let member = upsert_member(
+                ctx,
+                &dm_channel_ref,
+                user_ref,
+                add_args.role.into(),
+            )
+            .await?;
+            let output = MemberOutput {
+                dm_channel_ref: &dm_channel_ref,
+                member: &member,
+            };
+            ctx.output(&output, || {
+                println!("Added member: {}", member_label(&member))
+            })?;
         }
 
-        DmCommands::Leave(leave_args) => {
+        DmMemberCommands::Edit(edit_args) => {
+            let user_ref = parse_optional_user_ref_input(
+                edit_args.member.user.as_deref(),
+                ctx.strict_input,
+            )?;
+            check_member_input(user_ref.as_ref())?;
             let dm_channel_ref =
-                resolve_dm_channel_ref(ctx, leave_args).await?;
-            delete_member(ctx, &dm_channel_ref, &account.user_ref).await?;
-            ctx.message(format!("Left DM channel: {}", dm_channel_ref.id));
+                resolve_dm_channel_ref(ctx, &edit_args.member.dm_channel, true)
+                    .await?;
+            // Fetched first so that editing a non-member fails instead of
+            // adding them, and for the current role
+            let members = fetch_members(ctx, &dm_channel_ref).await?;
+            let member = resolve_member(&members, user_ref.as_ref(), None)?;
+            let role = match edit_args.role {
+                Some(role) => role.into(),
+                None => {
+                    let role = *select_inline(
+                        &[DmChannelRole::Member, DmChannelRole::Admin],
+                        "Select role",
+                        "--role",
+                        |role| {
+                            let name = match role {
+                                DmChannelRole::Member => "member",
+                                DmChannelRole::Admin => "admin",
+                            };
+                            if *role == member.role {
+                                format!("{name} (current)")
+                            } else {
+                                name.into()
+                            }
+                        },
+                    )?
+                    .ok_or(CliError::Cancellation)?;
+                    eprintln!();
+                    role
+                }
+            };
+            if role == member.role {
+                ctx.message(format!(
+                    "No change: {} is already {}",
+                    member.user.as_ref(),
+                    match role {
+                        DmChannelRole::Member => "a member",
+                        DmChannelRole::Admin => "an admin",
+                    }
+                ));
+                return Ok(());
+            }
+            let user_ref = UserRef::from(member.user.clone());
+            if user_ref == account.user_ref
+                && member.role == DmChannelRole::Admin
+                && role == DmChannelRole::Member
+            {
+                confirm_self_demotion(
+                    edit_args.dangerously_confirm_demotion,
+                    "DM channel",
+                )?;
+            }
+            let member =
+                upsert_member(ctx, &dm_channel_ref, user_ref, role).await?;
+            let output = MemberOutput {
+                dm_channel_ref: &dm_channel_ref,
+                member: &member,
+            };
+            ctx.output(&output, || {
+                println!("Updated member: {}", member_label(&member))
+            })?;
+        }
+
+        DmMemberCommands::Kick(kick_args) => {
+            let user_ref = parse_optional_user_ref_input(
+                kick_args.user.as_deref(),
+                ctx.strict_input,
+            )?;
+            check_member_input(user_ref.as_ref())?;
+            if user_ref.as_ref() == Some(&account.user_ref) {
+                return Err(CliError::InvalidArgument(
+                    "You can't kick yourself. Use `rune dm leave` to leave \
+                     the DM channel."
+                        .into(),
+                ));
+            }
+            let dm_channel_ref =
+                resolve_dm_channel_ref(ctx, &kick_args.dm_channel, true)
+                    .await?;
+            let user_ref = match user_ref {
+                Some(user_ref) => user_ref,
+                None => {
+                    let members = fetch_members(ctx, &dm_channel_ref).await?;
+                    select_member(&members, Some(&account.user_ref))?
+                        .user
+                        .as_ref()
+                }
+            };
+            delete_member(ctx, &dm_channel_ref, &user_ref).await?;
+            ctx.message(format!("Kicked member: {user_ref}"));
         }
     }
     Ok(())
-}
-
-async fn upsert_member(
-    ctx: &mut CliContext<'_>,
-    args: &DmMemberArgs,
-    role: DmChannelRole,
-    existing: bool,
-) -> Result<(), CliError> {
-    let user_ref = parse_user_ref_arg(&args.user, ctx.strict_input)?;
-    let dm_channel_ref = resolve_dm_channel_ref(ctx, &args.dm_channel).await?;
-    let api_url = ctx.home_api_url().await?;
-    let access_token = ctx.get_access_token().await?;
-    // The same request adds members and changes roles, so a typo must not
-    // add someone, and an add must not change a member's role.
-    let members = requests::dm_channels::fetch_members(
-        ctx.client,
-        &api_url,
-        &access_token,
-        &dm_channel_ref,
-    )
-    .await?;
-    let member = members
-        .iter()
-        .any(|member| member.user.as_ref() == user_ref);
-    if member != existing {
-        let state = if existing { "not" } else { "already" };
-        return Err(CliError::InvalidArgument(format!(
-            "{user_ref} is {state} a member of the DM channel"
-        )));
-    }
-    let membership = requests::dm_channels::upsert_membership(
-        ctx.client,
-        &api_url,
-        &access_token,
-        &NewDmChannelMembership {
-            dm_channel_ref: dm_channel_ref.clone(),
-            user_ref,
-            role,
-        },
-    )
-    .await?;
-    let member = DmChannelMember::from(membership);
-    let output = MemberOutput {
-        dm_channel_ref: &dm_channel_ref,
-        member: &member,
-    };
-    ctx.output(&output, || {
-        let verb = if existing { "Updated" } else { "Added" };
-        println!("{verb} member: {}", member_label(&member))
-    })
 }
 
 async fn delete_member(
