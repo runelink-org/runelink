@@ -72,6 +72,9 @@ pub struct MessageGetArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct MessageSendArgs {
+    /// Show the full message ID
+    #[clap(long)]
+    pub show_ids: bool,
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataArgs,
     /// The message to reply to, within the same text channel
@@ -166,7 +169,12 @@ pub async fn handle_message_commands(
                 &update,
             )
             .await?;
-            ctx.output(&resource, || println!("Updated message: {resource}"))?;
+            ctx.output(&resource, || {
+                println!(
+                    "Updated message: {}",
+                    resource.content.body().unwrap_or_default()
+                )
+            })?;
         }
 
         MessageCommands::List(list_args) => {
@@ -299,7 +307,11 @@ pub async fn handle_message_commands(
                 &new_message,
             )
             .await?;
-            ctx.output(&message, || println!("Sent message: {message}"))?;
+            ctx.output(&message, || {
+                let label =
+                    list_label("Sent message", message.id, send_args.show_ids);
+                println!("{label}: {}", new_message.body);
+            })?;
         }
 
         MessageCommands::Delete(delete_args) => {
