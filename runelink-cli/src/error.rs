@@ -31,7 +31,7 @@ pub enum CliError {
     MissingContext(String),
 
     #[error(
-        "No account selected. Pass --name and --host, or set an active \
+        "No account selected. Pass --account, or set an active \
          account with `rune account switch`."
     )]
     MissingAccount,

@@ -8,7 +8,7 @@ use crate::{
     error::CliError,
     storage::AppConfig,
     storage_auth::AuthCache,
-    util::{parse_host_input, parse_user_ref_input},
+    util::{parse_host_input, parse_optional_user_ref_input},
 };
 
 pub mod account;
@@ -30,12 +30,9 @@ pub mod users;
 pub struct Cli {
     #[clap(subcommand)]
     pub command: Commands,
-    /// Optional: The account's username
-    #[clap(long, requires = "host")]
-    pub name: Option<String>,
-    /// Optional: The host name of the account's host
-    #[clap(long, requires = "name")]
-    pub host: Option<String>,
+    /// The account to use instead of the active one
+    #[clap(long, global = true, value_name = "NAME@HOST")]
+    pub account: Option<String>,
     /// Disable automatic identity input normalization and fail on non-canonical values
     #[clap(long, global = true)]
     pub strict_input: bool,
@@ -111,18 +108,36 @@ pub async fn handle_cli(
         .iter()
         .map(|host| parse_host_input(host, cli.strict_input))
         .collect::<Result<_, _>>()?;
-    let account_owned = match (&cli.name, &cli.host) {
-        (Some(name), Some(host)) => {
-            let user_ref = parse_user_ref_input(name, host, cli.strict_input)?;
-            config.get_account_config(user_ref).cloned()
-        }
-        _ => config.get_active_account().cloned(),
+    let requested_account = parse_optional_user_ref_input(
+        cli.account.as_deref(),
+        cli.strict_input,
+    )?;
+    let account_owned = match &requested_account {
+        Some(user_ref) => config.get_account_config(user_ref.clone()).cloned(),
+        None => config.get_active_account().cloned(),
     };
+    // Only logging in and creating an account take an account that isn't
+    // saved yet
+    let takes_new_account = matches!(
+        &cli.command,
+        Commands::Login(_)
+            | Commands::Account(account::AccountArgs {
+                command: account::AccountCommands::Login(_)
+                    | account::AccountCommands::Create(_),
+            })
+    );
+    if let Some(user_ref) = &requested_account
+        && account_owned.is_none()
+        && !takes_new_account
+    {
+        return Err(CliError::account_not_found(user_ref));
+    }
     let mut ctx_owned = CliContext {
         client,
         config,
         auth_cache,
         account: account_owned.as_ref(),
+        requested_account,
         strict_input: cli.strict_input,
         show_hosts: cli.show_hosts && !cli.hide_hosts,
         json: cli.json,
