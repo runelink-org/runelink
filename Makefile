@@ -1,4 +1,4 @@
-.PHONY: migrate help fmt sqlx-prepare check build test verify update lint
+.PHONY: migrate help fmt sqlx-prepare check build test verify update lint dev dev-server
 
 # Ensure commands work even when rustup has no default toolchain set.
 # Users can override, e.g. `make check-server TOOLCHAIN=nightly`.
@@ -15,6 +15,8 @@ help:
 	@echo "  update       - Update the dependency lockfile"
 	@echo "  lint         - Run Clippy on all targets and features"
 	@echo "  verify       - Run formatting and all checks"
+	@echo "  dev          - Run the dev processes, rebuilding on changes"
+	@echo "  dev-server   - Run the dev hosts, rebuilding on changes"
 
 fmt:
 	$(CARGO) +$(TOOLCHAIN) fmt
@@ -36,6 +38,12 @@ verify: fmt sqlx-prepare lint build test
 # Apply schema changes before SQLx checks against a development database.
 migrate:
 	$(CARGO) +$(TOOLCHAIN) sqlx migrate run --source runelink-server/migrations
+
+# Runs every dev process; add new ones as prerequisites and run with `make -j dev`.
+dev: dev-server
+
+dev-server:
+	cd runelink-server && $(CARGO) +$(TOOLCHAIN) watch -cx run
 
 update:
 	$(CARGO) +$(TOOLCHAIN) update
