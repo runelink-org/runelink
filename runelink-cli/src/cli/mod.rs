@@ -108,6 +108,12 @@ pub async fn handle_cli(
         .iter()
         .map(|host| parse_host_input(host, cli.strict_input))
         .collect::<Result<_, _>>()?;
+    // Clap only sees the conflict when both come before the subcommand
+    if cli.show_hosts && cli.hide_hosts {
+        return Err(CliError::InvalidArgument(
+            "--show-hosts and --hide-hosts can't be used together.".into(),
+        ));
+    }
     let requested_account = parse_optional_user_ref_input(
         cli.account.as_deref(),
         cli.strict_input,
@@ -139,7 +145,7 @@ pub async fn handle_cli(
         account: account_owned.as_ref(),
         requested_account,
         strict_input: cli.strict_input,
-        show_hosts: cli.show_hosts && !cli.hide_hosts,
+        show_hosts: cli.show_hosts,
         json: cli.json,
     };
     let ctx = &mut ctx_owned;
