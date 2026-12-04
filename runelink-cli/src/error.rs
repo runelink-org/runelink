@@ -68,6 +68,12 @@ impl From<ClientError> for CliError {
                     "This client does not support the {capability} capability"
                 ))
             }
+            error @ ClientError::DuplicateMessage(_) => {
+                CliError::ApiStatusError {
+                    status: StatusCode::CONFLICT,
+                    message: error.to_string(),
+                }
+            }
         }
     }
 }

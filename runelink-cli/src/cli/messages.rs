@@ -6,7 +6,10 @@ use runelink_client::requests;
 use runelink_types::{
     channel::{ServerChannelId, TextChannelId, TextChannelRef},
     dm_channel::DmChannelId,
-    message::{Message, MessageContent, MessageId, MessageRef, NewMessage},
+    message::{
+        Message, MessageContent, MessageId, MessageIdempotencyKey, MessageRef,
+        NewMessage,
+    },
     server::ServerId,
 };
 
@@ -74,6 +77,9 @@ pub struct MessageSendArgs {
     /// The body of the message
     #[clap(long)]
     pub body: Option<String>,
+    /// A UUID that keeps retries from sending the message twice
+    #[clap(long)]
+    pub idempotency_key: Option<MessageIdempotencyKey>,
     #[clap(flatten)]
     pub channel: TextChannelArgs,
 }
@@ -297,6 +303,7 @@ pub async fn handle_message_commands(
                 body,
                 reply_to: send_args.reply_to,
                 metadata: send_args.metadata.value()?,
+                idempotency_key: send_args.idempotency_key,
             };
             let message = requests::messages::create(
                 ctx.client,

@@ -9,7 +9,7 @@ use crate::{
     user::{User, UserRef},
 };
 
-pub use crate::ids::{MessageId, MessageRef};
+pub use crate::ids::{MessageId, MessageIdempotencyKey, MessageRef};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Message {
@@ -40,6 +40,22 @@ pub struct NewMessage {
     pub reply_to: Option<MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
+    /// A retry with the same key fails with the original message's ref
+    /// instead of creating the message again, without comparing their
+    /// contents. Never returned in messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<MessageIdempotencyKey>,
+}
+
+/// The `details` of the error that a message create gets when its author
+/// already sent a message with the same idempotency key.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DuplicateMessage {
+    pub message_ref: MessageRef,
+}
+
+impl DuplicateMessage {
+    pub const CODE: &str = "duplicate_message";
 }
 
 /// The wire format has nullable `body` and `deleted_at` fields. Parsing validates

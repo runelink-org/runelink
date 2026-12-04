@@ -1,7 +1,7 @@
 use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
-    message::{Message, MessageContent, MessageId, NewMessage},
+    message::{Message, MessageContent, MessageId, MessageRef, NewMessage},
     server::ServerId,
     user::{User, UserRef},
 };
@@ -85,6 +85,10 @@ pub async fn latest_time(
 }
 
 /// Insert a message with an ID and creation time chosen by the caller.
+///
+/// A message whose idempotency key was already used fails with
+/// [`ApiError::DuplicateMessage`] for the original message when the author
+/// sent it, and with a plain conflict otherwise.
 pub async fn insert(
     conn: &mut PgConnection,
     host: &Host,
@@ -103,9 +107,10 @@ pub async fn insert(
         WITH m AS (
             INSERT INTO messages (
                 id, text_channel_id, author_name, author_host, body, reply_to,
-                metadata, created_at, updated_at
+                metadata, idempotency_key, created_at, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+            ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING *
         )
         SELECT
@@ -129,11 +134,36 @@ pub async fn insert(
         new_message.body,
         new_message.reply_to.map(|id| id.as_uuid()),
         new_message.metadata.as_ref().map(Json) as _,
+        new_message.idempotency_key.map(|key| key.as_uuid()),
         created_at,
     )
-    .fetch_one(conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    row.into_message(host)
+    if let Some(row) = row {
+        return row.into_message(host);
+    }
+    // Only a used key skips the insert. The message with it committed first, so
+    // under READ COMMITTED this statement sees it, unless it was deleted with
+    // its channel since. A deleted author no longer matches.
+    let original = sqlx::query_scalar!(
+        r#"
+        SELECT id AS "id: MessageId"
+        FROM messages
+        WHERE idempotency_key = $1 AND author_name = $2 AND author_host = $3;
+        "#,
+        new_message.idempotency_key.map(|key| key.as_uuid()),
+        new_message.author.name,
+        new_message.author.host.as_str(),
+    )
+    .fetch_optional(conn)
+    .await?;
+    Err(match original {
+        Some(message_id) => ApiError::DuplicateMessage(MessageRef::new(
+            host.clone(),
+            message_id,
+        )),
+        None => ApiError::Conflict("Idempotency key already used".into()),
+    })
 }
 
 /// All messages in servers on this host, leaving out DM channels.

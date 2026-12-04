@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        WITH m AS (\n            INSERT INTO messages (\n                id, text_channel_id, author_name, author_host, body, reply_to,\n                metadata, created_at, updated_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)\n            RETURNING *\n        )\n        SELECT\n            m.id AS \"id!\",\n            m.text_channel_id AS \"text_channel_id!\",\n            m.body,\n            m.metadata,\n            m.reply_to AS \"reply_to: MessageId\",\n            m.deleted_at,\n            m.created_at AS \"created_at!\",\n            m.updated_at AS \"updated_at!\",\n            m.edited_at,\n            to_jsonb(a) AS \"author: Json<User>\"\n        FROM m\n        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host;\n        ",
+  "query": "\n        WITH m AS (\n            INSERT INTO messages (\n                id, text_channel_id, author_name, author_host, body, reply_to,\n                metadata, idempotency_key, created_at, updated_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)\n            ON CONFLICT (idempotency_key) DO NOTHING\n            RETURNING *\n        )\n        SELECT\n            m.id AS \"id!\",\n            m.text_channel_id AS \"text_channel_id!\",\n            m.body,\n            m.metadata,\n            m.reply_to AS \"reply_to: MessageId\",\n            m.deleted_at,\n            m.created_at AS \"created_at!\",\n            m.updated_at AS \"updated_at!\",\n            m.edited_at,\n            to_jsonb(a) AS \"author: Json<User>\"\n        FROM m\n        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host;\n        ",
   "describe": {
     "columns": [
       {
@@ -118,6 +118,7 @@
         "Text",
         "Uuid",
         "Jsonb",
+        "Uuid",
         "Timestamptz"
       ]
     },
@@ -134,5 +135,5 @@
       null
     ]
   },
-  "hash": "563c05073784d0e164914af5c19868fc17ac5dbdb2cedced9fba916e2a195c22"
+  "hash": "5d28cdea07d89825ab91699772bfba5a0c67de1e16d92e41df325e6fafea4188"
 }
