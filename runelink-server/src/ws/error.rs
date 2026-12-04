@@ -1,4 +1,6 @@
-use runelink_types::{host::Host, ids::RequestId, ws::WsError};
+use runelink_types::{
+    host::Host, ids::RequestId, message::DuplicateMessage, ws::WsError,
+};
 use thiserror::Error;
 
 use crate::error::ApiError;
@@ -47,7 +49,20 @@ impl FederationRequestError {
                     "Federation websocket reply channel closed for host {host}"
                 ))
             }
-            FederationRequestError::Remote { code, message, .. } => {
+            FederationRequestError::Remote {
+                code,
+                message,
+                error,
+            } => {
+                // The original message is on the peer, like the channel.
+                if code == DuplicateMessage::CODE
+                    && let Some(details) = error.details
+                    && let Ok(duplicate) =
+                        serde_json::from_value::<DuplicateMessage>(details)
+                    && duplicate.message_ref.host == *host
+                {
+                    return ApiError::DuplicateMessage(duplicate.message_ref);
+                }
                 match code.as_str() {
                     "auth_error" => ApiError::AuthError(message),
                     "bad_request" => ApiError::BadRequest(message),

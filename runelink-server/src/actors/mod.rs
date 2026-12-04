@@ -1016,6 +1016,7 @@ mod tests {
     use runelink_types::{
         capability::{Capability, NegotiatedCapabilities, preferred_version},
         channel::{NewServerChannel, ServerChannelContent, ServerChannelKind},
+        message::MessageIdempotencyKey,
         ws::ClientWsEnvelope,
     };
 
@@ -1135,6 +1136,7 @@ mod tests {
                 body,
                 reply_to: None,
                 metadata: None,
+                idempotency_key: None,
             }
         }
 
@@ -1359,6 +1361,127 @@ mod tests {
             .delete_server(server.id, Authorization::host())
             .await
             .unwrap();
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn idempotency_keys_are_used_once_per_host() {
+        let mut f = fixture().await;
+        let server = f
+            .actors
+            .create_server(
+                NewServer {
+                    title: "actors test".into(),
+                    description: None,
+                    default_channels: false,
+                },
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let (_, first_text) = f.text_channel(server.id, "first").await;
+        let (_, second_text) = f.text_channel(server.id, "second").await;
+        let key = MessageIdempotencyKey::new();
+        let author = f.user_ref.clone();
+        let keyed = |body: &str, key| NewMessage {
+            author: author.clone(),
+            body: body.into(),
+            reply_to: None,
+            metadata: None,
+            idempotency_key: Some(key),
+        };
+        let sent = f
+            .actors
+            .create_message(
+                first_text,
+                keyed("sent", key),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.received();
+
+        // A retry fails with the original, even in another text channel or
+        // after the original was deleted.
+        for text_channel_id in [first_text, second_text] {
+            let retry = f
+                .actors
+                .create_message(
+                    text_channel_id,
+                    keyed("retry", key),
+                    Authorization::host(),
+                )
+                .await;
+            assert!(
+                matches!(&retry, Err(ApiError::DuplicateMessage(message_ref)) if *message_ref == sent.to_ref()),
+                "{retry:?}"
+            );
+        }
+        f.actors
+            .delete_message(first_text, sent.id, Authorization::host())
+            .await
+            .unwrap();
+        f.received();
+        let retry = f
+            .actors
+            .create_message(
+                first_text,
+                keyed("retry", key),
+                Authorization::host(),
+            )
+            .await;
+        assert!(
+            matches!(retry, Err(ApiError::DuplicateMessage(_))),
+            "{retry:?}"
+        );
+
+        // Concurrent creates in different channel actors send one message.
+        let racing = MessageIdempotencyKey::new();
+        let (first, second) = tokio::join!(
+            f.actors.create_message(
+                first_text,
+                keyed("racing", racing),
+                Authorization::host()
+            ),
+            f.actors.create_message(
+                second_text,
+                keyed("racing", racing),
+                Authorization::host()
+            ),
+        );
+        let (sent, duplicate) = match (first, second) {
+            (Ok(sent), duplicate) | (duplicate, Ok(sent)) => (sent, duplicate),
+            results => panic!("expected one message: {results:?}"),
+        };
+        assert!(
+            matches!(&duplicate, Err(ApiError::DuplicateMessage(message_ref)) if *message_ref == sent.to_ref()),
+            "{duplicate:?}"
+        );
+        assert_eq!(f.received().len(), 1);
+
+        // Another author's message doesn't reveal the original.
+        let other = f.other_user("other").await;
+        let result = f
+            .actors
+            .create_message(
+                first_text,
+                NewMessage {
+                    author: other.clone(),
+                    ..keyed("other", key)
+                },
+                Authorization::host(),
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::Conflict(_))), "{result:?}");
+        assert!(f.received().is_empty());
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        f.cleanup_user(&other).await;
         f.cleanup().await;
     }
 

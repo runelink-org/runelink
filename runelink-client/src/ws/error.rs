@@ -1,6 +1,11 @@
 use std::{error::Error as StdError, sync::Arc};
 
-use runelink_types::{capability::Capability, ws::WsError};
+use runelink_types::{
+    capability::Capability,
+    message::{DuplicateMessage, MessageRef},
+    ws::WsError,
+};
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -91,6 +96,9 @@ pub enum HostErrorKind {
     /// The request conflicts with the resource's current state, such as an
     /// edit of an outdated version or a duplicate (`conflict`).
     Conflict,
+    /// The author already sent a message with the new message's idempotency
+    /// key, so it wasn't sent again (`duplicate_message`).
+    DuplicateMessage { message_ref: MessageRef },
     /// The host could not complete the request, such as when a peer host is
     /// unavailable (`internal_error`), or replied with an error code this
     /// client does not know.
@@ -124,6 +132,18 @@ impl Error {
             "bad_request" => HostErrorKind::BadRequest,
             "not_found" => HostErrorKind::NotFound,
             "conflict" => HostErrorKind::Conflict,
+            DuplicateMessage::CODE => {
+                let Some(Ok(duplicate)) =
+                    error.details.as_ref().map(DuplicateMessage::deserialize)
+                else {
+                    return Self::protocol(
+                        "Invalid details in a duplicate_message error",
+                    );
+                };
+                HostErrorKind::DuplicateMessage {
+                    message_ref: duplicate.message_ref,
+                }
+            }
             "unsupported_capability" => {
                 return Self::UnsupportedCapability {
                     host: host.into(),
@@ -166,3 +186,41 @@ fn unsupported_message(
 #[derive(Clone, Debug, Error)]
 #[error("{0}")]
 pub struct OptionsError(pub(super) String);
+
+#[cfg(test)]
+mod tests {
+    use runelink_types::{
+        capability::Capability,
+        host::Host,
+        message::{DuplicateMessage, MessageId, MessageRef},
+        ws::WsError,
+    };
+
+    use super::{Error, HostErrorKind};
+
+    fn reply(details: Option<serde_json::Value>) -> Error {
+        let error = WsError {
+            code: DuplicateMessage::CODE.into(),
+            message: "duplicate".into(),
+            details,
+        };
+        Error::from_reply(error, "host.example", Capability::MessagesCreate)
+    }
+
+    #[test]
+    fn duplicate_message_errors_name_the_original_message() {
+        let message_ref = MessageRef::new(
+            Host::parse("host.example").unwrap(),
+            MessageId::new(),
+        );
+        let details = serde_json::to_value(DuplicateMessage {
+            message_ref: message_ref.clone(),
+        })
+        .unwrap();
+        let Error::Host(error) = reply(Some(details)) else {
+            panic!("expected a host error");
+        };
+        assert_eq!(error.kind, HostErrorKind::DuplicateMessage { message_ref });
+        assert!(matches!(reply(None), Error::Protocol { .. }));
+    }
+}

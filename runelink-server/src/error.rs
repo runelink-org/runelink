@@ -4,7 +4,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use runelink_client::Error as ClientError;
-use runelink_types::ws::WsError;
+use runelink_types::{
+    message::{DuplicateMessage, MessageRef},
+    ws::WsError,
+};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
@@ -24,6 +27,11 @@ pub enum ApiError {
 
     #[error("Conflict: {0}")]
     Conflict(String),
+
+    /// The author already sent a message with the new message's idempotency
+    /// key.
+    #[error("Message {0} was already sent with this idempotency key")]
+    DuplicateMessage(MessageRef),
 
     #[error("Resource not found")]
     NotFound,
@@ -71,6 +79,18 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+impl ApiError {
+    /// Details for clients, the same over HTTP and WebSockets.
+    fn duplicate_details(&self) -> Option<DuplicateMessage> {
+        match self {
+            ApiError::DuplicateMessage(message_ref) => Some(DuplicateMessage {
+                message_ref: message_ref.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl From<JoinError> for ApiError {
     fn from(e: JoinError) -> Self {
         ApiError::Unknown(format!("Join error: {e}"))
@@ -80,6 +100,12 @@ impl From<JoinError> for ApiError {
 #[derive(Serialize)]
 struct ErrorResponse {
     error: String,
+    /// Only for errors that clients handle by code, like their WebSocket
+    /// replies, with the same details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<DuplicateMessage>,
 }
 
 impl IntoResponse for ApiError {
@@ -90,6 +116,7 @@ impl IntoResponse for ApiError {
             | ApiError::Internal(_)
             | ApiError::Unknown(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Conflict(_)
+            | ApiError::DuplicateMessage(_)
             | ApiError::UniqueViolation
             | ApiError::ForeignKeyViolation => StatusCode::CONFLICT,
             ApiError::NotFound => StatusCode::NOT_FOUND,
@@ -100,8 +127,11 @@ impl IntoResponse for ApiError {
                 _ => StatusCode::BAD_GATEWAY,
             },
         };
+        let details = self.duplicate_details();
         let body = Json(ErrorResponse {
             error: self.to_string(),
+            code: details.is_some().then_some(DuplicateMessage::CODE),
+            details,
         });
         (status, body).into_response()
     }
@@ -116,12 +146,16 @@ impl From<ApiError> for WsError {
             ApiError::Conflict(_)
             | ApiError::UniqueViolation
             | ApiError::ForeignKeyViolation => "conflict",
+            ApiError::DuplicateMessage(_) => DuplicateMessage::CODE,
             ApiError::DbConnectionError(_)
             | ApiError::DatabaseError(_)
             | ApiError::Internal(_)
             | ApiError::Unknown(_)
             | ApiError::Client(_) => "internal_error",
         };
+        let details = error
+            .duplicate_details()
+            .and_then(|details| serde_json::to_value(details).ok());
         // The code already names the kind of error, which a peer adds back
         // when it passes the error on.
         let message = match error {
@@ -133,36 +167,80 @@ impl From<ApiError> for WsError {
         WsError {
             code: code.to_string(),
             message,
-            details: None,
+            details,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use runelink_types::{Host, ws::WsError};
+    use axum::{http::StatusCode, response::IntoResponse};
+    use runelink_types::{
+        Host,
+        message::{DuplicateMessage, MessageId, MessageRef},
+        ws::WsError,
+    };
 
     use super::ApiError;
     use crate::ws::error::FederationRequestError;
 
     #[test]
-    fn errors_passed_between_hosts_keep_their_message() {
+    fn errors_passed_between_hosts_keep_their_message_and_details() {
         let host = Host::parse("peer.example").unwrap();
         for error in [
             ApiError::AuthError("x".into()),
             ApiError::BadRequest("x".into()),
             ApiError::Conflict("x".into()),
+            ApiError::DuplicateMessage(MessageRef::new(
+                host.clone(),
+                MessageId::new(),
+            )),
         ] {
             let sent = WsError::from(error);
-            let code = sent.code.clone();
             let received = FederationRequestError::Remote {
                 code: sent.code.clone(),
                 message: sent.message.clone(),
-                error: Box::new(sent),
+                error: Box::new(sent.clone()),
             }
             .into_api_error(&host);
-            let resent = WsError::from(received);
-            assert_eq!((resent.code, resent.message), (code, "x".into()));
+            assert_eq!(WsError::from(received), sent);
         }
+    }
+
+    #[test]
+    fn peers_only_name_their_own_messages_as_duplicates() {
+        let peer = Host::parse("peer.example").unwrap();
+        let other = Host::parse("other.example").unwrap();
+        let sent = WsError::from(ApiError::DuplicateMessage(MessageRef::new(
+            other,
+            MessageId::new(),
+        )));
+        let received = FederationRequestError::Remote {
+            code: sent.code.clone(),
+            message: sent.message.clone(),
+            error: Box::new(sent),
+        }
+        .into_api_error(&peer);
+        assert!(matches!(received, ApiError::Internal(_)), "{received:?}");
+    }
+
+    #[tokio::test]
+    async fn http_duplicate_message_errors_carry_the_original_message() {
+        let message_ref = MessageRef::new(
+            Host::parse("peer.example").unwrap(),
+            MessageId::new(),
+        );
+        let response =
+            ApiError::DuplicateMessage(message_ref.clone()).into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], DuplicateMessage::CODE);
+        assert_eq!(
+            body["details"],
+            serde_json::to_value(DuplicateMessage { message_ref }).unwrap()
+        );
     }
 }

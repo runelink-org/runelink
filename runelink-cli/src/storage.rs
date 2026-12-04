@@ -233,7 +233,8 @@ fn is_transport_error(error: &ClientError) -> bool {
         }
         ClientError::Status(_, _)
         | ClientError::Json(_)
-        | ClientError::UnsupportedCapability(_) => false,
+        | ClientError::UnsupportedCapability(_)
+        | ClientError::DuplicateMessage(_) => false,
     }
 }
 
