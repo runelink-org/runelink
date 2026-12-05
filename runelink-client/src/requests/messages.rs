@@ -3,9 +3,7 @@ use reqwest::Client;
 use runelink_types::{
     capability::Capability,
     channel::TextChannelRef,
-    host::Host,
-    message::{Message, MessageRef, NewMessage},
-    server::ServerRef,
+    message::{Message, MessagePage, MessagePageQuery, MessageRef, NewMessage},
 };
 
 use crate::error::Result;
@@ -34,60 +32,29 @@ pub async fn create(
     .await
 }
 
-#[allow(dead_code)]
-pub async fn fetch_all(
-    client: &Client,
-    api_url: &str,
-    access_token: &str,
-    target_host: Option<&Host>,
-) -> Result<Vec<Message>> {
-    let mut url = format!("{api_url}/messages");
-    if let Some(host) = target_host {
-        url = format!("{url}?target_host={host}");
-    }
-    info!("fetching all messages: {url}");
-    fetch_json_authed::<Vec<Message>>(
-        client,
-        &url,
-        access_token,
-        Capability::MessagesRead,
-    )
-    .await
-}
-
-#[allow(dead_code)]
-pub async fn fetch_by_server(
-    client: &Client,
-    api_url: &str,
-    access_token: &str,
-    server_ref: &ServerRef,
-) -> Result<Vec<Message>> {
-    let url = format!(
-        "{api_url}/servers/{}/{}/messages",
-        server_ref.host, server_ref.id
-    );
-    info!("fetching messages by server: {url}");
-    fetch_json_authed::<Vec<Message>>(
-        client,
-        &url,
-        access_token,
-        Capability::MessagesRead,
-    )
-    .await
-}
-
 pub async fn fetch_by_text_channel(
     client: &Client,
     api_url: &str,
     access_token: &str,
     text_channel_ref: &TextChannelRef,
-) -> Result<Vec<Message>> {
-    let url = format!(
+    page: MessagePageQuery,
+) -> Result<MessagePage> {
+    let mut url = format!(
         "{api_url}/text_channels/{}/{}/messages",
         text_channel_ref.host, text_channel_ref.id
     );
+    let query: Vec<_> = [
+        page.before.map(|before| format!("before={before}")),
+        page.limit.map(|limit| format!("limit={limit}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !query.is_empty() {
+        url = format!("{url}?{}", query.join("&"));
+    }
     info!("fetching messages by channel: {url}");
-    fetch_json_authed::<Vec<Message>>(
+    fetch_json_authed::<MessagePage>(
         client,
         &url,
         access_token,

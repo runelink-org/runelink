@@ -19,7 +19,10 @@ use crate::{
         NewDmChannel, NewDmChannelMembership,
     },
     host::Host,
-    message::{Message, MessageId, MessageRef, NewMessage},
+    message::{
+        Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
+        NewMessage,
+    },
     presence::{
         ChannelTyping, ChosenPresenceStatus, OwnedChannelTyping,
         RelayedPresenceStatus, TypingSnapshot, UserPresenceStatus, UserTyping,
@@ -159,14 +162,10 @@ pub enum ClientWsRequest {
         text_channel_ref: TextChannelRef,
         new_message: NewMessage,
     },
-    MessagesGetAll {
-        target_host: Option<Host>,
-    },
-    MessagesGetByServer {
-        server_ref: ServerRef,
-    },
     MessagesGetByTextChannel {
         text_channel_ref: TextChannelRef,
+        #[serde(flatten)]
+        page: MessagePageQuery,
     },
     MessagesGetById {
         message_ref: MessageRef,
@@ -259,9 +258,7 @@ impl ClientWsRequest {
             Self::ChannelsMove { .. } => Capability::ChannelsMove,
             Self::MessagesUpdate { .. } => Capability::MessagesUpdate,
             Self::MessagesCreate { .. } => Capability::MessagesCreate,
-            Self::MessagesGetAll { .. }
-            | Self::MessagesGetByServer { .. }
-            | Self::MessagesGetByTextChannel { .. }
+            Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
             Self::DmChannelsCreate { .. } => Capability::DmChannelsCreate,
@@ -364,12 +361,6 @@ impl ClientWsRequest {
             Self::MessagesCreate { .. } => {
                 matches!(reply, Reply::MessagesCreate(_))
             }
-            Self::MessagesGetAll { .. } => {
-                matches!(reply, Reply::MessagesGetAll(_))
-            }
-            Self::MessagesGetByServer { .. } => {
-                matches!(reply, Reply::MessagesGetByServer(_))
-            }
             Self::MessagesGetByTextChannel { .. } => {
                 matches!(reply, Reply::MessagesGetByTextChannel(_))
             }
@@ -446,9 +437,7 @@ pub enum ClientWsReply {
     ChannelsDelete,
     ChannelsMove(Vec<ServerChannel>),
     MessagesCreate(Message),
-    MessagesGetAll(Vec<Message>),
-    MessagesGetByServer(Vec<Message>),
-    MessagesGetByTextChannel(Vec<Message>),
+    MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
     DmChannelsCreate(DmChannel),
@@ -536,12 +525,10 @@ pub enum FederationWsRequest {
         text_channel_id: TextChannelId,
         new_message: NewMessage,
     },
-    MessagesGetAll,
-    MessagesGetByServer {
-        server_id: ServerId,
-    },
     MessagesGetByTextChannel {
         text_channel_id: TextChannelId,
+        #[serde(flatten)]
+        page: MessagePageQuery,
     },
     MessagesGetById {
         message_id: MessageId,
@@ -621,9 +608,7 @@ impl FederationWsRequest {
             Self::ChannelsMove { .. } => Capability::ChannelsMove,
             Self::MessagesUpdate { .. } => Capability::MessagesUpdate,
             Self::MessagesCreate { .. } => Capability::MessagesCreate,
-            Self::MessagesGetAll
-            | Self::MessagesGetByServer { .. }
-            | Self::MessagesGetByTextChannel { .. }
+            Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
             Self::DmChannelsCreate(_) => Capability::DmChannelsCreate,
@@ -669,9 +654,7 @@ pub enum FederationWsReply {
     ChannelsDelete,
     ChannelsMove(Vec<ServerChannel>),
     MessagesCreate(Message),
-    MessagesGetAll(Vec<Message>),
-    MessagesGetByServer(Vec<Message>),
-    MessagesGetByTextChannel(Vec<Message>),
+    MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
     DmChannelsCreate(DmChannel),
@@ -719,9 +702,7 @@ impl FederationWsReply {
             | Self::MessagesGetById(message)
             | Self::MessagesUpdate(message)
             | Self::MessagesDelete(message) => message.host == *host,
-            Self::MessagesGetAll(list)
-            | Self::MessagesGetByServer(list)
-            | Self::MessagesGetByTextChannel(list) => messages(list),
+            Self::MessagesGetByTextChannel(page) => messages(&page.messages),
             Self::DmChannelsCreate(dm_channel)
             | Self::DmChannelsGetById(dm_channel)
             | Self::DmChannelsUpdate(dm_channel) => dm_channel.host == *host,
@@ -1411,6 +1392,53 @@ mod tests {
     }
 
     #[test]
+    fn message_pages_are_flat_and_optional() {
+        let text_channel_id = TextChannelId::new();
+        let before = MessageId::new();
+        let page = FederationWsRequest::MessagesGetByTextChannel {
+            text_channel_id,
+            page: MessagePageQuery {
+                before: Some(before),
+                limit: Some(20),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&page).unwrap(),
+            serde_json::json!({
+                "type": "messages_get_by_text_channel",
+                "data": {
+                    "text_channel_id": text_channel_id.as_uuid().to_string(),
+                    "before": before.as_uuid().to_string(),
+                    "limit": 20
+                }
+            })
+        );
+        // Requests without a page
+        let latest = serde_json::json!({
+            "type": "messages_get_by_text_channel",
+            "data": { "text_channel_id": text_channel_id.as_uuid().to_string() }
+        });
+        assert_eq!(
+            serde_json::from_value::<FederationWsRequest>(latest.clone())
+                .unwrap(),
+            FederationWsRequest::MessagesGetByTextChannel {
+                text_channel_id,
+                page: MessagePageQuery::default(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(
+                FederationWsRequest::MessagesGetByTextChannel {
+                    text_channel_id,
+                    page: MessagePageQuery::default(),
+                }
+            )
+            .unwrap(),
+            latest
+        );
+    }
+
+    #[test]
     fn replies_are_owned_only_if_all_their_resources_are() {
         let (a, b) = (host("a.example"), host("b.example"));
         assert!(FederationWsReply::ServersGetById(server(&a)).is_owned_by(&a));
@@ -1430,8 +1458,11 @@ mod tests {
             !FederationWsReply::ChannelsMove(vec![channel(&b)]).is_owned_by(&a)
         );
         assert!(
-            !FederationWsReply::MessagesGetByTextChannel(vec![message(&b)])
-                .is_owned_by(&a)
+            !FederationWsReply::MessagesGetByTextChannel(MessagePage {
+                messages: vec![message(&b)],
+                has_more: false,
+            })
+            .is_owned_by(&a)
         );
         assert!(FederationWsReply::MessagesDelete(message(&a)).is_owned_by(&a));
         assert!(
@@ -1496,7 +1527,7 @@ mod tests {
                 "type": "hello",
                 "data": {
                     "negotiation_version": 1,
-                    "capabilities": { "messages.read": ["2026.11.27"] }
+                    "capabilities": { "messages.read": ["2026.12.05"] }
                 }
             })
         );

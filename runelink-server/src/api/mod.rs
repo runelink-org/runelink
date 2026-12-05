@@ -47,7 +47,6 @@ pub fn router() -> Router<AppState> {
             "/users/{host}/{name}/dm_channels",
             get(dm_channels::get_by_user),
         )
-        .route("/messages", get(messages::get_all))
         .route(
             "/messages/{host}/{id}",
             get(messages::get_by_id)
@@ -89,10 +88,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/servers/{host}/{id}/channels",
             get(channels::get_by_server).post(channels::create),
-        )
-        .route(
-            "/servers/{host}/{id}/messages",
-            get(messages::get_by_server),
         )
         .route(
             "/servers/{host}/{id}/with_channels",

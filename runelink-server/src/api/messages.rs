@@ -6,11 +6,8 @@ use axum::{
 use log::debug;
 use runelink_types::{
     channel::TextChannelRef,
-    host::Host,
-    message::{MessageRef, NewMessage},
-    server::ServerRef,
+    message::{MessagePageQuery, MessageRef, NewMessage},
 };
-use serde::Deserialize;
 
 use crate::{
     auth::{Principal, authorize},
@@ -18,11 +15,6 @@ use crate::{
     ops,
     state::AppState,
 };
-
-#[derive(Deserialize, Debug)]
-pub struct MessageQueryParams {
-    pub target_host: Option<Host>,
-}
 
 /// POST /text_channels/{host}/{id}/messages
 pub async fn create(
@@ -56,54 +48,15 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(message)))
 }
 
-/// GET /messages
-pub async fn get_all(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<MessageQueryParams>,
-) -> ApiResult<impl IntoResponse> {
-    debug!("GET /messages?target_host={:?}", params.target_host);
-    let session = authorize(
-        &state,
-        Principal::from_client_headers(&headers, &state)?,
-        ops::messages::auth::get_all(),
-    )
-    .await?;
-    let messages =
-        ops::messages::get_all(&state, &session, params.target_host.as_ref())
-            .await?;
-    Ok((StatusCode::OK, Json(messages)))
-}
-
-/// GET /servers/{host}/{id}/messages
-pub async fn get_by_server(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(server_ref): Path<ServerRef>,
-) -> ApiResult<impl IntoResponse> {
-    debug!(
-        "GET /servers/{}/{}/messages",
-        server_ref.host, server_ref.id
-    );
-    let session = authorize(
-        &state,
-        Principal::from_client_headers(&headers, &state)?,
-        ops::messages::auth::get_by_server(&server_ref),
-    )
-    .await?;
-    let messages =
-        ops::messages::get_by_server(&state, &session, &server_ref).await?;
-    Ok((StatusCode::OK, Json(messages)))
-}
-
 /// GET /text_channels/{host}/{id}/messages
 pub async fn get_by_text_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(text_channel_ref): Path<TextChannelRef>,
+    Query(page): Query<MessagePageQuery>,
 ) -> ApiResult<impl IntoResponse> {
     debug!(
-        "GET /text_channels/{}/{}/messages",
+        "GET /text_channels/{}/{}/messages\npage = {page:?}",
         text_channel_ref.host, text_channel_ref.id
     );
     let session = authorize(
@@ -113,9 +66,13 @@ pub async fn get_by_text_channel(
             .await?,
     )
     .await?;
-    let messages =
-        ops::messages::get_by_text_channel(&state, &session, &text_channel_ref)
-            .await?;
+    let messages = ops::messages::get_by_text_channel(
+        &state,
+        &session,
+        &text_channel_ref,
+        page,
+    )
+    .await?;
     Ok((StatusCode::OK, Json(messages)))
 }
 

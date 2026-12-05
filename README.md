@@ -132,7 +132,7 @@ database_url = "postgres://postgres:postgres@localhost/runelink"
 key_dir = "/home/your-user/.local/share/runelink/keys/localhost/7000"
 ```
 
-Optionally, `max_group_dm_members` (1024 by default) limits the members of group DM channels on the host.
+Optionally, `max_group_dm_members` (1024 by default) limits the members of group DM channels on the host. `max_message_page_limit` (100 by default) limits how many messages clients can fetch from a text channel at once.
 
 If you are running behind a TLS reverse proxy, keep the public host/port in
 `public_host` + `public_port`, and bind the backend locally:

@@ -1,8 +1,9 @@
 use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
-    message::{Message, MessageContent, MessageId, MessageRef, NewMessage},
-    server::ServerId,
+    message::{
+        Message, MessageContent, MessageId, MessagePage, MessageRef, NewMessage,
+    },
     user::{User, UserRef},
 };
 use serde::{Deserialize, Serialize};
@@ -166,70 +167,41 @@ pub async fn insert(
     })
 }
 
-/// All messages in servers on this host, leaving out DM channels.
-pub async fn get_all(pool: &DbPool, host: &Host) -> ApiResult<Vec<Message>> {
-    let rows = sqlx::query_as!(
-        DbMessage,
-        r#"
-        SELECT
-            m.id AS "id!",
-            m.text_channel_id AS "text_channel_id!",
-            m.body,
-            m.metadata,
-            m.reply_to AS "reply_to: MessageId",
-            m.deleted_at,
-            m.created_at AS "created_at!",
-            m.updated_at AS "updated_at!",
-            m.edited_at,
-            to_jsonb(a) AS "author: Json<User>"
-        FROM messages m
-        JOIN server_channels c ON c.text_channel_id = m.text_channel_id
-        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
-        ORDER BY m.created_at DESC;
-        "#
-    )
-    .fetch_all(pool)
-    .await?;
-    rows.into_iter().map(|row| row.into_message(host)).collect()
-}
-
-pub async fn get_by_server(
-    pool: &DbPool,
-    host: &Host,
-    server_id: ServerId,
-) -> ApiResult<Vec<Message>> {
-    let rows = sqlx::query_as!(
-        DbMessage,
-        r#"
-        SELECT
-            m.id AS "id!",
-            m.text_channel_id AS "text_channel_id!",
-            m.body,
-            m.metadata,
-            m.reply_to AS "reply_to: MessageId",
-            m.deleted_at,
-            m.created_at AS "created_at!",
-            m.updated_at AS "updated_at!",
-            m.edited_at,
-            to_jsonb(a) AS "author: Json<User>"
-        FROM messages m
-        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
-        JOIN server_channels c ON c.text_channel_id = m.text_channel_id
-        WHERE c.server_id = $1
-        ORDER BY m.created_at DESC;
-        "#,
-        server_id.as_uuid(),
-    )
-    .fetch_all(pool)
-    .await?;
-    rows.into_iter().map(|row| row.into_message(host)).collect()
-}
-
+/// A page of at most `limit` messages in a text channel, before the `before`
+/// message if given. A `before` message outside the text channel is a bad
+/// request.
 pub async fn get_by_text_channel(
     pool: &DbPool,
     host: &Host,
     text_channel_id: TextChannelId,
-) -> ApiResult<Vec<Message>> {
+    before: Option<MessageId>,
+    limit: u32,
+) -> ApiResult<MessagePage> {
+    let before_created_at = match before {
+        Some(message_id) => Some(
+            sqlx::query_scalar!(
+                r#"
+                SELECT created_at
+                FROM messages
+                WHERE id = $1 AND text_channel_id = $2;
+                "#,
+                message_id.as_uuid(),
+                text_channel_id.as_uuid(),
+            )
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| {
+                ApiError::BadRequest(
+                    "The `before` message isn't in the text channel".into(),
+                )
+            })?,
+        ),
+        None => None,
+    };
+    // Channel actors give messages increasing times, but older messages may
+    // share one, so the ID breaks ties. Without a `before` message, the
+    // bounds are past every message, which plans better than `$2 IS NULL OR`.
+    // One extra message tells whether there are more.
     let rows = sqlx::query_as!(
         DbMessage,
         r#"
@@ -247,13 +219,27 @@ pub async fn get_by_text_channel(
         FROM messages m
         LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
         WHERE m.text_channel_id = $1
-        ORDER BY m.created_at DESC;
+            AND (m.created_at, m.id) < (
+                COALESCE($2, 'infinity'::timestamptz),
+                COALESCE($3, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
+            )
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT $4;
         "#,
         text_channel_id.as_uuid(),
+        before_created_at,
+        before.map(|message_id| message_id.as_uuid()),
+        i64::from(limit) + 1,
     )
     .fetch_all(pool)
     .await?;
-    rows.into_iter().map(|row| row.into_message(host)).collect()
+    let has_more = rows.len() > limit as usize;
+    let messages = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|row| row.into_message(host))
+        .collect::<ApiResult<_>>()?;
+    Ok(MessagePage { messages, has_more })
 }
 
 pub async fn get_by_id(
@@ -496,9 +482,10 @@ mod tests {
             Some(original.into())
         );
         assert_eq!(
-            get_by_text_channel(&pool, host, channel.into())
+            get_by_text_channel(&pool, host, channel.into(), None, 10)
                 .await
                 .unwrap()
+                .messages
                 .len(),
             2
         );
@@ -518,37 +505,84 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let remaining = get_by_text_channel(&pool, host, other.into())
-            .await
-            .unwrap();
+        let remaining =
+            get_by_text_channel(&pool, host, other.into(), None, 10)
+                .await
+                .unwrap()
+                .messages;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].reply_to, None);
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 
-    /// `GET /messages` is for host admins, who can't read DM channels.
     #[tokio::test]
     #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
-    async fn all_messages_leave_out_dm_channels() {
+    async fn pages_cover_a_channel_newest_first_without_gaps() {
         let pool = test_pool().await;
         let host = &Host::parse("localhost").unwrap();
-        let text_channel: Uuid = sqlx::query_scalar(
+        let channel: Uuid = sqlx::query_scalar(
             "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO dm_channels (id, kind, text_channel_id) VALUES ($1, 'group', $2)")
-            .bind(Uuid::new_v4()).bind(text_channel).execute(&pool).await.unwrap();
-        let message: Uuid = sqlx::query_scalar("INSERT INTO messages (text_channel_id, body) VALUES ($1, 'private') RETURNING id")
-            .bind(text_channel).fetch_one(&pool).await.unwrap();
-        assert!(
-            !get_all(&pool, host)
-                .await
-                .unwrap()
-                .iter()
-                .any(|m| m.id == message.into())
-        );
+        // Two messages share a time, as older messages may, and a limit of 3
+        // ends the first page between them.
+        let mut expected = Vec::new();
+        for seconds in [0, 1, 1, 2, 3] {
+            let id: Uuid = sqlx::query_scalar("INSERT INTO messages (text_channel_id, body, created_at) VALUES ($1, 'text', TIMESTAMPTZ '2026-01-01' + make_interval(secs => $2)) RETURNING id")
+                .bind(channel).bind(f64::from(seconds)).fetch_one(&pool).await.unwrap();
+            expected.push((seconds, id));
+        }
+        expected.sort();
+        expected.reverse();
+        let expected: Vec<MessageId> =
+            expected.into_iter().map(|(_, id)| id.into()).collect();
+
+        let ids = |page: &MessagePage| -> Vec<MessageId> {
+            page.messages.iter().map(|m| m.id).collect()
+        };
+        let first = get_by_text_channel(&pool, host, channel.into(), None, 3)
+            .await
+            .unwrap();
+        assert_eq!(ids(&first), expected[..3]);
+        assert!(first.has_more);
+        let second = get_by_text_channel(
+            &pool,
+            host,
+            channel.into(),
+            Some(expected[2]),
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ids(&second), expected[3..]);
+        assert!(!second.has_more);
+        // A page that ends exactly at the oldest message has no more.
+        let all = get_by_text_channel(&pool, host, channel.into(), None, 5)
+            .await
+            .unwrap();
+        assert_eq!(ids(&all), expected);
+        assert!(!all.has_more);
+
+        // A `before` message in another channel is refused.
+        let other: Uuid = sqlx::query_scalar(
+            "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            get_by_text_channel(
+                &pool,
+                host,
+                other.into(),
+                Some(expected[0]),
+                2
+            )
+            .await,
+            Err(ApiError::BadRequest(_))
+        ));
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 
