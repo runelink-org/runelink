@@ -2,7 +2,8 @@ use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
     message::{
-        Message, MessageContent, MessageId, MessagePage, MessageRef, NewMessage,
+        Message, MessageContent, MessageId, MessagePage, MessagePageCursor,
+        MessageRef, MessageReplyPreview, NewMessage,
     },
     user::{User, UserRef},
 };
@@ -15,7 +16,7 @@ use crate::{
     error::{ApiError, ApiResult},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DbMessage {
     pub id: MessageId,
     pub text_channel_id: TextChannelId,
@@ -29,24 +30,82 @@ pub struct DbMessage {
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
     pub edited_at: Option<OffsetDateTime>,
+    /// The message replied to, if any.
+    pub reply_author: Option<Json<User>>,
+    pub reply_body: Option<String>,
+    pub reply_deleted_at: Option<OffsetDateTime>,
+}
+
+/// Query [`DbMessage`]s from messages `m` with their authors and the messages
+/// they reply to. `$from` is the table or CTE name that `m` aliases, `$prefix`
+/// comes before the `SELECT`, such as a `WITH` clause, and `$suffix` after
+/// the joins. Each is a string literal, so the query is still checked.
+macro_rules! query_messages {
+    ($prefix:tt, $from:tt, $suffix:tt $(, $arg:expr)* $(,)?) => {
+        sqlx::query_as!(
+            DbMessage,
+            $prefix
+                + r#"
+                SELECT
+                    m.id AS "id!",
+                    m.text_channel_id AS "text_channel_id!",
+                    m.body,
+                    m.metadata,
+                    m.reply_to AS "reply_to: MessageId",
+                    m.deleted_at,
+                    m.created_at AS "created_at!",
+                    m.updated_at AS "updated_at!",
+                    m.edited_at,
+                    to_jsonb(a) AS "author: Json<User>",
+                    r.body AS "reply_body?",
+                    r.deleted_at AS "reply_deleted_at?",
+                    to_jsonb(ra) AS "reply_author: Json<User>"
+                FROM "#
+                + $from
+                + r#" m
+                LEFT JOIN users a
+                    ON a.name = m.author_name AND a.host = m.author_host
+                LEFT JOIN messages r
+                    ON r.id = m.reply_to
+                    AND r.text_channel_id = m.text_channel_id
+                LEFT JOIN users ra
+                    ON ra.name = r.author_name AND ra.host = r.author_host
+                "#
+                + $suffix
+            $(, $arg)*
+        )
+    };
+}
+
+/// Validate the wire form of a message's content, which has nullable `body`
+/// and `deleted_at` fields.
+fn content(
+    body: Option<String>,
+    deleted_at: Option<OffsetDateTime>,
+) -> ApiResult<MessageContent> {
+    match (body, deleted_at) {
+        (Some(body), None) => Ok(MessageContent::Active {
+            body,
+            deleted_at: (),
+        }),
+        (None, Some(deleted_at)) => Ok(MessageContent::Deleted {
+            body: (),
+            deleted_at,
+        }),
+        _ => Err(ApiError::Internal("Invalid message content state".into())),
+    }
 }
 
 impl DbMessage {
     fn into_message(self, host: &Host) -> ApiResult<Message> {
-        let content = match (self.body, self.deleted_at) {
-            (Some(body), None) => MessageContent::Active {
-                body,
-                deleted_at: (),
-            },
-            (None, Some(deleted_at)) => MessageContent::Deleted {
-                body: (),
-                deleted_at,
-            },
-            _ => {
-                return Err(ApiError::Internal(
-                    "Invalid message content state".into(),
-                ));
-            }
+        // The join only finds the message replied to in the same text
+        // channel, so that a reply never shows another channel's text.
+        let reply_preview = match (self.reply_body, self.reply_deleted_at) {
+            (None, None) => None,
+            (body, deleted_at) => Some(MessageReplyPreview {
+                author: self.reply_author.map(|json_user| json_user.0),
+                content: content(body, deleted_at)?,
+            }),
         };
         Ok(Message {
             id: self.id,
@@ -54,6 +113,7 @@ impl DbMessage {
             text_channel_id: self.text_channel_id,
             author: self.author.map(|json_user| json_user.0),
             reply_to: self.reply_to,
+            reply_preview,
             metadata: match self.metadata {
                 None => None,
                 Some(serde_json::Value::Object(metadata)) => Some(metadata),
@@ -63,7 +123,7 @@ impl DbMessage {
                     ));
                 }
             },
-            content,
+            content: content(self.body, self.deleted_at)?,
             created_at: self.created_at,
             updated_at: self.updated_at,
             edited_at: self.edited_at,
@@ -102,10 +162,9 @@ pub async fn insert(
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
-    let row = sqlx::query_as!(
-        DbMessage,
+    let row = query_messages!(
         r#"
-        WITH m AS (
+        WITH inserted AS (
             INSERT INTO messages (
                 id, text_channel_id, author_name, author_host, body, reply_to,
                 metadata, idempotency_key, created_at, updated_at
@@ -114,20 +173,9 @@ pub async fn insert(
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING *
         )
-        SELECT
-            m.id AS "id!",
-            m.text_channel_id AS "text_channel_id!",
-            m.body,
-            m.metadata,
-            m.reply_to AS "reply_to: MessageId",
-            m.deleted_at,
-            m.created_at AS "created_at!",
-            m.updated_at AS "updated_at!",
-            m.edited_at,
-            to_jsonb(a) AS "author: Json<User>"
-        FROM m
-        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host;
         "#,
+        "inserted",
+        "",
         message_id.as_uuid(),
         text_channel_id.as_uuid(),
         new_message.author.name,
@@ -167,57 +215,116 @@ pub async fn insert(
     })
 }
 
-/// A page of at most `limit` messages in a text channel, before the `before`
-/// message if given. A `before` message outside the text channel is a bad
-/// request.
+/// A page of at most `limit` messages in a text channel, newest first, around
+/// the cursor message if given. A cursor message outside the text channel is
+/// a bad request. An `around` page should be read in one snapshot, such as
+/// from `db::begin_snapshot`, so that both of its sides agree.
 pub async fn get_by_text_channel(
-    pool: &DbPool,
+    conn: &mut PgConnection,
     host: &Host,
     text_channel_id: TextChannelId,
-    before: Option<MessageId>,
+    cursor: Option<MessagePageCursor>,
     limit: u32,
 ) -> ApiResult<MessagePage> {
-    let before_created_at = match before {
-        Some(message_id) => Some(
-            sqlx::query_scalar!(
-                r#"
-                SELECT created_at
-                FROM messages
-                WHERE id = $1 AND text_channel_id = $2;
-                "#,
-                message_id.as_uuid(),
-                text_channel_id.as_uuid(),
-            )
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| {
-                ApiError::BadRequest(
-                    "The `before` message isn't in the text channel".into(),
-                )
-            })?,
-        ),
-        None => None,
+    let Some(cursor) = cursor else {
+        let (older, has_more_before) =
+            older_than(conn, text_channel_id, None, limit).await?;
+        return page(host, Vec::new(), None, older, has_more_before, false);
     };
-    // Channel actors give messages increasing times, but older messages may
-    // share one, so the ID breaks ties. Without a `before` message, the
-    // bounds are past every message, which plans better than `$2 IS NULL OR`.
-    // One extra message tells whether there are more.
-    let rows = sqlx::query_as!(
-        DbMessage,
+    let center = query_messages!(
+        "",
+        "messages",
+        "WHERE m.id = $1 AND m.text_channel_id = $2;",
+        cursor.message_id().as_uuid(),
+        text_channel_id.as_uuid(),
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "The `{}` message isn't in the text channel",
+            cursor.name()
+        ))
+    })?;
+    let bound = (center.created_at, center.id);
+    // The cursor message itself is past the end of a page before or after it.
+    match cursor {
+        MessagePageCursor::Before(_) => {
+            let (older, has_more_before) =
+                older_than(conn, text_channel_id, Some(bound), limit).await?;
+            page(host, Vec::new(), None, older, has_more_before, true)
+        }
+        MessagePageCursor::After(_) => {
+            let (newer, has_more_after) =
+                newer_than(conn, text_channel_id, bound, limit).await?;
+            page(host, newer, None, Vec::new(), true, has_more_after)
+        }
+        MessagePageCursor::Around(_) => {
+            let older_limit = (limit - 1) / 2;
+            let (older, has_more_before) =
+                older_than(conn, text_channel_id, Some(bound), older_limit)
+                    .await?;
+            let (newer, has_more_after) = newer_than(
+                conn,
+                text_channel_id,
+                bound,
+                limit - 1 - older_limit,
+            )
+            .await?;
+            page(
+                host,
+                newer,
+                Some(center),
+                older,
+                has_more_before,
+                has_more_after,
+            )
+        }
+    }
+}
+
+/// Build a page from the messages `newer` than the cursor, oldest first, the
+/// `center` cursor message, and the messages `older` than it, newest first.
+fn page(
+    host: &Host,
+    newer: Vec<DbMessage>,
+    center: Option<DbMessage>,
+    older: Vec<DbMessage>,
+    has_more_before: bool,
+    has_more_after: bool,
+) -> ApiResult<MessagePage> {
+    let messages = newer
+        .into_iter()
+        .rev()
+        .chain(center)
+        .chain(older)
+        .map(|row| row.into_message(host))
+        .collect::<ApiResult<_>>()?;
+    Ok(MessagePage {
+        messages,
+        has_more_before,
+        has_more_after,
+    })
+}
+
+// Channel actors give messages increasing times, but older messages may share
+// one, so the ID breaks ties. Each query gets one extra message, which tells
+// whether there are more.
+
+/// Up to `limit` messages before the `bound` time and ID, or the newest
+/// messages without one, newest first, and whether there are more.
+async fn older_than(
+    conn: &mut PgConnection,
+    text_channel_id: TextChannelId,
+    bound: Option<(OffsetDateTime, MessageId)>,
+    limit: u32,
+) -> ApiResult<(Vec<DbMessage>, bool)> {
+    // Without a bound, the bounds are past every message, which plans better
+    // than `$2 IS NULL OR`.
+    let rows = query_messages!(
+        "",
+        "messages",
         r#"
-        SELECT
-            m.id AS "id!",
-            m.text_channel_id AS "text_channel_id!",
-            m.body,
-            m.metadata,
-            m.reply_to AS "reply_to: MessageId",
-            m.deleted_at,
-            m.created_at AS "created_at!",
-            m.updated_at AS "updated_at!",
-            m.edited_at,
-            to_jsonb(a) AS "author: Json<User>"
-        FROM messages m
-        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
         WHERE m.text_channel_id = $1
             AND (m.created_at, m.id) < (
                 COALESCE($2, 'infinity'::timestamptz),
@@ -227,19 +334,46 @@ pub async fn get_by_text_channel(
         LIMIT $4;
         "#,
         text_channel_id.as_uuid(),
-        before_created_at,
-        before.map(|message_id| message_id.as_uuid()),
+        bound.map(|(created_at, _)| created_at),
+        bound.map(|(_, message_id)| message_id.as_uuid()),
         i64::from(limit) + 1,
     )
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
+    Ok(take_page(rows, limit))
+}
+
+/// Up to `limit` messages after the `bound` time and ID, oldest first, and
+/// whether there are more.
+async fn newer_than(
+    conn: &mut PgConnection,
+    text_channel_id: TextChannelId,
+    (created_at, message_id): (OffsetDateTime, MessageId),
+    limit: u32,
+) -> ApiResult<(Vec<DbMessage>, bool)> {
+    let rows = query_messages!(
+        "",
+        "messages",
+        r#"
+        WHERE m.text_channel_id = $1 AND (m.created_at, m.id) > ($2, $3)
+        ORDER BY m.created_at, m.id
+        LIMIT $4;
+        "#,
+        text_channel_id.as_uuid(),
+        created_at,
+        message_id.as_uuid(),
+        i64::from(limit) + 1,
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(take_page(rows, limit))
+}
+
+/// The first `limit` rows of a query for one more, and whether it got more.
+fn take_page(mut rows: Vec<DbMessage>, limit: u32) -> (Vec<DbMessage>, bool) {
     let has_more = rows.len() > limit as usize;
-    let messages = rows
-        .into_iter()
-        .take(limit as usize)
-        .map(|row| row.into_message(host))
-        .collect::<ApiResult<_>>()?;
-    Ok(MessagePage { messages, has_more })
+    rows.truncate(limit as usize);
+    (rows, has_more)
 }
 
 pub async fn get_by_id(
@@ -247,28 +381,10 @@ pub async fn get_by_id(
     host: &Host,
     msg_id: MessageId,
 ) -> ApiResult<Message> {
-    let db_message = sqlx::query_as!(
-        DbMessage,
-        r#"
-        SELECT
-            m.id AS "id!",
-            m.text_channel_id AS "text_channel_id!",
-            m.body,
-            m.metadata,
-            m.reply_to AS "reply_to: MessageId",
-            m.deleted_at,
-            m.created_at AS "created_at!",
-            m.updated_at AS "updated_at!",
-            m.edited_at,
-            to_jsonb(a) AS "author: Json<User>"
-        FROM messages m
-        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
-        WHERE m.id = $1;
-        "#,
-        msg_id.as_uuid(),
-    )
-    .fetch_one(executor)
-    .await?;
+    let db_message =
+        query_messages!("", "messages", "WHERE m.id = $1;", msg_id.as_uuid(),)
+            .fetch_one(executor)
+            .await?;
     db_message.into_message(host)
 }
 
@@ -365,17 +481,13 @@ pub async fn update(
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
-    let mut row = sqlx::query_as::<_, DbMessage>(
-        r#"
-        SELECT m.id, m.text_channel_id, m.body, m.metadata, m.reply_to, m.deleted_at,
-            m.created_at, m.updated_at, m.edited_at, to_jsonb(a) AS author
-        FROM messages m
-        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host
-        WHERE m.id = $1 AND m.text_channel_id = $2
-    "#,
+    let mut row = query_messages!(
+        "",
+        "messages",
+        "WHERE m.id = $1 AND m.text_channel_id = $2;",
+        message_id.as_uuid(),
+        text_channel_id.as_uuid(),
     )
-    .bind(message_id)
-    .bind(text_channel_id)
     .fetch_one(&mut *conn)
     .await?;
     if row.deleted_at.is_some() {
@@ -417,6 +529,7 @@ pub async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runelink_types::message::MessageUpdate;
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -482,11 +595,17 @@ mod tests {
             Some(original.into())
         );
         assert_eq!(
-            get_by_text_channel(&pool, host, channel.into(), None, 10)
-                .await
-                .unwrap()
-                .messages
-                .len(),
+            get_by_text_channel(
+                &mut pool.acquire().await.unwrap(),
+                host,
+                channel.into(),
+                None,
+                10
+            )
+            .await
+            .unwrap()
+            .messages
+            .len(),
             2
         );
 
@@ -497,92 +616,295 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO messages (text_channel_id, body, reply_to) VALUES ($1, 'future cross-channel reply', $2)")
-            .bind(other).bind(original).execute(&pool).await.unwrap();
+        let cross: Uuid = sqlx::query_scalar("INSERT INTO messages (text_channel_id, body, reply_to) VALUES ($1, 'future cross-channel reply', $2) RETURNING id")
+            .bind(other).bind(original).fetch_one(&pool).await.unwrap();
+        // It doesn't show the other channel's message.
+        assert_eq!(
+            get_by_id(&pool, host, cross.into())
+                .await
+                .unwrap()
+                .reply_preview,
+            None
+        );
         // Physical channel deletion must not cascade into replies in other channels.
         sqlx::query("DELETE FROM text_channels WHERE id = $1")
             .bind(channel)
             .execute(&pool)
             .await
             .unwrap();
-        let remaining =
-            get_by_text_channel(&pool, host, other.into(), None, 10)
-                .await
-                .unwrap()
-                .messages;
+        let remaining = get_by_text_channel(
+            &mut pool.acquire().await.unwrap(),
+            host,
+            other.into(),
+            None,
+            10,
+        )
+        .await
+        .unwrap()
+        .messages;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].reply_to, None);
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 
-    #[tokio::test]
-    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
-    async fn pages_cover_a_channel_newest_first_without_gaps() {
-        let pool = test_pool().await;
-        let host = &Host::parse("localhost").unwrap();
+    /// A text channel with five messages, two of which share a time, as
+    /// older messages may, and their IDs newest first.
+    async fn paged_channel(pool: &PgPool) -> (Uuid, Vec<MessageId>) {
         let channel: Uuid = sqlx::query_scalar(
             "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
         )
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
-        // Two messages share a time, as older messages may, and a limit of 3
-        // ends the first page between them.
-        let mut expected = Vec::new();
+        let mut messages = Vec::new();
         for seconds in [0, 1, 1, 2, 3] {
             let id: Uuid = sqlx::query_scalar("INSERT INTO messages (text_channel_id, body, created_at) VALUES ($1, 'text', TIMESTAMPTZ '2026-01-01' + make_interval(secs => $2)) RETURNING id")
-                .bind(channel).bind(f64::from(seconds)).fetch_one(&pool).await.unwrap();
-            expected.push((seconds, id));
+                .bind(channel).bind(f64::from(seconds)).fetch_one(pool).await.unwrap();
+            messages.push((seconds, id));
         }
-        expected.sort();
-        expected.reverse();
-        let expected: Vec<MessageId> =
-            expected.into_iter().map(|(_, id)| id.into()).collect();
+        messages.sort();
+        messages.reverse();
+        let ids = messages.into_iter().map(|(_, id)| id.into()).collect();
+        (channel, ids)
+    }
 
-        let ids = |page: &MessagePage| -> Vec<MessageId> {
-            page.messages.iter().map(|m| m.id).collect()
-        };
-        let first = get_by_text_channel(&pool, host, channel.into(), None, 3)
-            .await
-            .unwrap();
-        assert_eq!(ids(&first), expected[..3]);
-        assert!(first.has_more);
-        let second = get_by_text_channel(
-            &pool,
+    /// A page's message IDs and its `has_more_before` and `has_more_after`.
+    async fn page_of(
+        pool: &PgPool,
+        channel: Uuid,
+        cursor: Option<MessagePageCursor>,
+        limit: u32,
+    ) -> (Vec<MessageId>, bool, bool) {
+        let host = &Host::parse("localhost").unwrap();
+        let page = get_by_text_channel(
+            &mut pool.acquire().await.unwrap(),
             host,
             channel.into(),
-            Some(expected[2]),
-            3,
+            cursor,
+            limit,
         )
         .await
         .unwrap();
-        assert_eq!(ids(&second), expected[3..]);
-        assert!(!second.has_more);
-        // A page that ends exactly at the oldest message has no more.
-        let all = get_by_text_channel(&pool, host, channel.into(), None, 5)
-            .await
-            .unwrap();
-        assert_eq!(ids(&all), expected);
-        assert!(!all.has_more);
+        (
+            page.messages.iter().map(|m| m.id).collect(),
+            page.has_more_before,
+            page.has_more_after,
+        )
+    }
 
-        // A `before` message in another channel is refused.
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn pages_cover_a_channel_newest_first_without_gaps() {
+        use MessagePageCursor::*;
+        let pool = test_pool().await;
+        let host = &Host::parse("localhost").unwrap();
+        let (channel, e) = paged_channel(&pool).await;
+
+        // Back from the newest. A limit of 3 ends the first page between the
+        // messages that share a time.
+        assert_eq!(
+            page_of(&pool, channel, None, 3).await,
+            (e[..3].to_vec(), true, false)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Before(e[2])), 3).await,
+            (e[3..].to_vec(), false, true)
+        );
+        // A page that ends exactly at the oldest message has no more.
+        assert_eq!(
+            page_of(&pool, channel, None, 5).await,
+            (e.clone(), false, false)
+        );
+        // Forward from the oldest, back to the newest.
+        assert_eq!(
+            page_of(&pool, channel, Some(After(e[4])), 1).await,
+            (e[3..4].to_vec(), true, true)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(After(e[3])), 2).await,
+            (e[1..3].to_vec(), true, true)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(After(e[1])), 2).await,
+            (e[..1].to_vec(), true, false)
+        );
+        // Empty pages past either end still have the cursor message.
+        assert_eq!(
+            page_of(&pool, channel, Some(After(e[0])), 2).await,
+            (vec![], true, false)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Before(e[4])), 2).await,
+            (vec![], false, true)
+        );
+        // Around a message, older messages get the smaller half of the rest,
+        // and a short side isn't filled from the other.
+        assert_eq!(
+            page_of(&pool, channel, Some(Around(e[2])), 3).await,
+            (e[1..4].to_vec(), true, true)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Around(e[2])), 4).await,
+            (e[..4].to_vec(), true, false)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Around(e[0])), 5).await,
+            (e[..3].to_vec(), true, false)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Around(e[4])), 1).await,
+            (e[4..].to_vec(), false, true)
+        );
+
+        // A cursor message in another channel is refused.
         let other: Uuid = sqlx::query_scalar(
             "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
+        for cursor in [Before(e[0]), After(e[0]), Around(e[0])] {
+            assert!(matches!(
+                get_by_text_channel(
+                    &mut pool.acquire().await.unwrap(),
+                    host,
+                    other.into(),
+                    Some(cursor),
+                    2
+                )
+                .await,
+                Err(ApiError::BadRequest(_))
+            ));
+        }
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn replies_preview_the_original_as_it_is_now() {
+        let pool = test_pool().await;
+        let host = &Host::parse("localhost").unwrap();
+        let author = UserRef::new("reply-preview-author".into(), host.clone());
+        sqlx::query("INSERT INTO users (name, host) VALUES ($1, $2)")
+            .bind(&author.name)
+            .bind(author.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let channel: TextChannelId = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO text_channels DEFAULT VALUES RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .into();
+        let new_message = |body: &str, reply_to| NewMessage {
+            author: author.clone(),
+            body: body.into(),
+            reply_to,
+            metadata: None,
+            idempotency_key: None,
+        };
+        let edit = |body: &str, message: &Message| MessageUpdate {
+            body: Some(body.into()),
+            metadata: None,
+            expected_updated_at: message.updated_at,
+        };
+        let preview_body = |message: &Message| {
+            message
+                .reply_preview
+                .as_ref()
+                .unwrap()
+                .content
+                .body()
+                .map(String::from)
+        };
+        let at = |seconds| {
+            OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds)
+        };
+        let mut conn = pool.acquire().await.unwrap();
+
+        let original = insert(
+            &mut conn,
+            host,
+            MessageId::new(),
+            channel,
+            &new_message("Does 5 PM work?", None),
+            at(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(original.reply_preview, None);
+        let reply = insert(
+            &mut conn,
+            host,
+            MessageId::new(),
+            channel,
+            &new_message("Sure", Some(original.id)),
+            at(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reply
+                .reply_preview
+                .as_ref()
+                .unwrap()
+                .author
+                .as_ref()
+                .unwrap()
+                .name,
+            author.name
+        );
+        assert_eq!(preview_body(&reply).unwrap(), "Does 5 PM work?");
+
+        // Edits to the original show, including in an edited reply.
+        let edited = edit("Does 6 PM work?", &original);
+        update(&mut conn, host, channel, original.id, &edited, at(3))
+            .await
+            .unwrap();
+        let reply = update(
+            &mut conn,
+            host,
+            channel,
+            reply.id,
+            &edit("Sure!", &reply),
+            at(4),
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview_body(&reply).unwrap(), "Does 6 PM work?");
+
+        // So do deletions, without the original's text.
+        delete(&mut conn, host, channel, original.id, at(5))
+            .await
+            .unwrap();
+        let deleted_reply = delete(&mut conn, host, channel, reply.id, at(6))
+            .await
+            .unwrap();
         assert!(matches!(
-            get_by_text_channel(
-                &pool,
-                host,
-                other.into(),
-                Some(expected[0]),
-                2
-            )
-            .await,
-            Err(ApiError::BadRequest(_))
+            deleted_reply.reply_preview.unwrap().content,
+            MessageContent::Deleted { deleted_at, .. } if deleted_at == at(5)
         ));
+        drop(conn);
+        let page = get_by_text_channel(
+            &mut pool.acquire().await.unwrap(),
+            host,
+            channel,
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.messages[0].id, reply.id);
+        assert_eq!(preview_body(&page.messages[0]), None);
+        assert_eq!(
+            get_by_id(&pool, host, reply.id)
+                .await
+                .unwrap()
+                .reply_preview,
+            page.messages[0].reply_preview
+        );
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 

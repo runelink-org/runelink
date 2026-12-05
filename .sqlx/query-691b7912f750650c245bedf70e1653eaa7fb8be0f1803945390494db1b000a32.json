@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            m.id AS \"id!\",\n            m.text_channel_id AS \"text_channel_id!\",\n            m.body,\n            m.metadata,\n            m.reply_to AS \"reply_to: MessageId\",\n            m.deleted_at,\n            m.created_at AS \"created_at!\",\n            m.updated_at AS \"updated_at!\",\n            m.edited_at,\n            to_jsonb(a) AS \"author: Json<User>\"\n        FROM messages m\n        LEFT JOIN users a ON a.name = m.author_name AND a.host = m.author_host\n        WHERE m.text_channel_id = $1\n            AND (m.created_at, m.id) < (\n                COALESCE($2, 'infinity'::timestamptz),\n                COALESCE($3, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)\n            )\n        ORDER BY m.created_at DESC, m.id DESC\n        LIMIT $4;\n        ",
+  "query": "\n        WITH inserted AS (\n            INSERT INTO messages (\n                id, text_channel_id, author_name, author_host, body, reply_to,\n                metadata, idempotency_key, created_at, updated_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)\n            ON CONFLICT (idempotency_key) DO NOTHING\n            RETURNING *\n        )\n        \n                SELECT\n                    m.id AS \"id!\",\n                    m.text_channel_id AS \"text_channel_id!\",\n                    m.body,\n                    m.metadata,\n                    m.reply_to AS \"reply_to: MessageId\",\n                    m.deleted_at,\n                    m.created_at AS \"created_at!\",\n                    m.updated_at AS \"updated_at!\",\n                    m.edited_at,\n                    to_jsonb(a) AS \"author: Json<User>\",\n                    r.body AS \"reply_body?\",\n                    r.deleted_at AS \"reply_deleted_at?\",\n                    to_jsonb(ra) AS \"reply_author: Json<User>\"\n                FROM inserted m\n                LEFT JOIN users a\n                    ON a.name = m.author_name AND a.host = m.author_host\n                LEFT JOIN messages r\n                    ON r.id = m.reply_to\n                    AND r.text_channel_id = m.text_channel_id\n                LEFT JOIN users ra\n                    ON ra.name = r.author_name AND ra.host = r.author_host\n                ",
   "describe": {
     "columns": [
       {
@@ -107,28 +107,64 @@
         "name": "author: Json<User>",
         "type_info": "Jsonb",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "reply_body?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "reply_deleted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "reply_author: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Timestamptz",
         "Uuid",
-        "Int8"
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Jsonb",
+        "Uuid",
+        "Timestamptz"
       ]
     },
     "nullable": [
-      false,
-      false,
       true,
       true,
       true,
       true,
-      false,
-      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
       true,
       null
     ]
   },
-  "hash": "315905e2d3fd95289457167b4288113d1445dd2c80c84239480727086e2dfedb"
+  "hash": "691b7912f750650c245bedf70e1653eaa7fb8be0f1803945390494db1b000a32"
 }

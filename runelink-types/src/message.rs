@@ -20,6 +20,10 @@ pub struct Message {
     pub author: Option<User>,
     /// A message in the same text channel.
     pub reply_to: Option<MessageId>,
+    /// The message replied to as it is now, present whenever `reply_to` names
+    /// a message in the same text channel, as replies are sent to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_preview: Option<MessageReplyPreview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     #[serde(flatten)]
@@ -47,20 +51,142 @@ pub struct NewMessage {
     pub idempotency_key: Option<MessageIdempotencyKey>,
 }
 
-/// Which page of a text channel's messages to get.
-#[derive(
-    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq,
-)]
+/// What a reply shows of the message it replies to. The host fills it in
+/// whenever it reads the reply, so it follows edits and deletions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MessageReplyPreview {
+    pub author: Option<User>,
+    #[serde(flatten)]
+    pub content: MessageContent,
+}
+
+/// Which page of a text channel's messages to get. On the wire, the cursor is
+/// one of the `before`, `after`, or `around` fields, and unknown fields are
+/// rejected, so that a host never ignores a cursor it doesn't know.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(into = "MessagePageQueryWire")]
 pub struct MessagePageQuery {
-    /// Only messages before this one, which must be in the same text
-    /// channel. Without it, the page starts at the newest message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<MessageId>,
+    /// Without a cursor, the page ends at the newest message.
+    pub cursor: Option<MessagePageCursor>,
     /// At most this many messages, which must be at least 1. Without it, the
     /// channel's host picks a default, and it lowers limits above its
     /// maximum.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+}
+
+/// Where a page of messages is, by a message in the same text channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessagePageCursor {
+    /// The messages just before this one.
+    Before(MessageId),
+    /// The messages just after this one.
+    After(MessageId),
+    /// This message, with up to `(limit - 1) / 2` messages before it and the
+    /// rest of the limit after it.
+    Around(MessageId),
+}
+
+impl MessagePageCursor {
+    /// The name of the cursor's wire field.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Before(_) => "before",
+            Self::After(_) => "after",
+            Self::Around(_) => "around",
+        }
+    }
+
+    pub fn message_id(self) -> MessageId {
+        match self {
+            Self::Before(id) | Self::After(id) | Self::Around(id) => id,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessagePageQueryWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    around: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
+}
+
+impl From<MessagePageQuery> for MessagePageQueryWire {
+    fn from(query: MessagePageQuery) -> Self {
+        let mut wire = Self {
+            before: None,
+            after: None,
+            around: None,
+            limit: query.limit,
+        };
+        match query.cursor {
+            None => {}
+            Some(MessagePageCursor::Before(id)) => wire.before = Some(id),
+            Some(MessagePageCursor::After(id)) => wire.after = Some(id),
+            Some(MessagePageCursor::Around(id)) => wire.around = Some(id),
+        }
+        wire
+    }
+}
+
+impl TryFrom<MessagePageQueryWire> for MessagePageQuery {
+    type Error = &'static str;
+
+    fn try_from(wire: MessagePageQueryWire) -> Result<Self, Self::Error> {
+        let cursor = match (wire.before, wire.after, wire.around) {
+            (None, None, None) => None,
+            (Some(id), None, None) => Some(MessagePageCursor::Before(id)),
+            (None, Some(id), None) => Some(MessagePageCursor::After(id)),
+            (None, None, Some(id)) => Some(MessagePageCursor::Around(id)),
+            _ => {
+                return Err(
+                    "at most one of `before`, `after`, and `around` may be set",
+                );
+            }
+        };
+        Ok(Self {
+            cursor,
+            limit: wire.limit,
+        })
+    }
+}
+
+/// Parses the wire fields as a map, which a `#[serde(flatten)]`ed query gets
+/// with every field its container doesn't take, unknown ones included. A
+/// derived struct would only see the fields it knows there.
+impl<'de> Deserialize<'de> for MessagePageQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = MessagePageQuery;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a message page query")
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                MessagePageQueryWire::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?
+                .try_into()
+                .map_err(serde::de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 /// A page of a text channel's messages.
@@ -68,8 +194,12 @@ pub struct MessagePageQuery {
 pub struct MessagePage {
     /// Newest first.
     pub messages: Vec<Message>,
-    /// Whether the channel has messages before the oldest on this page.
-    pub has_more: bool,
+    /// Whether the channel has messages older than the oldest on this page.
+    /// An empty page after a cursor message has more before, the cursor.
+    pub has_more_before: bool,
+    /// Whether the channel has messages newer than the newest on this page.
+    /// An empty page before a cursor message has more after, the cursor.
+    pub has_more_after: bool,
 }
 
 /// The `details` of the error that a message create gets when its author
@@ -164,6 +294,25 @@ mod tests {
         ] {
             let message: Message =
                 serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(message).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn reply_previews_are_flat_and_show_deletions() {
+        for (body, deleted_at) in [
+            (json!("Does 5 PM work?\nOr later?"), Value::Null),
+            (Value::Null, json!("2026-10-19T12:00:01Z")),
+        ] {
+            let mut wire = wire_message(json!("Sure"), Value::Null);
+            wire["reply_preview"] = json!({
+                "author": null,
+                "body": body,
+                "deleted_at": deleted_at,
+            });
+            let message: Message =
+                serde_json::from_value(wire.clone()).unwrap();
+            assert!(message.reply_preview.is_some());
             assert_eq!(serde_json::to_value(message).unwrap(), wire);
         }
     }

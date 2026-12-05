@@ -996,7 +996,10 @@ mod tests {
         CapabilityHello,
         versions::{NEGOTIATION_VERSION, messages},
     };
-    use crate::{channel::ServerChannelContent, message::MessageContent};
+    use crate::{
+        channel::ServerChannelContent,
+        message::{MessageContent, MessagePageCursor},
+    };
     use time::OffsetDateTime;
 
     fn host(host: &str) -> Host {
@@ -1037,6 +1040,7 @@ mod tests {
             text_channel_id: TextChannelId::new(),
             author: None,
             reply_to: None,
+            reply_preview: None,
             metadata: None,
             content: MessageContent::Active {
                 body: "hi".into(),
@@ -1394,25 +1398,33 @@ mod tests {
     #[test]
     fn message_pages_are_flat_and_optional() {
         let text_channel_id = TextChannelId::new();
-        let before = MessageId::new();
-        let page = FederationWsRequest::MessagesGetByTextChannel {
-            text_channel_id,
-            page: MessagePageQuery {
-                before: Some(before),
-                limit: Some(20),
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(&page).unwrap(),
-            serde_json::json!({
+        let id = MessageId::new();
+        for (field, cursor) in [
+            ("before", MessagePageCursor::Before(id)),
+            ("after", MessagePageCursor::After(id)),
+            ("around", MessagePageCursor::Around(id)),
+        ] {
+            let request = FederationWsRequest::MessagesGetByTextChannel {
+                text_channel_id,
+                page: MessagePageQuery {
+                    cursor: Some(cursor),
+                    limit: Some(20),
+                },
+            };
+            let wire = serde_json::json!({
                 "type": "messages_get_by_text_channel",
                 "data": {
                     "text_channel_id": text_channel_id.as_uuid().to_string(),
-                    "before": before.as_uuid().to_string(),
+                    field: id.as_uuid().to_string(),
                     "limit": 20
                 }
-            })
-        );
+            });
+            assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<FederationWsRequest>(wire).unwrap(),
+                request
+            );
+        }
         // Requests without a page
         let latest = serde_json::json!({
             "type": "messages_get_by_text_channel",
@@ -1438,6 +1450,50 @@ mod tests {
         );
     }
 
+    /// A host that doesn't know a cursor must refuse it rather than ignore it
+    /// and return the newest messages.
+    #[test]
+    fn message_pages_reject_unknown_fields_and_extra_cursors() {
+        let id = MessageId::new().as_uuid().to_string();
+        let text_channel_id = TextChannelId::new().as_uuid().to_string();
+        let client = |page: serde_json::Value| {
+            let mut data = serde_json::json!({
+                "text_channel_ref": {
+                    "host": "localhost",
+                    "id": text_channel_id,
+                },
+            });
+            data.as_object_mut()
+                .unwrap()
+                .extend(page.as_object().unwrap().clone());
+            serde_json::from_value::<ClientWsRequest>(serde_json::json!({
+                "type": "messages_get_by_text_channel",
+                "data": data,
+            }))
+        };
+        let federation = |page: serde_json::Value| {
+            let mut data =
+                serde_json::json!({ "text_channel_id": text_channel_id });
+            data.as_object_mut()
+                .unwrap()
+                .extend(page.as_object().unwrap().clone());
+            serde_json::from_value::<FederationWsRequest>(serde_json::json!({
+                "type": "messages_get_by_text_channel",
+                "data": data,
+            }))
+        };
+        assert!(client(serde_json::json!({ "after": id })).is_ok());
+        assert!(federation(serde_json::json!({ "around": id })).is_ok());
+        for page in [
+            serde_json::json!({ "since": id }),
+            serde_json::json!({ "before": id, "after": id }),
+            serde_json::json!({ "after": id, "around": id, "limit": 5 }),
+        ] {
+            assert!(client(page.clone()).is_err(), "{page}");
+            assert!(federation(page.clone()).is_err(), "{page}");
+        }
+    }
+
     #[test]
     fn replies_are_owned_only_if_all_their_resources_are() {
         let (a, b) = (host("a.example"), host("b.example"));
@@ -1460,7 +1516,8 @@ mod tests {
         assert!(
             !FederationWsReply::MessagesGetByTextChannel(MessagePage {
                 messages: vec![message(&b)],
-                has_more: false,
+                has_more_before: false,
+                has_more_after: false,
             })
             .is_owned_by(&a)
         );
