@@ -3,8 +3,8 @@ use runelink_types::{
     dm_channel::DmChannelRef,
     host::Host,
     message::{
-        Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
-        NewMessage,
+        Message, MessageId, MessagePage, MessagePageCursor, MessagePageQuery,
+        MessageRef, NewMessage,
     },
     server::ServerRef,
     user::UserRef,
@@ -15,6 +15,7 @@ use super::federation;
 use crate::{
     auth::Session,
     config::Locality,
+    db,
     error::{ApiError, ApiResult},
     queries::{self, messages::MessageLocation},
     state::AppState,
@@ -79,14 +80,31 @@ pub async fn get_by_text_channel(
                 page.limit,
                 state.config.max_message_page_limit,
             )?;
-            queries::messages::get_by_text_channel(
-                &state.db_pool,
-                state.config.public_host(),
-                text_channel_ref.id,
-                page.before,
-                limit,
-            )
-            .await
+            let host = state.config.public_host();
+            let id = text_channel_ref.id;
+            // Both sides of an `around` page are read in one snapshot, so
+            // that they agree. Other pages read only one side.
+            if let Some(MessagePageCursor::Around(_)) = page.cursor {
+                let mut tx = db::begin_snapshot(&state.db_pool).await?;
+                queries::messages::get_by_text_channel(
+                    &mut tx,
+                    host,
+                    id,
+                    page.cursor,
+                    limit,
+                )
+                .await
+            } else {
+                let mut conn = state.db_pool.acquire().await?;
+                queries::messages::get_by_text_channel(
+                    &mut conn,
+                    host,
+                    id,
+                    page.cursor,
+                    limit,
+                )
+                .await
+            }
         }
         Locality::Remote(host) => federation::request!(
             state,

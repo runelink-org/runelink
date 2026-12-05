@@ -126,3 +126,39 @@ pub async fn update(
         ops::messages::update(&state, &session, &update, target).await?;
     Ok((StatusCode::OK, Json(resource)))
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::extract::Query;
+    use runelink_types::message::{
+        MessageId, MessagePageCursor, MessagePageQuery,
+    };
+
+    /// A host that doesn't know a cursor must refuse it rather than ignore it
+    /// and return the newest messages.
+    #[test]
+    fn page_queries_reject_unknown_fields_and_extra_cursors() {
+        let parse = |query: String| {
+            Query::<MessagePageQuery>::try_from_uri(
+                &format!("/messages?{query}").parse().unwrap(),
+            )
+            .map(|Query(page)| page)
+        };
+        let id = MessageId::new();
+        assert_eq!(parse(String::new()).unwrap(), MessagePageQuery::default());
+        assert_eq!(
+            parse(format!("around={id}&limit=5")).unwrap(),
+            MessagePageQuery {
+                cursor: Some(MessagePageCursor::Around(id)),
+                limit: Some(5),
+            }
+        );
+        for query in [
+            format!("since={id}"),
+            format!("after={id}&since={id}"),
+            format!("before={id}&after={id}"),
+        ] {
+            assert!(parse(query.clone()).is_err(), "{query}");
+        }
+    }
+}

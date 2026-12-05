@@ -765,6 +765,7 @@ mod tests {
                     text_channel_id: TextChannelId::new(),
                     author: None,
                     reply_to: None,
+                    reply_preview: None,
                     metadata: None,
                     content: runelink_types::message::MessageContent::Deleted {
                         body: (),

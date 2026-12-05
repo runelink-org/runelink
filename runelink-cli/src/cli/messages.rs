@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -8,9 +7,11 @@ use runelink_types::{
     dm_channel::DmChannelId,
     message::{
         Message, MessageContent, MessageId, MessageIdempotencyKey,
-        MessagePageQuery, MessageRef, NewMessage,
+        MessagePageCursor, MessagePageQuery, MessageRef, MessageReplyPreview,
+        NewMessage,
     },
     server::ServerId,
+    user::User,
 };
 
 use crate::{
@@ -37,7 +38,8 @@ pub struct MessageArgs {
 pub enum MessageCommands {
     /// Edit an existing message
     Edit(MessageEditArgs),
-    /// List the newest messages in a text channel, or those before a message
+    /// List the newest messages in a text channel, or those before, after, or
+    /// around a message
     List(MessageListArgs),
     /// Get a message by ID
     Get(MessageGetArgs),
@@ -56,6 +58,13 @@ pub struct MessageListArgs {
     /// List only messages before this one, to page back through the channel
     #[clap(long)]
     pub before: Option<MessageId>,
+    /// List only messages after this one, to page forward through the channel
+    #[clap(long, conflicts_with_all = ["before", "around"])]
+    pub after: Option<MessageId>,
+    /// List this message with the messages around it, half before and half
+    /// after
+    #[clap(long, conflicts_with = "before")]
+    pub around: Option<MessageId>,
     /// The most messages to list, including deleted messages that are left
     /// out. Without it, the host picks how many.
     #[clap(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -202,7 +211,11 @@ pub async fn handle_message_commands(
                 &access_token,
                 &text_channel,
                 MessagePageQuery {
-                    before: list_args.before,
+                    cursor: list_args
+                        .before
+                        .map(MessagePageCursor::Before)
+                        .or(list_args.after.map(MessagePageCursor::After))
+                        .or(list_args.around.map(MessagePageCursor::Around)),
                     limit: list_args.more.then_some(100).or(list_args.limit),
                 },
             )
@@ -217,25 +230,27 @@ pub async fn handle_message_commands(
                         || message.content.body().is_some()
                 })
                 .collect();
-            // The oldest message continues the list, even if it's deleted and
-            // left out.
+            // The oldest and newest messages continue the list, even if
+            // they're deleted and left out.
             let next_before = messages
                 .last()
-                .filter(|_| page.has_more)
+                .filter(|_| page.has_more_before)
+                .map(|message| message.id);
+            let next_after = messages
+                .first()
+                .filter(|_| page.has_more_after)
                 .map(|message| message.id);
             let output = MessageListOutput {
                 messages: &shown,
-                has_more: page.has_more,
+                has_more_before: page.has_more_before,
+                has_more_after: page.has_more_after,
                 next_before,
+                next_after,
             };
             ctx.output(&output, || {
                 if let Some(next_before) = next_before {
                     println!("Older messages: --before {next_before}");
                 }
-                let messages_by_id: HashMap<_, _> = messages
-                    .iter()
-                    .map(|message| (message.id, message))
-                    .collect();
                 let width = crossterm::terminal::size()
                     .ok()
                     .map(|(columns, _)| usize::from(columns))
@@ -246,10 +261,8 @@ pub async fn handle_message_commands(
                         println!(
                             "{}",
                             reply_preview(
-                                messages_by_id
-                                    .get(&reply_to)
-                                    .copied()
-                                    .ok_or(reply_to),
+                                reply_to,
+                                message.reply_preview.as_ref(),
                                 width,
                                 show_ids,
                                 ctx.show_hosts,
@@ -260,8 +273,16 @@ pub async fn handle_message_commands(
                         message.content.body().unwrap_or("[Message deleted]");
                     println!(
                         "{}: {body}",
-                        author_label(message, show_ids, ctx.show_hosts)
+                        author_label(
+                            message.author.as_ref(),
+                            message.id,
+                            show_ids,
+                            ctx.show_hosts
+                        )
                     );
+                }
+                if let Some(next_after) = next_after {
+                    println!("Newer messages: --after {next_after}");
                 }
             })?;
         }
@@ -435,37 +456,43 @@ async fn resolve_text_channel(
 /// The author of a message whose author was deleted, which clears it.
 const DELETED_USER: &str = "[deleted user]";
 
+/// The author of a message, labeled with the message's ID.
 fn author_label(
-    message: &Message,
+    author: Option<&User>,
+    message_id: MessageId,
     show_ids: ShowIds,
     show_hosts: bool,
 ) -> String {
-    let name = match &message.author {
+    let name = match author {
         Some(author) if show_hosts => author.as_ref().to_string(),
         Some(author) => author.name.clone(),
         None => DELETED_USER.into(),
     };
-    list_label(name, show_ids.own(message.id))
+    list_label(name, show_ids.own(message_id))
 }
 
 #[derive(serde::Serialize)]
 struct MessageListOutput<'a> {
     /// Oldest first.
     messages: &'a [&'a Message],
-    has_more: bool,
+    has_more_before: bool,
+    has_more_after: bool,
     /// The `--before` value that lists older messages.
     next_before: Option<MessageId>,
+    /// The `--after` value that lists newer messages.
+    next_after: Option<MessageId>,
 }
 
-/// A preview of the message replied to, or the ID of one that isn't listed.
+/// A preview of the `reply_to` message, if its host sent one.
 fn reply_preview(
-    target: Result<&Message, MessageId>,
+    reply_to: MessageId,
+    preview: Option<&MessageReplyPreview>,
     columns: usize,
     show_ids: ShowIds,
     show_hosts: bool,
 ) -> String {
-    let (prefix, preview) = match target {
-        Ok(message) => match message.content.body() {
+    let (prefix, preview) = match preview {
+        Some(preview) => match preview.content.body() {
             Some(body) => {
                 let (first_line, more_lines) = body
                     .split_once(['\r', '\n'])
@@ -475,7 +502,12 @@ fn reply_preview(
                 (
                     format!(
                         "  ┌─ {}: ",
-                        author_label(message, show_ids, show_hosts)
+                        author_label(
+                            preview.author.as_ref(),
+                            reply_to,
+                            show_ids,
+                            show_hosts
+                        )
                     ),
                     format!(
                         "{first_line}{}",
@@ -485,9 +517,9 @@ fn reply_preview(
             }
             None => ("  ┌─ ".into(), "Original message was deleted".into()),
         },
-        Err(id) => (
+        None => (
             "  ┌─ ".into(),
-            match show_ids.own(id) {
+            match show_ids.own(reply_to) {
                 Some(id) => format!("Original message [{id}] unavailable"),
                 None => "Original message unavailable".into(),
             },
@@ -543,12 +575,9 @@ mod tests {
     };
     use time::OffsetDateTime;
 
-    fn original(body: &str) -> Message {
+    fn original(body: &str) -> MessageReplyPreview {
         let host = runelink_types::host::Host::parse("localhost").unwrap();
-        Message {
-            id: MessageId::new(),
-            host: host.clone(),
-            text_channel_id: TextChannelId::new(),
+        MessageReplyPreview {
             author: Some(User {
                 name: "mandar".into(),
                 host,
@@ -557,15 +586,10 @@ mod tests {
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 synced_at: None,
             }),
-            reply_to: None,
-            metadata: None,
             content: MessageContent::Active {
                 body: body.into(),
                 deleted_at: (),
             },
-            created_at: OffsetDateTime::UNIX_EPOCH,
-            updated_at: OffsetDateTime::UNIX_EPOCH,
-            edited_at: None,
         }
     }
 
@@ -573,7 +597,8 @@ mod tests {
     fn preview_includes_author_and_only_the_first_line() {
         assert_eq!(
             reply_preview(
-                Ok(&original("Does 5 PM work for you?")),
+                MessageId::new(),
+                Some(&original("Does 5 PM work for you?")),
                 80,
                 ShowIds::Hide,
                 false
@@ -586,7 +611,13 @@ mod tests {
             "First line\n",
         ] {
             assert_eq!(
-                reply_preview(Ok(&original(body)), 80, ShowIds::Hide, false),
+                reply_preview(
+                    MessageId::new(),
+                    Some(&original(body)),
+                    80,
+                    ShowIds::Hide,
+                    false
+                ),
                 "  ┌─ mandar: First line ..."
             );
         }
@@ -596,7 +627,8 @@ mod tests {
     fn width_limit_includes_indent_author_and_multiline_marker() {
         assert_eq!(
             reply_preview(
-                Ok(&original("abcdefghijklmnop")),
+                MessageId::new(),
+                Some(&original("abcdefghijklmnop")),
                 22,
                 ShowIds::Hide,
                 false
@@ -605,7 +637,8 @@ mod tests {
         );
         assert_eq!(
             reply_preview(
-                Ok(&original("First line\nSecond")),
+                MessageId::new(),
+                Some(&original("First line\nSecond")),
                 26,
                 ShowIds::Hide,
                 false
@@ -616,28 +649,45 @@ mod tests {
 
     #[test]
     fn full_ids_are_shared_by_message_labels_and_preview_widths() {
-        let mut message = original("abcdefghijklmnop");
+        let preview = original("abcdefghijklmnop");
         let id = "7f3b0d26-0000-4000-8000-000000000001";
-        message.id = id.parse().unwrap();
+        let message_id: MessageId = id.parse().unwrap();
         assert_eq!(
-            author_label(&message, ShowIds::Ids, false),
+            author_label(
+                preview.author.as_ref(),
+                message_id,
+                ShowIds::Ids,
+                false
+            ),
             format!("mandar [{id}]")
         );
         assert_eq!(
-            reply_preview(Ok(&message), 80, ShowIds::Ids, false),
+            reply_preview(message_id, Some(&preview), 80, ShowIds::Ids, false),
             format!("  ┌─ mandar [{id}]: abcdefghijklmnop")
         );
         assert_eq!(
-            reply_preview(Ok(&message), 61, ShowIds::Ids, false),
+            reply_preview(message_id, Some(&preview), 61, ShowIds::Ids, false),
             format!("  ┌─ mandar [{id}]: abcdef...")
         );
         for columns in [0, 1, 2, 8, 16] {
             assert_eq!(
-                reply_preview(Ok(&message), columns, ShowIds::Ids, false),
+                reply_preview(
+                    message_id,
+                    Some(&preview),
+                    columns,
+                    ShowIds::Ids,
+                    false
+                ),
                 format!("  ┌─ mandar [{id}]: ...")
             );
             assert_eq!(
-                reply_preview(Ok(&message), columns, ShowIds::Hide, false),
+                reply_preview(
+                    message_id,
+                    Some(&preview),
+                    columns,
+                    ShowIds::Hide,
+                    false
+                ),
                 "  ┌─ mandar: ..."
             );
         }
@@ -658,7 +708,8 @@ mod tests {
             assert_eq!(truncate_preview("hello", columns), ".".repeat(columns));
         }
         let preview = reply_preview(
-            Ok(&original(
+            MessageId::new(),
+            Some(&original(
                 "5. Unicode width: 界界界 cafe\u{301} 👨‍👩‍👧‍👦. Wide characters and combined emoji should stay intact when truncated.",
             )),
             80,
@@ -673,17 +724,23 @@ mod tests {
 
     #[test]
     fn deleted_or_missing_targets_do_not_expose_text() {
-        let mut message = original("erased text");
-        message.content = MessageContent::Deleted {
+        let mut preview = original("erased text");
+        preview.content = MessageContent::Deleted {
             body: (),
             deleted_at: OffsetDateTime::UNIX_EPOCH,
         };
         assert_eq!(
-            reply_preview(Ok(&message), 80, ShowIds::Hide, false),
+            reply_preview(
+                MessageId::new(),
+                Some(&preview),
+                80,
+                ShowIds::Hide,
+                false
+            ),
             "  ┌─ Original message was deleted"
         );
         assert_eq!(
-            reply_preview(Err(MessageId::new()), 80, ShowIds::Hide, false),
+            reply_preview(MessageId::new(), None, 80, ShowIds::Hide, false),
             "  ┌─ Original message unavailable"
         );
     }

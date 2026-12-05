@@ -44,7 +44,8 @@ pub async fn fetch_by_text_channel(
         text_channel_ref.host, text_channel_ref.id
     );
     let query: Vec<_> = [
-        page.before.map(|before| format!("before={before}")),
+        page.cursor
+            .map(|cursor| format!("{}={}", cursor.name(), cursor.message_id())),
         page.limit.map(|limit| format!("limit={limit}")),
     ]
     .into_iter()
