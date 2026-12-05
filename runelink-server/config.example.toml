@@ -16,3 +16,4 @@ secure = false
 database_url = "postgres://postgres:postgres@localhost/runelink"
 key_dir = "/home/your-user/.local/share/runelink/keys"
 # max_group_dm_members = 1024
+# max_message_page_limit = 100

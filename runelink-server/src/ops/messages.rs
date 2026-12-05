@@ -2,7 +2,10 @@ use runelink_types::{
     channel::{TextChannelId, TextChannelOwner, TextChannelRef},
     dm_channel::DmChannelRef,
     host::Host,
-    message::{Message, MessageId, MessageRef, NewMessage},
+    message::{
+        Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
+        NewMessage,
+    },
     server::ServerRef,
     user::UserRef,
     ws::{FederationWsReply, FederationWsRequest},
@@ -12,7 +15,7 @@ use super::federation;
 use crate::{
     auth::Session,
     config::Locality,
-    error::ApiResult,
+    error::{ApiError, ApiResult},
     queries::{self, messages::MessageLocation},
     state::AppState,
 };
@@ -48,74 +51,42 @@ pub async fn create(
     }
 }
 
-/// Get all messages.
-pub async fn get_all(
-    state: &AppState,
-    session: &Session,
-    target_host: Option<&Host>,
-) -> ApiResult<Vec<Message>> {
-    match state.config.target_locality(target_host) {
-        Locality::Local => {
-            let messages = queries::messages::get_all(
-                &state.db_pool,
-                state.config.public_host(),
-            )
-            .await?;
-            Ok(messages)
-        }
-        Locality::Remote(host) => federation::request!(
-            state,
-            host,
-            Some(session),
-            FederationWsRequest::MessagesGetAll,
-            FederationWsReply::MessagesGetAll(messages) => messages
-        ),
+/// The size of message pages that don't give a limit, unless this host's
+/// maximum is lower.
+const DEFAULT_MESSAGE_PAGE_LIMIT: u32 = 50;
+
+/// The size of a message page with the `requested` limit on a host with the
+/// `max` limit, which lowers larger limits.
+fn message_page_limit(requested: Option<u32>, max: u32) -> ApiResult<u32> {
+    match requested.unwrap_or(DEFAULT_MESSAGE_PAGE_LIMIT).min(max) {
+        0 => Err(ApiError::BadRequest(
+            "The message page limit must be at least 1".into(),
+        )),
+        limit => Ok(limit),
     }
 }
 
-/// Get messages in a server.
-pub async fn get_by_server(
-    state: &AppState,
-    session: &Session,
-    server_ref: &ServerRef,
-) -> ApiResult<Vec<Message>> {
-    match state.config.locality(&server_ref.host) {
-        Locality::Local => {
-            let messages = queries::messages::get_by_server(
-                &state.db_pool,
-                state.config.public_host(),
-                server_ref.id,
-            )
-            .await?;
-            Ok(messages)
-        }
-        Locality::Remote(host) => federation::request!(
-            state,
-            host,
-            Some(session),
-            FederationWsRequest::MessagesGetByServer {
-                server_id: server_ref.id,
-            },
-            FederationWsReply::MessagesGetByServer(messages) => messages
-        ),
-    }
-}
-
-/// Get messages in a text channel.
+/// Get a page of messages in a text channel.
 pub async fn get_by_text_channel(
     state: &AppState,
     session: &Session,
     text_channel_ref: &TextChannelRef,
-) -> ApiResult<Vec<Message>> {
+    page: MessagePageQuery,
+) -> ApiResult<MessagePage> {
     match state.config.locality(&text_channel_ref.host) {
         Locality::Local => {
-            let messages = queries::messages::get_by_text_channel(
+            let limit = message_page_limit(
+                page.limit,
+                state.config.max_message_page_limit,
+            )?;
+            queries::messages::get_by_text_channel(
                 &state.db_pool,
                 state.config.public_host(),
                 text_channel_ref.id,
+                page.before,
+                limit,
             )
-            .await?;
-            Ok(messages)
+            .await
         }
         Locality::Remote(host) => federation::request!(
             state,
@@ -123,8 +94,9 @@ pub async fn get_by_text_channel(
             Some(session),
             FederationWsRequest::MessagesGetByTextChannel {
                 text_channel_id: text_channel_ref.id,
+                page,
             },
-            FederationWsReply::MessagesGetByTextChannel(messages) => messages
+            FederationWsReply::MessagesGetByTextChannel(page) => page
         ),
     }
 }
@@ -316,16 +288,6 @@ pub mod auth {
         Ok(crate::and!(Req::User(author.clone()), base))
     }
 
-    pub fn get_all() -> Req {
-        Req::HostAdmin.client_only()
-    }
-
-    pub fn get_by_server(server_ref: &ServerRef) -> Req {
-        Req::ServerMember(server_ref.clone())
-            .or_admin()
-            .client_only()
-    }
-
     pub async fn get_by_text_channel(
         state: &AppState,
         text_channel_ref: &TextChannelRef,
@@ -390,14 +352,6 @@ pub mod auth {
             Ok(crate::and!(Req::User(author.clone()), base))
         }
 
-        pub fn get_all() -> Req {
-            Req::Never.federated_only()
-        }
-
-        pub fn get_by_server(server_ref: ServerRef) -> Req {
-            Req::ServerMember(server_ref).federated_only()
-        }
-
         pub async fn get_by_text_channel(
             state: &AppState,
             text_channel_id: TextChannelId,
@@ -450,5 +404,22 @@ pub async fn update(
             },
             FederationWsReply::MessagesUpdate(message) => message
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_page_limits_default_and_are_lowered_to_the_maximum() {
+        assert_eq!(message_page_limit(None, 100).unwrap(), 50);
+        assert_eq!(message_page_limit(None, 20).unwrap(), 20);
+        assert_eq!(message_page_limit(Some(500), 100).unwrap(), 100);
+        assert_eq!(message_page_limit(Some(5), 100).unwrap(), 5);
+        assert!(matches!(
+            message_page_limit(Some(0), 100),
+            Err(ApiError::BadRequest(_))
+        ));
     }
 }

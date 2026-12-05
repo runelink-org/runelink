@@ -787,37 +787,10 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::MessagesCreate(message))
         }
 
-        FederationWsRequest::MessagesGetAll => {
-            let session = authorize_federation(
-                state,
-                conn_id,
-                delegated_user_ref,
-                ops::messages::auth::federated::get_all(),
-            )
-            .await?;
-            let messages =
-                ops::messages::get_all(state, &session, None).await?;
-            Ok(FederationWsReply::MessagesGetAll(messages))
-        }
-
-        FederationWsRequest::MessagesGetByServer { server_id } => {
-            let server_ref = state.config.local_ref(server_id);
-            let session = authorize_federation(
-                state,
-                conn_id,
-                delegated_user_ref,
-                ops::messages::auth::federated::get_by_server(
-                    server_ref.clone(),
-                ),
-            )
-            .await?;
-            let messages =
-                ops::messages::get_by_server(state, &session, &server_ref)
-                    .await?;
-            Ok(FederationWsReply::MessagesGetByServer(messages))
-        }
-
-        FederationWsRequest::MessagesGetByTextChannel { text_channel_id } => {
+        FederationWsRequest::MessagesGetByTextChannel {
+            text_channel_id,
+            page,
+        } => {
             let requirement =
                 ops::messages::auth::federated::get_by_text_channel(
                     state,
@@ -835,6 +808,7 @@ pub(super) async fn handle_federation_request(
                 state,
                 &session,
                 &state.config.local_ref(text_channel_id),
+                page,
             )
             .await?;
             Ok(FederationWsReply::MessagesGetByTextChannel(messages))

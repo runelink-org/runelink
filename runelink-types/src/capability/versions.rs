@@ -117,7 +117,7 @@ pub mod messages {
     pub const EVENTS_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 11, 27);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 27);
+        CapabilityVersion::new(2026, 12, 5);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];

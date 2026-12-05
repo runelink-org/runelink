@@ -542,33 +542,10 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::MessagesCreate(message))
         }
 
-        ClientWsRequest::MessagesGetAll { target_host } => {
-            let session = authorize_client(
-                state,
-                conn_id,
-                ops::messages::auth::get_all(),
-            )
-            .await?;
-            let messages =
-                ops::messages::get_all(state, &session, target_host.as_ref())
-                    .await?;
-            Ok(ClientWsReply::MessagesGetAll(messages))
-        }
-
-        ClientWsRequest::MessagesGetByServer { server_ref } => {
-            let session = authorize_client(
-                state,
-                conn_id,
-                ops::messages::auth::get_by_server(&server_ref),
-            )
-            .await?;
-            let messages =
-                ops::messages::get_by_server(state, &session, &server_ref)
-                    .await?;
-            Ok(ClientWsReply::MessagesGetByServer(messages))
-        }
-
-        ClientWsRequest::MessagesGetByTextChannel { text_channel_ref } => {
+        ClientWsRequest::MessagesGetByTextChannel {
+            text_channel_ref,
+            page,
+        } => {
             let requirement = ops::messages::auth::get_by_text_channel(
                 state,
                 &text_channel_ref,
@@ -579,6 +556,7 @@ pub(super) async fn handle_client_request(
                 state,
                 &session,
                 &text_channel_ref,
+                page,
             )
             .await?;
             Ok(ClientWsReply::MessagesGetByTextChannel(messages))
