@@ -47,6 +47,31 @@ pub struct NewMessage {
     pub idempotency_key: Option<MessageIdempotencyKey>,
 }
 
+/// Which page of a text channel's messages to get.
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq,
+)]
+pub struct MessagePageQuery {
+    /// Only messages before this one, which must be in the same text
+    /// channel. Without it, the page starts at the newest message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<MessageId>,
+    /// At most this many messages, which must be at least 1. Without it, the
+    /// channel's host picks a default, and it lowers limits above its
+    /// maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// A page of a text channel's messages.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MessagePage {
+    /// Newest first.
+    pub messages: Vec<Message>,
+    /// Whether the channel has messages before the oldest on this page.
+    pub has_more: bool,
+}
+
 /// The `details` of the error that a message create gets when its author
 /// already sent a message with the same idempotency key.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -188,9 +188,7 @@ fn required_capability(
         (&Method::POST, "/channels/{host}/{id}/move") => {
             required(Capability::ChannelsMove, channels::MOVE_VERSIONS)
         }
-        (&Method::GET, "/messages")
-        | (&Method::GET, "/servers/{host}/{id}/messages")
-        | (&Method::GET, "/text_channels/{host}/{id}/messages")
+        (&Method::GET, "/text_channels/{host}/{id}/messages")
         | (&Method::GET, "/messages/{host}/{id}") => {
             required(Capability::MessagesRead, messages::READ_VERSIONS)
         }
