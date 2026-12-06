@@ -3,13 +3,14 @@ use runelink_types::{
     host::Host,
     message::{
         Message, MessageContent, MessageId, MessagePage, MessagePageCursor,
-        MessageRef, MessageReplyPreview, NewMessage,
+        MessagePagePosition, MessageRef, MessageReplyPreview, NewMessage,
     },
     user::{User, UserRef},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgExecutor, types::Json};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::{
     db::DbPool,
@@ -231,54 +232,70 @@ pub async fn get_by_text_channel(
             older_than(conn, text_channel_id, None, limit).await?;
         return page(host, Vec::new(), None, older, has_more_before, false);
     };
-    let center = query_messages!(
-        "",
-        "messages",
-        "WHERE m.id = $1 AND m.text_channel_id = $2;",
-        cursor.message_id().as_uuid(),
-        text_channel_id.as_uuid(),
-    )
-    .fetch_optional(&mut *conn)
-    .await?
-    .ok_or_else(|| {
-        ApiError::BadRequest(format!(
-            "The `{}` message isn't in the text channel",
-            cursor.name()
-        ))
-    })?;
-    let bound = (center.created_at, center.id);
-    // The cursor message itself is past the end of a page before or after it.
+    let (bound, center) = match cursor.position() {
+        MessagePagePosition::Message(message_id) => {
+            let center = query_messages!(
+                "",
+                "messages",
+                "WHERE m.id = $1 AND m.text_channel_id = $2;",
+                message_id.as_uuid(),
+                text_channel_id.as_uuid(),
+            )
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "The `{}` message isn't in the text channel",
+                    cursor.name()
+                ))
+            })?;
+            ((center.created_at, center.id.as_uuid()), Some(center))
+        }
+        // The nil ID is below every other, so messages created at the time
+        // are after it.
+        MessagePagePosition::Time(time) => ((time, Uuid::nil()), None),
+    };
+    // The cursor message itself is past the end of a page before or after it,
+    // so there is more that way. A time may have nothing past it.
     match cursor {
         MessagePageCursor::Before(_) => {
             let (older, has_more_before) =
                 older_than(conn, text_channel_id, Some(bound), limit).await?;
-            page(host, Vec::new(), None, older, has_more_before, true)
-        }
-        MessagePageCursor::After(_) => {
-            let (newer, has_more_after) =
-                newer_than(conn, text_channel_id, bound, limit).await?;
-            page(host, newer, None, Vec::new(), true, has_more_after)
-        }
-        MessagePageCursor::Around(_) => {
-            let older_limit = (limit - 1) / 2;
-            let (older, has_more_before) =
-                older_than(conn, text_channel_id, Some(bound), older_limit)
-                    .await?;
-            let (newer, has_more_after) = newer_than(
-                conn,
-                text_channel_id,
-                bound,
-                limit - 1 - older_limit,
-            )
-            .await?;
+            let has_more_after = center.is_some()
+                || newer_than(conn, text_channel_id, bound, 0).await?.1;
             page(
                 host,
-                newer,
-                Some(center),
+                Vec::new(),
+                None,
                 older,
                 has_more_before,
                 has_more_after,
             )
+        }
+        MessagePageCursor::After(_) => {
+            let (newer, has_more_after) =
+                newer_than(conn, text_channel_id, bound, limit).await?;
+            let has_more_before = center.is_some()
+                || older_than(conn, text_channel_id, Some(bound), 0).await?.1;
+            page(
+                host,
+                newer,
+                None,
+                Vec::new(),
+                has_more_before,
+                has_more_after,
+            )
+        }
+        MessagePageCursor::Around(_) => {
+            let rest = limit - u32::from(center.is_some());
+            let older_limit = rest / 2;
+            let (older, has_more_before) =
+                older_than(conn, text_channel_id, Some(bound), older_limit)
+                    .await?;
+            let (newer, has_more_after) =
+                newer_than(conn, text_channel_id, bound, rest - older_limit)
+                    .await?;
+            page(host, newer, center, older, has_more_before, has_more_after)
         }
     }
 }
@@ -316,7 +333,7 @@ fn page(
 async fn older_than(
     conn: &mut PgConnection,
     text_channel_id: TextChannelId,
-    bound: Option<(OffsetDateTime, MessageId)>,
+    bound: Option<(OffsetDateTime, Uuid)>,
     limit: u32,
 ) -> ApiResult<(Vec<DbMessage>, bool)> {
     // Without a bound, the bounds are past every message, which plans better
@@ -335,7 +352,7 @@ async fn older_than(
         "#,
         text_channel_id.as_uuid(),
         bound.map(|(created_at, _)| created_at),
-        bound.map(|(_, message_id)| message_id.as_uuid()),
+        bound.map(|(_, id)| id),
         i64::from(limit) + 1,
     )
     .fetch_all(conn)
@@ -348,7 +365,7 @@ async fn older_than(
 async fn newer_than(
     conn: &mut PgConnection,
     text_channel_id: TextChannelId,
-    (created_at, message_id): (OffsetDateTime, MessageId),
+    (created_at, id): (OffsetDateTime, Uuid),
     limit: u32,
 ) -> ApiResult<(Vec<DbMessage>, bool)> {
     let rows = query_messages!(
@@ -361,7 +378,7 @@ async fn newer_than(
         "#,
         text_channel_id.as_uuid(),
         created_at,
-        message_id.as_uuid(),
+        id,
         i64::from(limit) + 1,
     )
     .fetch_all(conn)
@@ -531,7 +548,6 @@ mod tests {
     use super::*;
     use runelink_types::message::MessageUpdate;
     use sqlx::PgPool;
-    use uuid::Uuid;
 
     // Use one connection and roll back every test mutation. No database creation
     // privileges are needed, and other host connections cannot see the fixtures.
@@ -696,6 +712,7 @@ mod tests {
     #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
     async fn pages_cover_a_channel_newest_first_without_gaps() {
         use MessagePageCursor::*;
+        use MessagePagePosition::*;
         let pool = test_pool().await;
         let host = &Host::parse("localhost").unwrap();
         let (channel, e) = paged_channel(&pool).await;
@@ -707,7 +724,7 @@ mod tests {
             (e[..3].to_vec(), true, false)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(Before(e[2])), 3).await,
+            page_of(&pool, channel, Some(Before(Message(e[2]))), 3).await,
             (e[3..].to_vec(), false, true)
         );
         // A page that ends exactly at the oldest message has no more.
@@ -717,42 +734,42 @@ mod tests {
         );
         // Forward from the oldest, back to the newest.
         assert_eq!(
-            page_of(&pool, channel, Some(After(e[4])), 1).await,
+            page_of(&pool, channel, Some(After(Message(e[4]))), 1).await,
             (e[3..4].to_vec(), true, true)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(After(e[3])), 2).await,
+            page_of(&pool, channel, Some(After(Message(e[3]))), 2).await,
             (e[1..3].to_vec(), true, true)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(After(e[1])), 2).await,
+            page_of(&pool, channel, Some(After(Message(e[1]))), 2).await,
             (e[..1].to_vec(), true, false)
         );
         // Empty pages past either end still have the cursor message.
         assert_eq!(
-            page_of(&pool, channel, Some(After(e[0])), 2).await,
+            page_of(&pool, channel, Some(After(Message(e[0]))), 2).await,
             (vec![], true, false)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(Before(e[4])), 2).await,
+            page_of(&pool, channel, Some(Before(Message(e[4]))), 2).await,
             (vec![], false, true)
         );
         // Around a message, older messages get the smaller half of the rest,
         // and a short side isn't filled from the other.
         assert_eq!(
-            page_of(&pool, channel, Some(Around(e[2])), 3).await,
+            page_of(&pool, channel, Some(Around(Message(e[2]))), 3).await,
             (e[1..4].to_vec(), true, true)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(Around(e[2])), 4).await,
+            page_of(&pool, channel, Some(Around(Message(e[2]))), 4).await,
             (e[..4].to_vec(), true, false)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(Around(e[0])), 5).await,
+            page_of(&pool, channel, Some(Around(Message(e[0]))), 5).await,
             (e[..3].to_vec(), true, false)
         );
         assert_eq!(
-            page_of(&pool, channel, Some(Around(e[4])), 1).await,
+            page_of(&pool, channel, Some(Around(Message(e[4]))), 1).await,
             (e[4..].to_vec(), false, true)
         );
 
@@ -763,7 +780,11 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        for cursor in [Before(e[0]), After(e[0]), Around(e[0])] {
+        for cursor in [
+            Before(Message(e[0])),
+            After(Message(e[0])),
+            Around(Message(e[0])),
+        ] {
             assert!(matches!(
                 get_by_text_channel(
                     &mut pool.acquire().await.unwrap(),
@@ -776,6 +797,52 @@ mod tests {
                 Err(ApiError::BadRequest(_))
             ));
         }
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn time_cursors_split_a_channel_at_a_time() {
+        use MessagePageCursor::*;
+        use MessagePagePosition::*;
+        let pool = test_pool().await;
+        let (channel, e) = paged_channel(&pool).await;
+        let at = |seconds: i64| {
+            // 2026-01-01, when the messages start
+            Time(
+                OffsetDateTime::from_unix_timestamp(1767225600 + seconds)
+                    .unwrap(),
+            )
+        };
+
+        // Messages sent at the time are after it, even ones that share it.
+        assert_eq!(
+            page_of(&pool, channel, Some(Before(at(1))), 5).await,
+            (e[4..].to_vec(), false, true)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(After(at(1))), 2).await,
+            (e[2..4].to_vec(), true, true)
+        );
+        // Around a time, older messages get the smaller half, and a short
+        // side isn't filled from the other.
+        assert_eq!(
+            page_of(&pool, channel, Some(Around(at(1))), 4).await,
+            (e[2..].to_vec(), false, true)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Around(at(2))), 3).await,
+            (e[..3].to_vec(), true, false)
+        );
+        // Past either end, there's only more the other way.
+        assert_eq!(
+            page_of(&pool, channel, Some(After(at(4))), 2).await,
+            (vec![], true, false)
+        );
+        assert_eq!(
+            page_of(&pool, channel, Some(Before(at(0))), 2).await,
+            (vec![], false, true)
+        );
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 

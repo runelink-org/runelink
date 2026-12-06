@@ -61,8 +61,9 @@ pub struct MessageReplyPreview {
 }
 
 /// Which page of a text channel's messages to get. On the wire, the cursor is
-/// one of the `before`, `after`, or `around` fields, and unknown fields are
-/// rejected, so that a host never ignores a cursor it doesn't know.
+/// one of the `before`, `after`, `around`, `before_time`, `after_time`, or
+/// `around_time` fields, and unknown fields are rejected, so that a host never
+/// ignores a cursor it doesn't know.
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(into = "MessagePageQueryWire")]
 pub struct MessagePageQuery {
@@ -74,36 +75,53 @@ pub struct MessagePageQuery {
     pub limit: Option<u32>,
 }
 
-/// Where a page of messages is, by a message in the same text channel.
+/// Where a page of messages is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessagePageCursor {
-    /// The messages just before this one.
-    Before(MessageId),
-    /// The messages just after this one.
-    After(MessageId),
-    /// This message, with up to `(limit - 1) / 2` messages before it and the
-    /// rest of the limit after it.
-    Around(MessageId),
+    /// The messages just before this position.
+    Before(MessagePagePosition),
+    /// The messages just after this position.
+    After(MessagePagePosition),
+    /// The messages around this position: a message with up to
+    /// `(limit - 1) / 2` messages before it and the rest of the limit after
+    /// it, or up to `limit / 2` messages before a time and the rest from it.
+    Around(MessagePagePosition),
+}
+
+/// A position in a text channel's messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessagePagePosition {
+    /// A message in the same text channel, which pages before or after it
+    /// leave out.
+    Message(MessageId),
+    /// A time, which messages created at it are after.
+    Time(OffsetDateTime),
 }
 
 impl MessagePageCursor {
-    /// The name of the cursor's wire field.
-    pub fn name(self) -> &'static str {
+    pub fn position(self) -> MessagePagePosition {
         match self {
-            Self::Before(_) => "before",
-            Self::After(_) => "after",
-            Self::Around(_) => "around",
+            Self::Before(position)
+            | Self::After(position)
+            | Self::Around(position) => position,
         }
     }
 
-    pub fn message_id(self) -> MessageId {
+    /// The name of the cursor's wire field.
+    pub fn name(self) -> &'static str {
+        use MessagePagePosition::*;
         match self {
-            Self::Before(id) | Self::After(id) | Self::Around(id) => id,
+            Self::Before(Message(_)) => "before",
+            Self::After(Message(_)) => "after",
+            Self::Around(Message(_)) => "around",
+            Self::Before(Time(_)) => "before_time",
+            Self::After(Time(_)) => "after_time",
+            Self::Around(Time(_)) => "around_time",
         }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessagePageQueryWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,23 +130,55 @@ struct MessagePageQueryWire {
     after: Option<MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     around: Option<MessageId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    before_time: Option<OffsetDateTime>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    after_time: Option<OffsetDateTime>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    around_time: Option<OffsetDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit: Option<u32>,
 }
 
 impl From<MessagePageQuery> for MessagePageQueryWire {
     fn from(query: MessagePageQuery) -> Self {
+        use MessagePagePosition::*;
         let mut wire = Self {
-            before: None,
-            after: None,
-            around: None,
             limit: query.limit,
+            ..Self::default()
         };
         match query.cursor {
             None => {}
-            Some(MessagePageCursor::Before(id)) => wire.before = Some(id),
-            Some(MessagePageCursor::After(id)) => wire.after = Some(id),
-            Some(MessagePageCursor::Around(id)) => wire.around = Some(id),
+            Some(MessagePageCursor::Before(Message(id))) => {
+                wire.before = Some(id)
+            }
+            Some(MessagePageCursor::After(Message(id))) => {
+                wire.after = Some(id)
+            }
+            Some(MessagePageCursor::Around(Message(id))) => {
+                wire.around = Some(id)
+            }
+            Some(MessagePageCursor::Before(Time(time))) => {
+                wire.before_time = Some(time)
+            }
+            Some(MessagePageCursor::After(Time(time))) => {
+                wire.after_time = Some(time)
+            }
+            Some(MessagePageCursor::Around(Time(time))) => {
+                wire.around_time = Some(time)
+            }
         }
         wire
     }
@@ -138,17 +188,24 @@ impl TryFrom<MessagePageQueryWire> for MessagePageQuery {
     type Error = &'static str;
 
     fn try_from(wire: MessagePageQueryWire) -> Result<Self, Self::Error> {
-        let cursor = match (wire.before, wire.after, wire.around) {
-            (None, None, None) => None,
-            (Some(id), None, None) => Some(MessagePageCursor::Before(id)),
-            (None, Some(id), None) => Some(MessagePageCursor::After(id)),
-            (None, None, Some(id)) => Some(MessagePageCursor::Around(id)),
-            _ => {
-                return Err(
-                    "at most one of `before`, `after`, and `around` may be set",
-                );
-            }
-        };
+        use MessagePagePosition::*;
+        let cursors = [
+            wire.before.map(|id| MessagePageCursor::Before(Message(id))),
+            wire.after.map(|id| MessagePageCursor::After(Message(id))),
+            wire.around.map(|id| MessagePageCursor::Around(Message(id))),
+            wire.before_time
+                .map(|time| MessagePageCursor::Before(Time(time))),
+            wire.after_time
+                .map(|time| MessagePageCursor::After(Time(time))),
+            wire.around_time
+                .map(|time| MessagePageCursor::Around(Time(time))),
+        ];
+        let mut cursors = cursors.into_iter().flatten();
+        let cursor = cursors.next();
+        if cursors.next().is_some() {
+            return Err("at most one of `before`, `after`, `around`, \
+                `before_time`, `after_time`, and `around_time` may be set");
+        }
         Ok(Self {
             cursor,
             limit: wire.limit,

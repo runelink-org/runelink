@@ -43,16 +43,21 @@ pub async fn fetch_by_text_channel(
         "{api_url}/text_channels/{}/{}/messages",
         text_channel_ref.host, text_channel_ref.id
     );
-    let query: Vec<_> = [
-        page.cursor
-            .map(|cursor| format!("{}={}", cursor.name(), cursor.message_id())),
-        page.limit.map(|limit| format!("limit={limit}")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    // From the page's wire fields, encoded, since a time's offset has a `+`
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    if let serde_json::Value::Object(fields) = serde_json::to_value(page)? {
+        for (name, value) in fields {
+            match value {
+                serde_json::Value::String(value) => {
+                    query.append_pair(&name, &value)
+                }
+                value => query.append_pair(&name, &value.to_string()),
+            };
+        }
+    }
+    let query = query.finish();
     if !query.is_empty() {
-        url = format!("{url}?{}", query.join("&"));
+        url = format!("{url}?{query}");
     }
     info!("fetching messages by channel: {url}");
     fetch_json_authed::<MessagePage>(

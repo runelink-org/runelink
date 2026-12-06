@@ -131,8 +131,9 @@ pub async fn update(
 mod tests {
     use axum::extract::Query;
     use runelink_types::message::{
-        MessageId, MessagePageCursor, MessagePageQuery,
+        MessageId, MessagePageCursor, MessagePagePosition, MessagePageQuery,
     };
+    use time::OffsetDateTime;
 
     /// A host that doesn't know a cursor must refuse it rather than ignore it
     /// and return the newest messages.
@@ -149,14 +150,31 @@ mod tests {
         assert_eq!(
             parse(format!("around={id}&limit=5")).unwrap(),
             MessagePageQuery {
-                cursor: Some(MessagePageCursor::Around(id)),
+                cursor: Some(MessagePageCursor::Around(
+                    MessagePagePosition::Message(id)
+                )),
                 limit: Some(5),
+            }
+        );
+        // An encoded offset, as the Rust client sends it
+        assert_eq!(
+            parse("after_time=2026-01-01T09%3A00%3A00%2B09%3A00".into())
+                .unwrap(),
+            MessagePageQuery {
+                cursor: Some(MessagePageCursor::After(
+                    MessagePagePosition::Time(
+                        OffsetDateTime::from_unix_timestamp(1_767_225_600)
+                            .unwrap()
+                    )
+                )),
+                limit: None,
             }
         );
         for query in [
             format!("since={id}"),
             format!("after={id}&since={id}"),
             format!("before={id}&after={id}"),
+            format!("before={id}&before_time=2026-01-01T00:00:00Z"),
         ] {
             assert!(parse(query.clone()).is_err(), "{query}");
         }
