@@ -257,6 +257,8 @@ enum Change {
 struct Outcome<Output> {
     output: Output,
     updates: Vec<Update>,
+    /// Updates for one user only, sent after those for every member.
+    user_updates: Vec<(UserRef, Update)>,
     changes: Vec<Change>,
 }
 
@@ -265,6 +267,7 @@ impl<Output> Outcome<Output> {
         Self {
             output,
             updates: vec![update],
+            user_updates: Vec::new(),
             changes: Vec::new(),
         }
     }
@@ -272,6 +275,51 @@ impl<Output> Outcome<Output> {
     fn with_change(mut self, change: Change) -> Self {
         self.changes.push(change);
         self
+    }
+
+    fn with_user_update(mut self, user_ref: UserRef, update: Update) -> Self {
+        self.user_updates.push((user_ref, update));
+        self
+    }
+
+    /// Start a member who just joined at the latest message in each of the
+    /// owner's text channels. A local member's read positions are stored
+    /// with their membership, and a remote member's are sent to their home
+    /// host.
+    async fn with_seeded_read_positions(
+        self,
+        ctx: &ActorCtx,
+        conn: &mut PgConnection,
+        owner: TextChannelOwner,
+        user_ref: UserRef,
+    ) -> ApiResult<Self> {
+        let host = ctx.config.public_host();
+        let positions =
+            queries::read_positions::latest(&mut *conn, host, owner).await?;
+        if positions.is_empty() {
+            return Ok(self);
+        }
+        if ctx.config.locality(&user_ref.host).is_local() {
+            for position in &positions {
+                queries::read_positions::upsert_local(
+                    &mut *conn, &user_ref, position,
+                )
+                .await?;
+            }
+        }
+        let update = Update {
+            client: ClientWsUpdate::ReadPositionsUpdated(
+                positions
+                    .iter()
+                    .map(|position| position.read_position.clone())
+                    .collect(),
+            ),
+            federation: FederationWsUpdate::ReadPositionsSeeded {
+                user_ref: user_ref.clone(),
+                read_positions: positions,
+            },
+        };
+        Ok(self.with_user_update(user_ref, update))
     }
 }
 
@@ -365,6 +413,7 @@ async fn run_owner<A: OwnerActor>(
             Ok(Outcome {
                 output,
                 updates,
+                user_updates,
                 changes,
             }) => {
                 // Members who leave still hear about it, and new ones hear
@@ -392,6 +441,11 @@ async fn run_owner<A: OwnerActor>(
                     }
                 }
                 ctx.fanout(&targets, updates).await;
+                for (user_ref, update) in user_updates {
+                    let mut targets = Targets::default();
+                    targets.add(&ctx.config, &user_ref);
+                    ctx.fanout(&targets, vec![update]).await;
+                }
                 let _ = reply.send(Ok(output));
             }
             Err(error) => {
@@ -1017,6 +1071,8 @@ mod tests {
         capability::{Capability, NegotiatedCapabilities, preferred_version},
         channel::{NewServerChannel, ServerChannelContent, ServerChannelKind},
         message::MessageIdempotencyKey,
+        read_position::{MessagePosition, ReadPosition},
+        server::ServerRole,
         ws::ClientWsEnvelope,
     };
 
@@ -1062,6 +1118,7 @@ mod tests {
             Capability::UsersEvents,
             Capability::DmChannelsEvents,
             Capability::DmMembershipsEvents,
+            Capability::ReadPositionsEvents,
         ]
         .into_iter()
         .map(|capability| {
@@ -1482,6 +1539,98 @@ mod tests {
             .await
             .unwrap();
         f.cleanup_user(&other).await;
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn new_members_start_at_the_latest_messages() {
+        let mut f = fixture().await;
+        let owner = f.other_user("owner").await;
+        let server = f
+            .actors
+            .create_server(
+                NewServer {
+                    title: "actors test".into(),
+                    description: None,
+                    default_channels: false,
+                },
+                owner.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let (_, text_channel_id) = f.text_channel(server.id, "general").await;
+        f.text_channel(server.id, "empty").await;
+        let mut message = f.message("hello".into());
+        message.author = owner.clone();
+        let message = f
+            .actors
+            .create_message(text_channel_id, message, Authorization::host())
+            .await
+            .unwrap();
+        let (user_ref, server_ref) = (f.user_ref.clone(), server.to_ref());
+        let join = |role| NewServerMembership {
+            user_ref: user_ref.clone(),
+            server_ref: server_ref.clone(),
+            role,
+        };
+        f.actors
+            .upsert_membership(
+                join(ServerRole::Member),
+                None,
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        // Only the channel with a message gets a position.
+        let expected = vec![ReadPosition {
+            text_channel_ref: f.actors.ctx.config.local_ref(text_channel_id),
+            message: MessagePosition {
+                id: message.id,
+                created_at: message.created_at,
+            },
+        }];
+        assert_eq!(
+            queries::read_positions::get_by_user(
+                &*f.pool,
+                f.actors.ctx.config.public_host(),
+                &f.user_ref
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+        let received = f.received();
+        assert!(
+            matches!(
+                received.as_slice(),
+                [
+                    ClientWsUpdate::MembershipUpserted(_),
+                    ClientWsUpdate::ReadPositionsUpdated(positions),
+                ] if *positions == expected
+            ),
+            "{received:#?}"
+        );
+        // A role change isn't a new start.
+        f.actors
+            .upsert_membership(
+                join(ServerRole::Admin),
+                None,
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.received().as_slice(),
+            [ClientWsUpdate::MembershipUpserted(_)]
+        ));
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        f.cleanup_user(&owner).await;
         f.cleanup().await;
     }
 

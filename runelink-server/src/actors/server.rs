@@ -93,7 +93,7 @@ impl OwnerActor for ServerActor {
     {
         let owner = TextChannelOwner::Server(server_id);
         let mut tx = begin_checked(ctx, owner, state, &auth).await?;
-        let outcome = apply(ctx, server_id, &mut tx, op).await?;
+        let outcome = apply(ctx, server_id, state, &mut tx, op).await?;
         Ok((tx, outcome))
     }
 }
@@ -101,6 +101,7 @@ impl OwnerActor for ServerActor {
 async fn apply(
     ctx: &ActorCtx,
     server_id: ServerId,
+    state: &OwnerState,
     conn: &mut PgConnection,
     op: ServerOp,
 ) -> ApiResult<Outcome<ServerOutput>> {
@@ -196,6 +197,7 @@ async fn apply(
             Ok(Outcome {
                 output: ServerOutput::Channels(changed),
                 updates,
+                user_updates: Vec::new(),
                 changes: Vec::new(),
             })
         }
@@ -243,17 +245,30 @@ async fn apply(
                 )
                 .await?;
             }
+            let user_ref = new_membership.user_ref.clone();
+            let joined = !state.members.contains_key(&user_ref);
             let membership =
                 upsert_membership(ctx, conn, &new_membership).await?;
             let change = Change::AddMember(
                 membership.user.as_ref(),
                 membership.role.into(),
             );
-            Ok(Outcome::new(
+            let outcome = Outcome::new(
                 ServerOutput::Membership(Box::new(membership.clone())),
                 membership_upserted(membership),
             )
-            .with_change(change))
+            .with_change(change);
+            if !joined {
+                return Ok(outcome);
+            }
+            outcome
+                .with_seeded_read_positions(
+                    ctx,
+                    conn,
+                    TextChannelOwner::Server(server_id),
+                    user_ref,
+                )
+                .await
         }
 
         ServerOp::DeleteMembership(user_ref) => {
@@ -346,6 +361,7 @@ async fn create(
     Ok(Outcome {
         output: ServerOutput::Server(server),
         updates,
+        user_updates: Vec::new(),
         changes,
     })
 }

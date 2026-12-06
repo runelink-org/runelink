@@ -207,6 +207,7 @@ async fn apply(
             Ok(Outcome {
                 output: DmChannelOutput::DmChannel(dm_channel.clone()),
                 updates: vec![dm_channel_upserted(dm_channel)],
+                user_updates: Vec::new(),
                 changes,
             })
         }
@@ -238,14 +239,26 @@ async fn apply(
                 )
                 .await?;
             }
+            let joined = !state.members.contains_key(&user_ref);
             let membership =
                 upsert_member(ctx, conn, dm_channel_id, &user_ref, role)
                     .await?;
-            Ok(Outcome::new(
+            let outcome = Outcome::new(
                 DmChannelOutput::Membership(Box::new(membership.clone())),
                 membership_upserted(membership),
             )
-            .with_change(Change::AddMember(user_ref, role.into())))
+            .with_change(Change::AddMember(user_ref.clone(), role.into()));
+            if !joined {
+                return Ok(outcome);
+            }
+            outcome
+                .with_seeded_read_positions(
+                    ctx,
+                    conn,
+                    TextChannelOwner::DmChannel(dm_channel_id),
+                    user_ref,
+                )
+                .await
         }
 
         DmChannelOp::DeleteMember(user_ref) => {

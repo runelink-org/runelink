@@ -27,6 +27,7 @@ use crate::{
         ChannelTyping, ChosenPresenceStatus, OwnedChannelTyping,
         RelayedPresenceStatus, TypingSnapshot, UserPresenceStatus, UserTyping,
     },
+    read_position::{OwnedReadPosition, ReadPosition, ReadPositionSummary},
     server::{
         FullServerMembership, NewServer, NewServerMembership,
         NewServerMembershipFull, Server, ServerId, ServerMember,
@@ -161,6 +162,10 @@ pub enum ClientWsRequest {
     MessagesCreate {
         text_channel_ref: TextChannelRef,
         new_message: NewMessage,
+        /// Also moves the author's read position to the new message, which
+        /// otherwise stays where it was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mark_read: bool,
     },
     MessagesGetByTextChannel {
         text_channel_ref: TextChannelRef,
@@ -199,6 +204,20 @@ pub enum ClientWsRequest {
     DmMembershipsDelete {
         dm_channel_ref: DmChannelRef,
         user_ref: UserRef,
+    },
+    /// The authenticated user's read positions in every text channel of the
+    /// servers and DM channels they are in. Channels on hosts that can't be
+    /// reached are left out.
+    ReadPositionsGetAll,
+    /// The authenticated user's read position in a text channel.
+    ReadPositionsGetByTextChannel {
+        text_channel_ref: TextChannelRef,
+    },
+    /// Moves the authenticated user's read position in a message's text
+    /// channel to the message, unless it is already past it. Replies with the
+    /// position it ends up at.
+    ReadPositionsSet {
+        message_ref: MessageRef,
     },
     /// Chooses the authenticated user's presence status.
     PresenceStatusUpdate {
@@ -272,6 +291,11 @@ impl ClientWsRequest {
             | Self::DmMembershipsDelete { .. } => {
                 Capability::DmMembershipsWrite
             }
+            Self::ReadPositionsGetAll
+            | Self::ReadPositionsGetByTextChannel { .. } => {
+                Capability::ReadPositionsRead
+            }
+            Self::ReadPositionsSet { .. } => Capability::ReadPositionsWrite,
             Self::PresenceStatusUpdate { .. } => Capability::PresenceStatus,
             Self::PresenceTypingUpdate { .. } => Capability::PresenceTyping,
         }
@@ -391,6 +415,15 @@ impl ClientWsRequest {
             Self::DmMembershipsDelete { .. } => {
                 matches!(reply, Reply::DmMembershipsDelete)
             }
+            Self::ReadPositionsGetAll => {
+                matches!(reply, Reply::ReadPositionsGetAll(_))
+            }
+            Self::ReadPositionsGetByTextChannel { .. } => {
+                matches!(reply, Reply::ReadPositionsGetByTextChannel(_))
+            }
+            Self::ReadPositionsSet { .. } => {
+                matches!(reply, Reply::ReadPositionsSet(_))
+            }
             Self::PresenceStatusUpdate { .. } => {
                 matches!(reply, Reply::PresenceStatusUpdate)
             }
@@ -447,6 +480,9 @@ pub enum ClientWsReply {
     DmMembershipsGetMembersByDmChannel(Vec<DmChannelMember>),
     DmMembershipsUpsert(FullDmChannelMembership),
     DmMembershipsDelete,
+    ReadPositionsGetAll(Vec<ReadPositionSummary>),
+    ReadPositionsGetByTextChannel(ReadPositionSummary),
+    ReadPositionsSet(ReadPosition),
     PresenceStatusUpdate,
     PresenceTypingUpdate,
 }
@@ -561,6 +597,19 @@ pub enum FederationWsRequest {
     /// sending host, for it to keep before the DM channel's host announces
     /// them. Its reply confirms that it did.
     DmMembershipsCache(Vec<DmChannelMembership>),
+    /// The delegated user's read position at a message on this host, with
+    /// what owns its text channel.
+    ReadPositionsLocate {
+        message_id: MessageId,
+    },
+    /// Summaries of the delegated user's read positions, which their home
+    /// host gives, in the text channels of this host's servers and DM
+    /// channels that they are in, or only in `text_channel_id`.
+    ReadPositionsGetSummaries {
+        read_positions: Vec<ReadPosition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_channel_id: Option<TextChannelId>,
+    },
     /// The presence statuses of the users who share a server or DM channel
     /// on this host with the delegated user, leaving out offline users, or of
     /// those who share one of the given servers or DM channels, including
@@ -620,6 +669,10 @@ impl FederationWsRequest {
             Self::DmMembershipsUpsert { .. }
             | Self::DmMembershipsDelete { .. }
             | Self::DmMembershipsCache(_) => Capability::DmMembershipsWrite,
+            Self::ReadPositionsLocate { .. }
+            | Self::ReadPositionsGetSummaries { .. } => {
+                Capability::ReadPositionsRead
+            }
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
             Self::PresenceTypingGet => Capability::PresenceTyping,
         }
@@ -664,6 +717,8 @@ pub enum FederationWsReply {
     DmMembershipsUpsert(FullDmChannelMembership),
     DmMembershipsDelete,
     DmMembershipsCache,
+    ReadPositionsLocate(OwnedReadPosition),
+    ReadPositionsGetSummaries(Vec<ReadPositionSummary>),
     PresenceStatusesGet(Vec<UserPresenceStatus>),
     PresenceTypingGet(TypingSnapshot),
 }
@@ -709,6 +764,12 @@ impl FederationWsReply {
             Self::DmMembershipsUpsert(membership) => {
                 membership.dm_channel.host == *host
             }
+            Self::ReadPositionsLocate(owned) => {
+                owned.read_position.text_channel_ref.host == *host
+            }
+            Self::ReadPositionsGetSummaries(summaries) => summaries
+                .iter()
+                .all(|summary| summary.text_channel_ref.host == *host),
             // Peers answer for their own users only.
             Self::UsersGetByRef(user) => user.host == *host,
             // Peers answer for their own users and channels.
@@ -778,6 +839,11 @@ pub enum ClientWsUpdate {
     /// authenticated user is in, which may include that user. Channels with
     /// no update have no one typing.
     PresenceTypingUpdated(ChannelTyping),
+    /// Read positions of the authenticated user's that moved, including
+    /// those they start with in the text channels of a server or DM channel
+    /// they join. Updates and replies may arrive out of order, so clients
+    /// keep the later position.
+    ReadPositionsUpdated(Vec<ReadPosition>),
 }
 
 impl ClientWsUpdate {
@@ -808,6 +874,7 @@ impl ClientWsUpdate {
                 Capability::PresenceStatus
             }
             Self::PresenceTypingUpdated(_) => Capability::PresenceTyping,
+            Self::ReadPositionsUpdated(_) => Capability::ReadPositionsEvents,
         }
     }
 }
@@ -860,12 +927,22 @@ pub enum FederationWsUpdate {
     /// Who is typing in a text channel of a server or DM channel on the
     /// sending host, for its members on the receiving host.
     PresenceTypingRelayed(OwnedChannelTyping),
+    /// The read positions that a user on the receiving host starts with in
+    /// the text channels of a server or DM channel on the sending host, which
+    /// they just joined: each channel's latest message.
+    ///
+    /// Like the membership update it follows, it is sent once, so a home host
+    /// that misses it has no positions stored there.
+    ReadPositionsSeeded {
+        user_ref: UserRef,
+        read_positions: Vec<OwnedReadPosition>,
+    },
 }
 
 impl FederationWsUpdate {
     /// The host that owns what the update is about, which is the only host
     /// that may send it, or `None` for updates any host may send about what
-    /// it relays.
+    /// it relays, and for those whose parts the receiving host checks.
     pub fn owner(&self) -> Option<&Host> {
         Some(match self {
             Self::MembershipUpserted(membership) => &membership.server.host,
@@ -894,7 +971,10 @@ impl FederationWsUpdate {
             Self::PresenceTypingRelayed(channel) => {
                 &channel.typing.text_channel_ref.host
             }
-            Self::PresenceStatusesRelayed(_) => return None,
+            // Every position must be on the sending host, which the
+            // receiving host checks.
+            Self::ReadPositionsSeeded { .. }
+            | Self::PresenceStatusesRelayed(_) => return None,
         })
     }
 
@@ -923,6 +1003,7 @@ impl FederationWsUpdate {
             Self::PresenceTypingUpdated(_) | Self::PresenceTypingRelayed(_) => {
                 Capability::PresenceTyping
             }
+            Self::ReadPositionsSeeded { .. } => Capability::ReadPositionsEvents,
         }
     }
 }
@@ -1063,6 +1144,26 @@ mod tests {
         }
     }
 
+    /// A read position in a DM channel on `host`.
+    fn read_position(host: &Host) -> OwnedReadPosition {
+        OwnedReadPosition {
+            owner: TextChannelOwner::DmChannel(
+                crate::dm_channel::DmChannelId::new(),
+            ),
+            channel_id: None,
+            read_position: crate::read_position::ReadPosition {
+                text_channel_ref: TextChannelRef::new(
+                    host.clone(),
+                    TextChannelId::new(),
+                ),
+                message: crate::read_position::MessagePosition {
+                    id: MessageId::new(),
+                    created_at: OffsetDateTime::UNIX_EPOCH,
+                },
+            },
+        }
+    }
+
     /// A membership of a server on `server_host` by a user on `user_host`.
     fn membership(
         server_host: &Host,
@@ -1141,6 +1242,59 @@ mod tests {
             })
             .owner(),
             Some(&b)
+        );
+    }
+
+    #[test]
+    fn read_positions_have_stable_wire_shapes() {
+        let message_id = MessageId::new();
+        let id = message_id.as_uuid().to_string();
+        assert_eq!(
+            serde_json::to_value(ClientWsRequest::ReadPositionsGetAll).unwrap(),
+            serde_json::json!({ "type": "read_positions_get_all" })
+        );
+        assert_eq!(
+            serde_json::to_value(ClientWsRequest::ReadPositionsSet {
+                message_ref: crate::message::MessageRef::new(
+                    host("a.example"),
+                    message_id,
+                ),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "type": "read_positions_set",
+                "data": { "message_ref": { "host": "a.example", "id": id } }
+            })
+        );
+        let text_channel_ref =
+            TextChannelRef::new(host("a.example"), TextChannelId::new());
+        let new_message = crate::message::NewMessage {
+            author: UserRef::parse_subject("alice@a.example").unwrap(),
+            body: "hi".into(),
+            reply_to: None,
+            metadata: None,
+            idempotency_key: None,
+        };
+        let create = |mark_read| ClientWsRequest::MessagesCreate {
+            text_channel_ref: text_channel_ref.clone(),
+            new_message: new_message.clone(),
+            mark_read,
+        };
+        // Left out unless set, and off when missing
+        let plain = serde_json::to_value(create(false)).unwrap();
+        assert!(plain["data"].get("mark_read").is_none());
+        assert_eq!(
+            serde_json::from_value::<ClientWsRequest>(plain).unwrap(),
+            create(false)
+        );
+        assert_eq!(
+            serde_json::to_value(create(true)).unwrap()["data"]["mark_read"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            serde_json::to_value(ClientWsUpdate::ReadPositionsUpdated(vec![]))
+                .unwrap(),
+            serde_json::json!({ "type": "read_positions_updated", "data": [] })
         );
     }
 
@@ -1545,6 +1699,30 @@ mod tests {
         );
         assert!(FederationWsReply::UsersGetByRef(user(&a)).is_owned_by(&a));
         assert!(!FederationWsReply::UsersGetByRef(user(&b)).is_owned_by(&a));
+        assert!(
+            FederationWsReply::ReadPositionsLocate(read_position(&a))
+                .is_owned_by(&a)
+        );
+        assert!(
+            !FederationWsReply::ReadPositionsLocate(read_position(&b))
+                .is_owned_by(&a)
+        );
+        let summary = |host: &Host| ReadPositionSummary {
+            text_channel_ref: TextChannelRef::new(
+                host.clone(),
+                TextChannelId::new(),
+            ),
+            read_message: None,
+            latest_message: None,
+            unread_count: 0,
+        };
+        assert!(
+            !FederationWsReply::ReadPositionsGetSummaries(vec![
+                summary(&a),
+                summary(&b),
+            ])
+            .is_owned_by(&a)
+        );
         // A typing snapshot names only the replying host's users and channels.
         let typing = |user_host: &Host, channel_host: &Host| {
             FederationWsReply::PresenceTypingGet(TypingSnapshot {

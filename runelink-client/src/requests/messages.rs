@@ -10,17 +10,24 @@ use crate::error::Result;
 
 use super::{delete_authed, fetch_json_authed, post_json_authed};
 
+/// Send a message. With `mark_read`, the author's home host also tries to
+/// move their read position to it, which only logs a failure, and may finish
+/// after replying for a message on another host.
 pub async fn create(
     client: &Client,
     api_url: &str,
     access_token: &str,
     text_channel_ref: &TextChannelRef,
     new_message: &NewMessage,
+    mark_read: bool,
 ) -> Result<Message> {
-    let url = format!(
+    let mut url = format!(
         "{api_url}/text_channels/{}/{}/messages",
         text_channel_ref.host, text_channel_ref.id
     );
+    if mark_read {
+        url.push_str("?mark_read=true");
+    }
     info!("creating message: {url}");
     post_json_authed::<NewMessage, Message>(
         client,

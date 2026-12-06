@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH channels AS (\n            SELECT c.text_channel_id AS id\n            FROM server_users u\n            JOIN server_channels c ON c.server_id = u.server_id\n            WHERE u.user_name = $1 AND u.user_host = $2\n                AND c.text_channel_id IS NOT NULL\n            UNION ALL\n            SELECT d.text_channel_id\n            FROM dm_channel_members u\n            JOIN dm_channels d ON d.id = u.dm_channel_id\n            WHERE u.user_name = $1 AND u.user_host = $2\n        )\n        SELECT c.id AS \"text_channel_id!\",\n            p.message_id AS \"read_message_id?\",\n            p.message_created_at AS \"read_message_created_at?\",\n            latest.id AS \"latest_message_id?\",\n            latest.created_at AS \"latest_message_created_at?\",\n            (\n                SELECT count(*)\n                FROM (\n                    SELECT 1\n                    FROM messages m\n                    WHERE m.text_channel_id = c.id AND m.deleted_at IS NULL\n                        AND (m.author_name, m.author_host)\n                            IS DISTINCT FROM ($1, $2)\n                        -- Without a position, every message is unread. One\n                        -- bound either way lets the index find the range.\n                        AND (m.created_at, m.id) > (\n                            COALESCE(p.message_created_at, '-infinity'),\n                            COALESCE(p.message_id, '00000000-0000-0000-0000-000000000000')\n                        )\n                    LIMIT $6\n                ) unread\n            ) AS \"unread_count!\"\n        FROM channels c\n        LEFT JOIN UNNEST($3::UUID[], $4::UUID[], $5::TIMESTAMPTZ[])\n            AS p (text_channel_id, message_id, message_created_at)\n            ON p.text_channel_id = c.id\n        LEFT JOIN LATERAL (\n            SELECT id, created_at\n            FROM messages\n            WHERE text_channel_id = c.id\n            ORDER BY created_at DESC, id DESC\n            LIMIT 1\n        ) latest ON TRUE\n        WHERE $7::UUID IS NULL OR c.id = $7\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "read_message_id?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "read_message_created_at?",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "latest_message_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "latest_message_created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "unread_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "UuidArray",
+        "UuidArray",
+        "TimestamptzArray",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "156aa7f262ba16123e826ef1c5f74e1b8c608941540f3afae73f8b97ee499c93"
+}

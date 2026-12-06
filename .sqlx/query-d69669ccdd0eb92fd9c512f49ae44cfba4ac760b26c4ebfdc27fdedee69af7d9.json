@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO remote_read_positions (\n            user_name, user_host, text_channel_host, text_channel_id,\n            server_id, channel_id, dm_channel_id, message_id,\n            message_created_at\n        )\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n        ON CONFLICT (\n            user_name, user_host, text_channel_host, text_channel_id\n        ) DO UPDATE\n            SET message_id = EXCLUDED.message_id,\n                message_created_at = EXCLUDED.message_created_at\n            WHERE (\n                remote_read_positions.message_created_at,\n                remote_read_positions.message_id\n            ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d69669ccdd0eb92fd9c512f49ae44cfba4ac760b26c4ebfdc27fdedee69af7d9"
+}

@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH channels AS (\n            SELECT id AS channel_id, text_channel_id\n            FROM server_channels\n            WHERE server_id = $1 AND text_channel_id IS NOT NULL\n            UNION ALL\n            SELECT NULL, text_channel_id\n            FROM dm_channels\n            WHERE id = $2\n        )\n        SELECT c.channel_id AS \"channel_id?\",\n            c.text_channel_id AS \"text_channel_id!\", m.id, m.created_at\n        FROM channels c\n        CROSS JOIN LATERAL (\n            SELECT id, created_at\n            FROM messages\n            WHERE text_channel_id = c.text_channel_id\n            ORDER BY created_at DESC, id DESC\n            LIMIT 1\n        ) m\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "channel_id?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "e065d7b65a16db9c072e1cb68b753d4b15dac21654e23472926e4463fd0eacfc"
+}

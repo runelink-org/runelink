@@ -16,11 +16,21 @@ use crate::{
     state::AppState,
 };
 
+/// Options for creating a message that aren't part of it.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateQuery {
+    /// Also moves the author's read position to the new message.
+    #[serde(default)]
+    mark_read: bool,
+}
+
 /// POST /text_channels/{host}/{id}/messages
 pub async fn create(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(text_channel_ref): Path<TextChannelRef>,
+    Query(query): Query<CreateQuery>,
     Json(new_message): Json<NewMessage>,
 ) -> ApiResult<impl IntoResponse> {
     debug!(
@@ -45,6 +55,9 @@ pub async fn create(
         &new_message,
     )
     .await?;
+    if query.mark_read {
+        ops::read_positions::mark_sent(&state, &session, &message).await;
+    }
     Ok((StatusCode::CREATED, Json(message)))
 }
 

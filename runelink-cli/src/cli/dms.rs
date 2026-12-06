@@ -263,7 +263,7 @@ async fn fetch_dm_channel_name(
 
 /// A DM channel's name for lists and prompts, with its optional owning host
 /// and ID. Its raw ID is its text channel's.
-async fn dm_channel_label(
+pub(super) async fn dm_channel_label(
     ctx: &mut CliContext<'_>,
     dm_channel: &DmChannel,
 ) -> Result<String, CliError> {
@@ -353,7 +353,7 @@ async fn resolve_dm_channel_ref(
     Ok(membership.dm_channel.to_ref())
 }
 
-async fn fetch_memberships(
+pub(super) async fn fetch_memberships(
     ctx: &mut CliContext<'_>,
 ) -> Result<Vec<DmChannelMembership>, CliError> {
     let account = ctx.account.ok_or(CliError::MissingAccount)?;

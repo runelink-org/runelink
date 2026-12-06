@@ -524,6 +524,7 @@ pub(super) async fn handle_client_request(
         ClientWsRequest::MessagesCreate {
             text_channel_ref,
             new_message,
+            mark_read,
         } => {
             let requirement = ops::messages::auth::create(
                 state,
@@ -539,6 +540,9 @@ pub(super) async fn handle_client_request(
                 &new_message,
             )
             .await?;
+            if mark_read {
+                ops::read_positions::mark_sent(state, &session, &message).await;
+            }
             Ok(ClientWsReply::MessagesCreate(message))
         }
 
@@ -599,6 +603,43 @@ pub(super) async fn handle_client_request(
             let message =
                 ops::messages::delete(state, &session, target).await?;
             Ok(ClientWsReply::MessagesDelete(message))
+        }
+
+        ClientWsRequest::ReadPositionsGetAll => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::read_positions::auth::get(),
+            )
+            .await?;
+            let summaries =
+                ops::read_positions::get_all(state, &session).await?;
+            Ok(ClientWsReply::ReadPositionsGetAll(summaries))
+        }
+
+        ClientWsRequest::ReadPositionsGetByTextChannel { text_channel_ref } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::read_positions::auth::get(),
+            )
+            .await?;
+            let summary = ops::read_positions::get_by_text_channel(
+                state,
+                &session,
+                &text_channel_ref,
+            )
+            .await?;
+            Ok(ClientWsReply::ReadPositionsGetByTextChannel(summary))
+        }
+
+        ClientWsRequest::ReadPositionsSet { message_ref } => {
+            let requirement =
+                ops::read_positions::auth::set(state, &message_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let position =
+                ops::read_positions::set(state, &session, &message_ref).await?;
+            Ok(ClientWsReply::ReadPositionsSet(position))
         }
 
         ClientWsRequest::PresenceStatusUpdate { status } => {

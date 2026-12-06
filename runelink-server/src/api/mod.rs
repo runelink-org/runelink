@@ -11,6 +11,7 @@ mod channels;
 mod dm_channels;
 mod memberships;
 mod messages;
+mod read_positions;
 mod servers;
 mod users;
 
@@ -53,9 +54,15 @@ pub fn router() -> Router<AppState> {
                 .delete(messages::delete)
                 .patch(messages::update),
         )
+        .route("/messages/{host}/{id}/read", post(read_positions::set))
+        .route("/read_positions", get(read_positions::get_all))
         .route(
             "/text_channels/{host}/{id}/messages",
             get(messages::get_by_text_channel).post(messages::create),
+        )
+        .route(
+            "/text_channels/{host}/{id}/read_position",
+            get(read_positions::get_by_text_channel),
         )
         .route("/channels", get(channels::get_all))
         .route(

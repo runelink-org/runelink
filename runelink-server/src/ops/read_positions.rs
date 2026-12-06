@@ -1,0 +1,377 @@
+//! Read positions, which a user's home host keeps for every text channel they
+//! are in, and which only the user sees. The hosts of remote text channels
+//! check positions there and summarize what comes after them.
+
+use std::collections::{HashMap, HashSet};
+
+use futures_util::future::join_all;
+use runelink_types::{
+    channel::{TextChannelId, TextChannelRef},
+    host::Host,
+    message::{Message, MessageRef},
+    read_position::{
+        OwnedReadPosition, ReadPosition, ReadPositionSummary,
+        UNREAD_COUNT_LIMIT,
+    },
+    user::UserRef,
+    ws::{ClientWsUpdate, FederationWsReply, FederationWsRequest},
+};
+
+use super::federation;
+use crate::{
+    auth::Session,
+    config::Locality,
+    error::{ApiError, ApiResult},
+    queries,
+    state::AppState,
+};
+
+/// The session's user, whose read positions it reads and moves.
+fn reader(session: &Session) -> ApiResult<&UserRef> {
+    session.user_ref.as_ref().ok_or_else(|| {
+        ApiError::AuthError("Read positions belong to a user".into())
+    })
+}
+
+/// How far ahead of this host's clock a peer's message may be.
+const MAX_CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
+
+/// Summaries of the session user's read positions in every text channel of
+/// the servers and DM channels they are in. Channels on hosts that can't be
+/// reached are left out.
+pub async fn get_all(
+    state: &AppState,
+    session: &Session,
+) -> ApiResult<Vec<ReadPositionSummary>> {
+    let user_ref = reader(session)?;
+    let local_host = state.config.public_host();
+    let mut by_host = HashMap::<Host, Vec<ReadPosition>>::new();
+    for host in queries::memberships::get_remote_hosts_for_user(
+        &*state.db_pool,
+        user_ref,
+    )
+    .await?
+    {
+        by_host.entry(host).or_default();
+    }
+    let mut local_positions = Vec::new();
+    for position in queries::read_positions::get_by_user(
+        &*state.db_pool,
+        local_host,
+        user_ref,
+    )
+    .await?
+    {
+        match state.config.locality(&position.text_channel_ref.host) {
+            Locality::Local => local_positions.push(position),
+            Locality::Remote(host) => {
+                by_host.entry(host.clone()).or_default().push(position)
+            }
+        }
+    }
+    let mut summaries = queries::read_positions::get_summaries(
+        &*state.db_pool,
+        local_host,
+        user_ref,
+        &local_positions,
+        None,
+    )
+    .await?;
+    let remote = join_all(by_host.into_iter().map(
+        |(host, read_positions)| async move {
+            let result =
+                remote_summaries(state, session, &host, read_positions, None)
+                    .await;
+            (host, result)
+        },
+    ))
+    .await;
+    for (host, result) in remote {
+        match result {
+            Ok(remote) => summaries.extend(remote),
+            Err(error) => log::warn!(
+                "Leaving out read positions on {host}, which failed: {error}"
+            ),
+        }
+    }
+    Ok(summaries)
+}
+
+/// A summary of the session user's read position in a text channel of a
+/// server or DM channel they are in.
+pub async fn get_by_text_channel(
+    state: &AppState,
+    session: &Session,
+    text_channel_ref: &TextChannelRef,
+) -> ApiResult<ReadPositionSummary> {
+    let user_ref = reader(session)?;
+    let read_positions = queries::read_positions::get(
+        &*state.db_pool,
+        state.config.public_host(),
+        user_ref,
+        text_channel_ref,
+    )
+    .await?
+    .into_iter()
+    .collect::<Vec<_>>();
+    let summaries = match state.config.locality(&text_channel_ref.host) {
+        Locality::Local => {
+            queries::read_positions::get_summaries(
+                &*state.db_pool,
+                &text_channel_ref.host,
+                user_ref,
+                &read_positions,
+                Some(text_channel_ref.id),
+            )
+            .await?
+        }
+        Locality::Remote(host) => {
+            remote_summaries(
+                state,
+                session,
+                host,
+                read_positions,
+                Some(text_channel_ref.id),
+            )
+            .await?
+        }
+    };
+    summaries.into_iter().next().ok_or(ApiError::NotFound)
+}
+
+/// Summaries from a remote host, which counts the messages there, with the
+/// read positions this host keeps.
+async fn remote_summaries(
+    state: &AppState,
+    session: &Session,
+    host: &Host,
+    read_positions: Vec<ReadPosition>,
+    text_channel_id: Option<TextChannelId>,
+) -> ApiResult<Vec<ReadPositionSummary>> {
+    let read_messages = read_positions
+        .iter()
+        .map(|position| (position.text_channel_ref.id, position.message))
+        .collect::<HashMap<_, _>>();
+    let mut summaries = federation::request!(
+        state,
+        host,
+        Some(session),
+        FederationWsRequest::ReadPositionsGetSummaries {
+            read_positions,
+            text_channel_id,
+        },
+        FederationWsReply::ReadPositionsGetSummaries(summaries) => summaries
+    )?;
+    let mut seen = HashSet::new();
+    summaries.retain(|summary| {
+        let id = summary.text_channel_ref.id;
+        text_channel_id.is_none_or(|wanted| id == wanted) && seen.insert(id)
+    });
+    for summary in &mut summaries {
+        summary.read_message =
+            read_messages.get(&summary.text_channel_ref.id).copied();
+        summary.unread_count = summary.unread_count.min(UNREAD_COUNT_LIMIT);
+    }
+    Ok(summaries)
+}
+
+/// Move the session user's read position in a message's text channel to the
+/// message, unless it is already past it, and tell their clients if it
+/// moved. Returns where the position ends up.
+pub async fn set(
+    state: &AppState,
+    session: &Session,
+    message_ref: &MessageRef,
+) -> ApiResult<ReadPosition> {
+    let user_ref = reader(session)?;
+    let pool = &*state.db_pool;
+    let (requested, moved) = match state.config.locality(&message_ref.host) {
+        Locality::Local => {
+            let position = queries::read_positions::locate(
+                pool,
+                &message_ref.host,
+                message_ref.id,
+            )
+            .await?;
+            let moved = queries::read_positions::upsert_local(
+                pool, user_ref, &position,
+            )
+            .await?;
+            (position.read_position, moved)
+        }
+        Locality::Remote(host) => {
+            let position = federation::request!(
+                state,
+                host,
+                Some(session),
+                FederationWsRequest::ReadPositionsLocate {
+                    message_id: message_ref.id,
+                },
+                FederationWsReply::ReadPositionsLocate(position) => position
+            )?;
+            check_owned(host, &position)?;
+            if position.read_position.message.id != message_ref.id {
+                return Err(ApiError::Internal(format!(
+                    "{host} located the wrong message"
+                )));
+            }
+            let moved = queries::read_positions::upsert_remote(
+                pool, user_ref, &position,
+            )
+            .await?;
+            (position.read_position, moved)
+        }
+    };
+    if let Some(position) = moved {
+        notify(state, user_ref, vec![position.clone()]).await;
+        return Ok(position);
+    }
+    // Already there or past it
+    queries::read_positions::get(
+        pool,
+        state.config.public_host(),
+        user_ref,
+        &requested.text_channel_ref,
+    )
+    .await?
+    .ok_or(ApiError::NotFound)
+}
+
+/// Move the author's read position to a message they just sent. A remote
+/// message takes another round trip, so it is marked in the background,
+/// which may finish after replying. The message was sent either way, so
+/// failures are only logged.
+pub async fn mark_sent(state: &AppState, session: &Session, message: &Message) {
+    let is_local = state.config.locality(&message.host).is_local();
+    let (state, session) = (state.clone(), session.clone());
+    let message_ref = message.to_ref();
+    let mark = async move {
+        if let Err(error) = set(&state, &session, &message_ref).await {
+            log::warn!(
+                "Failed to mark {message_ref} read after sending it: {error}"
+            );
+        }
+    };
+    if is_local {
+        mark.await;
+    } else {
+        tokio::spawn(mark);
+    }
+}
+
+/// Store the read positions that a home user starts with in the text
+/// channels of a server or DM channel on `host`, which they just joined, and
+/// tell their clients.
+pub async fn store_seeded(
+    state: &AppState,
+    host: &Host,
+    user_ref: &UserRef,
+    read_positions: &[OwnedReadPosition],
+) -> ApiResult<()> {
+    if state.config.locality(&user_ref.host).is_remote() {
+        return Err(ApiError::BadRequest(format!(
+            "{user_ref} isn't a user of this host"
+        )));
+    }
+    for position in read_positions {
+        check_owned(host, position)?;
+    }
+    let mut tx = state.db_pool.begin().await?;
+    let mut moved = Vec::new();
+    for position in read_positions {
+        moved.extend(
+            queries::read_positions::upsert_remote(
+                &mut *tx, user_ref, position,
+            )
+            .await?,
+        );
+    }
+    tx.commit().await?;
+    if !moved.is_empty() {
+        notify(state, user_ref, moved).await;
+    }
+    Ok(())
+}
+
+/// Positions from a peer must be in its own text channels, with an owner that
+/// matches the channel's kind, and not so far ahead that later messages could
+/// never move them.
+fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
+    let read_position = &position.read_position;
+    if read_position.text_channel_ref.host != *host
+        || !position.is_consistent()
+        || read_position.message.created_at
+            > time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW
+    {
+        return Err(ApiError::Internal(format!(
+            "{host} gave an invalid read position"
+        )));
+    }
+    Ok(())
+}
+
+/// Tell the user's clients that their read positions moved.
+async fn notify(
+    state: &AppState,
+    user_ref: &UserRef,
+    moved: Vec<ReadPosition>,
+) {
+    let _ = state
+        .client_ws_manager
+        .send_update_to_users(
+            [user_ref],
+            ClientWsUpdate::ReadPositionsUpdated(moved),
+        )
+        .await;
+}
+
+/// Auth requirements for read position operations.
+pub mod auth {
+    use super::*;
+    use crate::{auth::Requirement as Req, ops::messages};
+
+    /// Users read their own positions, and only in text channels of servers
+    /// and DM channels they are in, which the summaries check.
+    pub fn get() -> Req {
+        Req::Client
+    }
+
+    /// Users move their own positions, to messages of servers and DM channels
+    /// they are in. A remote message's host checks this.
+    pub async fn set(
+        state: &AppState,
+        message_ref: &MessageRef,
+    ) -> ApiResult<Req> {
+        if state.config.locality(&message_ref.host).is_remote() {
+            return Ok(Req::Client);
+        }
+        let location = queries::messages::get_location(
+            &state.db_pool,
+            &message_ref.host,
+            message_ref.id,
+        )
+        .await?;
+        Ok(messages::auth::owner_member(&location.host, location.owner)
+            .client_only())
+    }
+
+    pub mod federated {
+        use runelink_types::message::MessageId;
+
+        use super::*;
+
+        /// Members of the message's server or DM channel.
+        pub async fn locate(
+            state: &AppState,
+            message_id: MessageId,
+        ) -> ApiResult<Req> {
+            messages::auth::federated::get_by_id(state, message_id).await
+        }
+
+        /// Hosts ask on behalf of their users, who get summaries for the
+        /// servers and DM channels they are in.
+        pub fn get_summaries() -> Req {
+            Req::Federation
+        }
+    }
+}

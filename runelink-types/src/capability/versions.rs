@@ -111,7 +111,7 @@ pub mod messages {
     pub const UPDATE_VERSIONS: &[CapabilityVersion] = &[UPDATE_VERSION];
 
     pub const CREATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 4);
+        CapabilityVersion::new(2026, 12, 6);
     pub const DELETE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 11, 27);
     pub const EVENTS_VERSION: CapabilityVersion =
@@ -137,6 +137,21 @@ pub mod presence {
         CapabilityVersion::new(2026, 11, 28);
 
     pub const TYPING_VERSIONS: &[CapabilityVersion] = &[TYPING_VERSION];
+}
+
+pub mod read_positions {
+    use crate::capability::CapabilityVersion;
+
+    pub const EVENTS_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 6);
+    pub const READ_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 6);
+    pub const WRITE_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 6);
+
+    pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
+    pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
+    pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
 }
 
 pub mod servers {
