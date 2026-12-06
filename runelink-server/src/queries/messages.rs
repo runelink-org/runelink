@@ -216,9 +216,9 @@ pub async fn insert(
     })
 }
 
-/// A page of at most `limit` messages in a text channel, newest first, around
-/// the cursor message if given. A cursor message outside the text channel is
-/// a bad request. An `around` page should be read in one snapshot, such as
+/// A page of at most `limit` messages in a text channel, newest first, at the
+/// cursor if given. A cursor message outside the text channel is a bad
+/// request. An `around` page should be read in one snapshot, such as
 /// from `db::begin_snapshot`, so that both of its sides agree.
 pub async fn get_by_text_channel(
     conn: &mut PgConnection,

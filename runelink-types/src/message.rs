@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
     host::Host,
@@ -94,7 +94,8 @@ pub enum MessagePagePosition {
     /// A message in the same text channel, which pages before or after it
     /// leave out.
     Message(MessageId),
-    /// A time, which messages created at it are after.
+    /// A time, which messages created at it are after. Hosts truncate it to
+    /// microseconds.
     Time(OffsetDateTime),
 }
 
@@ -205,6 +206,16 @@ impl TryFrom<MessagePageQueryWire> for MessagePageQuery {
         if cursors.next().is_some() {
             return Err("at most one of `before`, `after`, `around`, \
                 `before_time`, `after_time`, and `around_time` may be set");
+        }
+        // The database stores times in UTC, which may be past an offset
+        // time's year
+        if let Some(cursor) = cursor
+            && let Time(time) = cursor.position()
+            && time.checked_to_offset(UtcOffset::UTC).is_none()
+        {
+            return Err(
+                "cursor times must be within years -9999 to 9999 in UTC",
+            );
         }
         Ok(Self {
             cursor,

@@ -1495,6 +1495,7 @@ mod tests {
             serde_json::json!({ "since": id }),
             serde_json::json!({ "before": id, "after": id }),
             serde_json::json!({ "after": id, "around": id, "limit": 5 }),
+            serde_json::json!({ "after_time": "9999-12-31T23:59:59-00:01" }),
             serde_json::json!({
                 "before": id,
                 "after_time": "2026-01-01T00:00:00Z",
