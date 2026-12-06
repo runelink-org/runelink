@@ -215,7 +215,7 @@ pub mod auth {
     use crate::or;
 
     /// Members of the text channel's server or DM channel.
-    fn owner_member(host: &Host, owner: TextChannelOwner) -> Req {
+    pub(crate) fn owner_member(host: &Host, owner: TextChannelOwner) -> Req {
         match owner {
             TextChannelOwner::Server(server_id) => {
                 Req::ServerMember(ServerRef::new(host.clone(), server_id))

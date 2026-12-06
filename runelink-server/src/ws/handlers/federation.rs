@@ -219,6 +219,12 @@ pub(super) async fn handle_federation_update(
                 },
             )
             .await?;
+            queries::read_positions::delete_remote_by_channel(
+                &*state.db_pool,
+                &server_ref,
+                channel_id,
+            )
+            .await?;
         }
 
         FederationWsUpdate::MessageUpserted { owner, message } => {
@@ -387,6 +393,19 @@ pub(super) async fn handle_federation_update(
             typing,
         }) => {
             state.presence.typing_relayed(owner, typing);
+        }
+
+        FederationWsUpdate::ReadPositionsSeeded {
+            user_ref,
+            read_positions,
+        } => {
+            ops::read_positions::store_seeded(
+                state,
+                sender,
+                &user_ref,
+                &read_positions,
+            )
+            .await?;
         }
     }
     Ok(())
@@ -1032,6 +1051,54 @@ pub(super) async fn handle_federation_request(
                 })?;
             ops::dm_channels::cache(state, &sender, &memberships).await?;
             Ok(FederationWsReply::DmMembershipsCache)
+        }
+
+        FederationWsRequest::ReadPositionsLocate { message_id } => {
+            let requirement =
+                ops::read_positions::auth::federated::locate(state, message_id)
+                    .await?;
+            authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let position = queries::read_positions::locate(
+                &*state.db_pool,
+                state.config.public_host(),
+                message_id,
+            )
+            .await?;
+            Ok(FederationWsReply::ReadPositionsLocate(position))
+        }
+
+        FederationWsRequest::ReadPositionsGetSummaries {
+            read_positions,
+            text_channel_id,
+        } => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::read_positions::auth::federated::get_summaries(),
+            )
+            .await?;
+            let user_ref = session.user_ref.ok_or_else(|| {
+                ApiError::BadRequest(
+                    "Read positions are only summarized for a delegated user"
+                        .into(),
+                )
+            })?;
+            let summaries = queries::read_positions::get_summaries(
+                &*state.db_pool,
+                state.config.public_host(),
+                &user_ref,
+                &read_positions,
+                text_channel_id,
+            )
+            .await?;
+            Ok(FederationWsReply::ReadPositionsGetSummaries(summaries))
         }
 
         FederationWsRequest::PresenceStatusesGet {

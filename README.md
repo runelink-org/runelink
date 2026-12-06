@@ -46,6 +46,7 @@ RuneLink separates **user authentication** from **server-to-server federation**:
 - Only the members of a DM channel can read its messages, not host admins. A one-to-one DM channel can only be owned by the home host of one of its two users.
 - A user's presence status (online, do not disturb, or offline, which invisible users also appear as) is decided only by their home host, which sends it to the hosts of the servers and DM channels the user is in. Those hosts cache it in memory and send it on to the users who share one of their servers or DM channels, through those users' home hosts.
 - Typing indicators take the same path, from a user's home host to the hosts of the channels they are typing in, which send them on to the members of their servers and DM channels.
+- Read positions, the latest message a user has read in each text channel, are kept by their home host and seen only by the user. The hosts of text channels on other hosts are given them only to count unread messages there.
 
 More detailed federation/authentication documentation is planned.
 

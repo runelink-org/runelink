@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO read_positions (\n            user_name, user_host, text_channel_id, server_id, dm_channel_id,\n            message_id, message_created_at\n        )\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        ON CONFLICT (user_name, user_host, text_channel_id) DO UPDATE\n            SET message_id = EXCLUDED.message_id,\n                message_created_at = EXCLUDED.message_created_at\n            WHERE (\n                read_positions.message_created_at, read_positions.message_id\n            ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eccc15f29951c272e3d408a3e62e6278bff2bd04766c1179f126979813dc2a95"
+}

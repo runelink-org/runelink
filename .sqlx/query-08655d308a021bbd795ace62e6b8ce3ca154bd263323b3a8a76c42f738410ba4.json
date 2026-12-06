@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT NULL::TEXT AS \"host?: Host\",\n            text_channel_id AS \"text_channel_id!\",\n            message_id AS \"message_id!\",\n            message_created_at AS \"message_created_at!\"\n        FROM read_positions\n        WHERE user_name = $1 AND user_host = $2\n        UNION ALL\n        SELECT text_channel_host, text_channel_id, message_id,\n            message_created_at\n        FROM remote_read_positions\n        WHERE user_name = $1 AND user_host = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host?: Host",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "message_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "message_created_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "08655d308a021bbd795ace62e6b8ce3ca154bd263323b3a8a76c42f738410ba4"
+}

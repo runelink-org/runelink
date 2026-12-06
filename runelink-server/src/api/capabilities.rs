@@ -10,7 +10,7 @@ use runelink_types::capability::{
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
         NEGOTIATION_VERSION, auth, channels, dm_channels, dm_memberships,
-        memberships, messages, servers, users,
+        memberships, messages, read_positions, servers, users,
     },
 };
 use runelink_types::host::Host;
@@ -201,6 +201,17 @@ fn required_capability(
         (&Method::DELETE, "/messages/{host}/{id}") => {
             required(Capability::MessagesDelete, messages::DELETE_VERSIONS)
         }
+        (&Method::GET, "/read_positions")
+        | (&Method::GET, "/text_channels/{host}/{id}/read_position") => {
+            required(
+                Capability::ReadPositionsRead,
+                read_positions::READ_VERSIONS,
+            )
+        }
+        (&Method::POST, "/messages/{host}/{id}/read") => required(
+            Capability::ReadPositionsWrite,
+            read_positions::WRITE_VERSIONS,
+        ),
         _ => None,
     }
 }

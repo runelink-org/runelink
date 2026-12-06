@@ -23,6 +23,7 @@ use crate::{
 use super::{
     context::CliContext,
     input::unwrap_or_prompt,
+    read_positions::MarkReadArgs,
     select::{
         ServerOrDms, get_channel_selection, get_channel_selection_with_inputs,
         get_server_or_dms_selection,
@@ -48,6 +49,9 @@ pub enum MessageCommands {
     Send(MessageSendArgs),
     /// Delete a message
     Delete(MessageDeleteArgs),
+    /// Mark a message and everything before it read (also `read-position
+    /// set`)
+    MarkRead(MarkReadArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -139,6 +143,12 @@ pub struct MessageSendArgs {
     /// A UUID that keeps retries from sending the message twice
     #[clap(long)]
     pub idempotency_key: Option<MessageIdempotencyKey>,
+    /// Mark the message and everything before it read (the default)
+    #[clap(long, conflicts_with = "no_mark_read")]
+    pub mark_read: bool,
+    /// Leave your read position where it is
+    #[clap(long)]
+    pub no_mark_read: bool,
     #[clap(flatten)]
     pub channel: TextChannelArgs,
 }
@@ -400,6 +410,7 @@ pub async fn handle_message_commands(
                 &access_token,
                 &text_channel,
                 &new_message,
+                !send_args.no_mark_read,
             )
             .await?;
             ctx.output(&message, || {
@@ -429,12 +440,16 @@ pub async fn handle_message_commands(
                 ctx.show_ids.own(delete_args.message_id),
             ));
         }
+
+        MessageCommands::MarkRead(mark_args) => {
+            super::read_positions::mark_read(ctx, mark_args).await?;
+        }
     };
     Ok(())
 }
 
 // Resolve the text channel, prompting for whatever is missing
-async fn resolve_text_channel(
+pub(super) async fn resolve_text_channel(
     ctx: &mut CliContext<'_>,
     args: &TextChannelArgs,
 ) -> Result<TextChannelRef, CliError> {
