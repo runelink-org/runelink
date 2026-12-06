@@ -998,7 +998,7 @@ mod tests {
     };
     use crate::{
         channel::ServerChannelContent,
-        message::{MessageContent, MessagePageCursor},
+        message::{MessageContent, MessagePageCursor, MessagePagePosition},
     };
     use time::OffsetDateTime;
 
@@ -1398,11 +1398,18 @@ mod tests {
     #[test]
     fn message_pages_are_flat_and_optional() {
         let text_channel_id = TextChannelId::new();
+        use MessagePageCursor::*;
+        use MessagePagePosition::*;
         let id = MessageId::new();
-        for (field, cursor) in [
-            ("before", MessagePageCursor::Before(id)),
-            ("after", MessagePageCursor::After(id)),
-            ("around", MessagePageCursor::Around(id)),
+        let message = id.as_uuid().to_string();
+        let time = OffsetDateTime::from_unix_timestamp(1_767_225_600).unwrap();
+        for (field, cursor, value) in [
+            ("before", Before(Message(id)), message.as_str()),
+            ("after", After(Message(id)), &message),
+            ("around", Around(Message(id)), &message),
+            ("before_time", Before(Time(time)), "2026-01-01T00:00:00Z"),
+            ("after_time", After(Time(time)), "2026-01-01T00:00:00Z"),
+            ("around_time", Around(Time(time)), "2026-01-01T00:00:00Z"),
         ] {
             let request = FederationWsRequest::MessagesGetByTextChannel {
                 text_channel_id,
@@ -1415,7 +1422,7 @@ mod tests {
                 "type": "messages_get_by_text_channel",
                 "data": {
                     "text_channel_id": text_channel_id.as_uuid().to_string(),
-                    field: id.as_uuid().to_string(),
+                    field: value,
                     "limit": 20
                 }
             });
@@ -1488,6 +1495,11 @@ mod tests {
             serde_json::json!({ "since": id }),
             serde_json::json!({ "before": id, "after": id }),
             serde_json::json!({ "after": id, "around": id, "limit": 5 }),
+            serde_json::json!({
+                "before": id,
+                "after_time": "2026-01-01T00:00:00Z",
+            }),
+            serde_json::json!({ "around_time": id }),
         ] {
             assert!(client(page.clone()).is_err(), "{page}");
             assert!(federation(page.clone()).is_err(), "{page}");

@@ -83,7 +83,8 @@ pub async fn get_by_text_channel(
             let host = state.config.public_host();
             let id = text_channel_ref.id;
             // Both sides of an `around` page are read in one snapshot, so
-            // that they agree. Other pages read only one side.
+            // that they agree. Other pages read one side, and at most check
+            // whether the other has any messages.
             if let Some(MessagePageCursor::Around(_)) = page.cursor {
                 let mut tx = db::begin_snapshot(&state.db_pool).await?;
                 queries::messages::get_by_text_channel(

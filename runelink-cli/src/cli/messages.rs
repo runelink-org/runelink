@@ -1,3 +1,4 @@
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -7,8 +8,8 @@ use runelink_types::{
     dm_channel::DmChannelId,
     message::{
         Message, MessageContent, MessageId, MessageIdempotencyKey,
-        MessagePageCursor, MessagePageQuery, MessageRef, MessageReplyPreview,
-        NewMessage,
+        MessagePageCursor, MessagePagePosition, MessagePageQuery, MessageRef,
+        MessageReplyPreview, NewMessage,
     },
     server::ServerId,
     user::User,
@@ -55,16 +56,29 @@ pub struct MessageListArgs {
     /// messages that are left out.
     #[clap(long)]
     pub include_deleted: bool,
-    /// List only messages before this one, to page back through the channel
-    #[clap(long)]
+    /// List only messages before the message with this ID, to page back
+    /// through the channel
+    #[clap(long, group = "cursor", value_name = "MESSAGE_ID")]
     pub before: Option<MessageId>,
-    /// List only messages after this one, to page forward through the channel
-    #[clap(long, conflicts_with_all = ["before", "around"])]
+    /// List only messages after the message with this ID, to page forward
+    /// through the channel
+    #[clap(long, group = "cursor", value_name = "MESSAGE_ID")]
     pub after: Option<MessageId>,
-    /// List this message with the messages around it, half before and half
-    /// after
-    #[clap(long, conflicts_with = "before")]
+    /// List the message with this ID and the messages around it, half before
+    /// and half after
+    #[clap(long, group = "cursor", value_name = "MESSAGE_ID")]
     pub around: Option<MessageId>,
+    /// List only messages sent before this time (RFC 3339, such as
+    /// 2026-12-01T09:00:00Z)
+    #[clap(long, group = "cursor", value_name = "TIME", value_parser = parse_time)]
+    pub before_time: Option<OffsetDateTime>,
+    /// List only messages sent at or after this time (RFC 3339)
+    #[clap(long, group = "cursor", value_name = "TIME", value_parser = parse_time)]
+    pub after_time: Option<OffsetDateTime>,
+    /// List the messages around this time, half before and half after (RFC
+    /// 3339)
+    #[clap(long, group = "cursor", value_name = "TIME", value_parser = parse_time)]
+    pub around_time: Option<OffsetDateTime>,
     /// The most messages to list, including deleted messages that are left
     /// out. Without it, the host picks how many.
     #[clap(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -75,6 +89,31 @@ pub struct MessageListArgs {
     pub more: bool,
     #[clap(flatten)]
     pub channel: TextChannelArgs,
+}
+
+impl MessageListArgs {
+    /// The cursor flag given, which clap allows at most one of
+    fn cursor(&self) -> Option<MessagePageCursor> {
+        use MessagePageCursor::*;
+        use MessagePagePosition::*;
+        [
+            self.before.map(|id| Before(Message(id))),
+            self.after.map(|id| After(Message(id))),
+            self.around.map(|id| Around(Message(id))),
+            self.before_time.map(|time| Before(Time(time))),
+            self.after_time.map(|time| After(Time(time))),
+            self.around_time.map(|time| Around(Time(time))),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+}
+
+fn parse_time(value: &str) -> Result<OffsetDateTime, String> {
+    OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
+        "expected an RFC 3339 time, such as 2026-12-01T09:00:00Z".into()
+    })
 }
 
 #[derive(clap::Args, Debug)]
@@ -91,8 +130,8 @@ pub struct MessageGetArgs {
 pub struct MessageSendArgs {
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataArgs,
-    /// The message to reply to, within the same text channel
-    #[clap(long)]
+    /// The ID of the message to reply to, within the same text channel
+    #[clap(long, value_name = "MESSAGE_ID")]
     pub reply_to: Option<MessageId>,
     /// The body of the message
     #[clap(long)]
@@ -211,11 +250,7 @@ pub async fn handle_message_commands(
                 &access_token,
                 &text_channel,
                 MessagePageQuery {
-                    cursor: list_args
-                        .before
-                        .map(MessagePageCursor::Before)
-                        .or(list_args.after.map(MessagePageCursor::After))
-                        .or(list_args.around.map(MessagePageCursor::Around)),
+                    cursor: list_args.cursor(),
                     limit: list_args.more.then_some(100).or(list_args.limit),
                 },
             )
