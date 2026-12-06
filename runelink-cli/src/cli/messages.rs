@@ -40,7 +40,7 @@ pub enum MessageCommands {
     /// Edit an existing message
     Edit(MessageEditArgs),
     /// List the newest messages in a text channel, or those before, after, or
-    /// around a message
+    /// around a message or time
     List(MessageListArgs),
     /// Get a message by ID
     Get(MessageGetArgs),

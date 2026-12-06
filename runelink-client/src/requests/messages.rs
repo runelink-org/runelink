@@ -43,19 +43,7 @@ pub async fn fetch_by_text_channel(
         "{api_url}/text_channels/{}/{}/messages",
         text_channel_ref.host, text_channel_ref.id
     );
-    // From the page's wire fields, encoded, since a time's offset has a `+`
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    if let serde_json::Value::Object(fields) = serde_json::to_value(page)? {
-        for (name, value) in fields {
-            match value {
-                serde_json::Value::String(value) => {
-                    query.append_pair(&name, &value)
-                }
-                value => query.append_pair(&name, &value.to_string()),
-            };
-        }
-    }
-    let query = query.finish();
+    let query = page_query(page);
     if !query.is_empty() {
         url = format!("{url}?{query}");
     }
@@ -67,6 +55,12 @@ pub async fn fetch_by_text_channel(
         Capability::MessagesRead,
     )
     .await
+}
+
+/// The page's wire fields, encoded, since a time's offset has a `+`.
+fn page_query(page: MessagePageQuery) -> String {
+    serde_urlencoded::to_string(page)
+        .expect("message page queries serialize to a query string")
 }
 
 pub async fn fetch_by_id(
@@ -116,4 +110,30 @@ pub async fn update(
         Capability::MessagesUpdate,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use runelink_types::message::{MessagePageCursor, MessagePagePosition};
+    use time::{OffsetDateTime, UtcOffset};
+
+    use super::*;
+
+    #[test]
+    fn page_queries_encode_times() {
+        let time = OffsetDateTime::from_unix_timestamp(1_767_225_600)
+            .unwrap()
+            .to_offset(UtcOffset::from_hms(9, 0, 0).unwrap());
+        let page = MessagePageQuery {
+            cursor: Some(MessagePageCursor::After(MessagePagePosition::Time(
+                time,
+            ))),
+            limit: Some(5),
+        };
+        assert_eq!(
+            page_query(page),
+            "after_time=2026-01-01T09%3A00%3A00%2B09%3A00&limit=5"
+        );
+        assert_eq!(page_query(MessagePageQuery::default()), "");
+    }
 }

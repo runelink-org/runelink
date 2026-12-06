@@ -175,6 +175,7 @@ mod tests {
             format!("after={id}&since={id}"),
             format!("before={id}&after={id}"),
             format!("before={id}&before_time=2026-01-01T00:00:00Z"),
+            "before_time=9999-12-31T23%3A59%3A59-01%3A00".into(),
         ] {
             assert!(parse(query.clone()).is_err(), "{query}");
         }
