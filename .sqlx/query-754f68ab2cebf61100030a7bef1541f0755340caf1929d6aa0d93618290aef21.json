@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT host AS \"host: Host\", created_at\n        FROM read_position_backfills\n        WHERE user_name = $1 AND user_host = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host: Host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "read_position_backfills",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "read_position_backfills",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "754f68ab2cebf61100030a7bef1541f0755340caf1929d6aa0d93618290aef21"
+}

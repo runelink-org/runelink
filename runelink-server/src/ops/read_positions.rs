@@ -54,6 +54,9 @@ pub async fn get_all(
     {
         by_host.entry(host).or_default();
     }
+    let failed =
+        backfill(state, session, user_ref, |host| by_host.contains_key(host))
+            .await?;
     let mut local_positions = Vec::new();
     for position in queries::read_positions::get_by_user(
         &*state.db_pool,
@@ -68,6 +71,12 @@ pub async fn get_all(
                 by_host.entry(host.clone()).or_default().push(position)
             }
         }
+    }
+    for (host, error) in failed {
+        log::warn!(
+            "Leaving out read positions on {host}, which failed to start: {error}"
+        );
+        by_host.remove(&host);
     }
     let mut summaries = queries::read_positions::get_summaries(
         &*state.db_pool,
@@ -105,6 +114,13 @@ pub async fn get_by_text_channel(
     text_channel_ref: &TextChannelRef,
 ) -> ApiResult<ReadPositionSummary> {
     let user_ref = reader(session)?;
+    let failed = backfill(state, session, user_ref, |host| {
+        *host == text_channel_ref.host
+    })
+    .await?;
+    if let Some((_, error)) = failed.into_iter().next() {
+        return Err(error);
+    }
     let read_positions = queries::read_positions::get(
         &*state.db_pool,
         state.config.public_host(),
@@ -137,6 +153,75 @@ pub async fn get_by_text_channel(
         }
     };
     summaries.into_iter().next().ok_or(ApiError::NotFound)
+}
+
+/// Start the session user's positions at the latest message, as of when this
+/// host started keeping read positions, in text channels on the hosts that
+/// `is_wanted` picks, out of those the user was in servers or DM channels of
+/// then. Only those hosts know the messages. Returns the hosts that failed,
+/// which are asked again next time.
+async fn backfill(
+    state: &AppState,
+    session: &Session,
+    user_ref: &UserRef,
+    is_wanted: impl Fn(&Host) -> bool,
+) -> ApiResult<Vec<(Host, ApiError)>> {
+    let backfills =
+        queries::read_positions::get_backfills(&*state.db_pool, user_ref)
+            .await?;
+    let failed = join_all(
+        backfills
+            .into_iter()
+            .filter(|(host, _)| is_wanted(host))
+            .map(|(host, before)| async move {
+                backfill_host(state, session, user_ref, &host, before)
+                    .await
+                    .err()
+                    .map(|error| (host, error))
+            }),
+    )
+    .await;
+    Ok(failed.into_iter().flatten().collect())
+}
+
+/// Clients aren't told, since the read that starts these gives them.
+async fn backfill_host(
+    state: &AppState,
+    session: &Session,
+    user_ref: &UserRef,
+    host: &Host,
+    before: time::OffsetDateTime,
+) -> ApiResult<()> {
+    let latest = federation::request!(
+        state,
+        host,
+        Some(session),
+        FederationWsRequest::ReadPositionsGetLatest { before },
+        FederationWsReply::ReadPositionsGetLatest(positions) => positions
+    )?;
+    for position in &latest {
+        check_owned(host, position)?;
+        if position.read_position.message.created_at > before {
+            return Err(ApiError::Internal(format!(
+                "{host} gave read positions after {before}"
+            )));
+        }
+    }
+    for position in &latest {
+        // The membership may have just gone
+        match queries::read_positions::upsert_remote(
+            &*state.db_pool,
+            user_ref,
+            position,
+        )
+        .await
+        {
+            Ok(_) | Err(ApiError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    queries::read_positions::delete_backfill(&*state.db_pool, user_ref, host)
+        .await
 }
 
 /// Summaries from a remote host, which counts the messages there, with the
@@ -300,6 +385,7 @@ fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
     let read_position = &position.read_position;
     if read_position.text_channel_ref.host != *host
         || !position.is_consistent()
+        || !is_storable(read_position.message.created_at)
         || read_position.message.created_at
             > time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW
     {
@@ -308,6 +394,12 @@ fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether the database can store a time, which it does in UTC, where a time
+/// with an offset may be past the years it allows.
+pub fn is_storable(time: time::OffsetDateTime) -> bool {
+    time.checked_to_offset(time::UtcOffset::UTC).is_some()
 }
 
 /// Tell the user's clients that their read positions moved.
@@ -368,9 +460,9 @@ pub mod auth {
             messages::auth::federated::get_by_id(state, message_id).await
         }
 
-        /// Hosts ask on behalf of their users, who get summaries for the
-        /// servers and DM channels they are in.
-        pub fn get_summaries() -> Req {
+        /// Hosts ask on behalf of their users, who get summaries and latest
+        /// messages for the servers and DM channels they are in.
+        pub fn get_for_member() -> Req {
             Req::Federation
         }
     }

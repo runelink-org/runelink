@@ -1081,7 +1081,7 @@ pub(super) async fn handle_federation_request(
                 state,
                 conn_id,
                 delegated_user_ref,
-                ops::read_positions::auth::federated::get_summaries(),
+                ops::read_positions::auth::federated::get_for_member(),
             )
             .await?;
             let user_ref = session.user_ref.ok_or_else(|| {
@@ -1090,6 +1090,15 @@ pub(super) async fn handle_federation_request(
                         .into(),
                 )
             })?;
+            if !read_positions.iter().all(|position| {
+                ops::read_positions::is_storable(position.message.created_at)
+            }) {
+                return Err(ApiError::BadRequest(
+                    "Read position times must be within years -9999 to 9999 \
+                    in UTC"
+                        .into(),
+                ));
+            }
             let summaries = queries::read_positions::get_summaries(
                 &*state.db_pool,
                 state.config.public_host(),
@@ -1099,6 +1108,35 @@ pub(super) async fn handle_federation_request(
             )
             .await?;
             Ok(FederationWsReply::ReadPositionsGetSummaries(summaries))
+        }
+
+        FederationWsRequest::ReadPositionsGetLatest { before } => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::read_positions::auth::federated::get_for_member(),
+            )
+            .await?;
+            let user_ref = session.user_ref.ok_or_else(|| {
+                ApiError::BadRequest(
+                    "Latest messages are only given for a delegated user"
+                        .into(),
+                )
+            })?;
+            if !ops::read_positions::is_storable(before) {
+                return Err(ApiError::BadRequest(
+                    "`before` must be within years -9999 to 9999 in UTC".into(),
+                ));
+            }
+            let positions = queries::read_positions::latest_by_member(
+                &*state.db_pool,
+                state.config.public_host(),
+                &user_ref,
+                before,
+            )
+            .await?;
+            Ok(FederationWsReply::ReadPositionsGetLatest(positions))
         }
 
         FederationWsRequest::PresenceStatusesGet {

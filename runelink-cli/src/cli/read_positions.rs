@@ -168,8 +168,9 @@ fn unread_label(count: u32) -> String {
     match count {
         0 => "no unread messages".into(),
         1 => "1 unread message".into(),
+        // Hosts stop counting at the limit, so only fewer are exact
         count if count >= UNREAD_COUNT_LIMIT => {
-            format!("{UNREAD_COUNT_LIMIT}+ unread messages")
+            format!("{}+ unread messages", UNREAD_COUNT_LIMIT - 1)
         }
         count => format!("{count} unread messages"),
     }

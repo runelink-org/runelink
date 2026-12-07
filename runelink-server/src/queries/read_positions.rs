@@ -115,6 +115,112 @@ pub async fn latest(
         .collect())
 }
 
+/// The latest message up to `before` in each text channel of the servers and
+/// DM channels on this host that a user is in, which their home host starts
+/// their positions at once.
+pub async fn latest_by_member(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+    user_ref: &UserRef,
+    before: OffsetDateTime,
+) -> ApiResult<Vec<OwnedReadPosition>> {
+    let rows = sqlx::query!(
+        r#"
+        WITH channels AS (
+            SELECT c.server_id, NULL::UUID AS dm_channel_id,
+                c.id AS channel_id, c.text_channel_id
+            FROM server_users u
+            JOIN server_channels c ON c.server_id = u.server_id
+            WHERE u.user_name = $1 AND u.user_host = $2
+                AND c.text_channel_id IS NOT NULL
+            UNION ALL
+            SELECT NULL, d.id, NULL, d.text_channel_id
+            FROM dm_channel_members u
+            JOIN dm_channels d ON d.id = u.dm_channel_id
+            WHERE u.user_name = $1 AND u.user_host = $2
+        )
+        SELECT c.server_id AS "server_id?", c.dm_channel_id AS "dm_channel_id?",
+            c.channel_id AS "channel_id?",
+            c.text_channel_id AS "text_channel_id!", m.id, m.created_at
+        FROM channels c
+        CROSS JOIN LATERAL (
+            SELECT id, created_at
+            FROM messages
+            WHERE text_channel_id = c.text_channel_id AND created_at <= $3
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+        ) m
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        before,
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OwnedReadPosition {
+                owner: channels::owner(row.server_id, row.dm_channel_id)?,
+                channel_id: row.channel_id.map(Into::into),
+                read_position: ReadPosition {
+                    text_channel_ref: TextChannelRef::new(
+                        host.clone(),
+                        row.text_channel_id.into(),
+                    ),
+                    message: MessagePosition {
+                        id: row.id.into(),
+                        created_at: row.created_at,
+                    },
+                },
+            })
+        })
+        .collect()
+}
+
+/// Hosts that a home user was in servers or DM channels of when this host
+/// started keeping read positions, whose positions there haven't started
+/// yet, with when it started.
+pub async fn get_backfills(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+) -> ApiResult<Vec<(Host, OffsetDateTime)>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT host AS "host: Host", created_at
+        FROM read_position_backfills
+        WHERE user_name = $1 AND user_host = $2
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.host, row.created_at))
+        .collect())
+}
+
+/// Note that a home user's positions on `host` have started.
+pub async fn delete_backfill(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    host: &Host,
+) -> ApiResult<()> {
+    sqlx::query!(
+        r#"
+        DELETE FROM read_position_backfills
+        WHERE user_name = $1 AND user_host = $2 AND host = $3
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        host.as_str(),
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// Move a home user's read position in a text channel on this host forward
 /// to `position`, which `locate` or `latest` found here. Returns the new
 /// position, or `None` if it was already there or past it.
@@ -544,6 +650,15 @@ mod tests {
                 .unwrap();
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].read_position.message.id, last);
+        // A member's latest messages can stop at a time, one second into 2026.
+        let before =
+            OffsetDateTime::from_unix_timestamp(1_767_225_601).unwrap();
+        let as_of = latest_by_member(&pool, host, &reader, before)
+            .await
+            .unwrap();
+        assert_eq!(as_of.len(), 1);
+        assert!(as_of[0].is_consistent());
+        assert_eq!(as_of[0].read_position.message.id, second);
 
         let at_second = locate(&pool, host, second).await.unwrap();
         assert!(at_second.is_consistent());

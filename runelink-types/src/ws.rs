@@ -3,6 +3,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use crate::{
     auth::{
@@ -610,6 +611,14 @@ pub enum FederationWsRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_channel_id: Option<TextChannelId>,
     },
+    /// The latest message up to `before` in each text channel of this host's
+    /// servers and DM channels that the delegated user is in, as read
+    /// positions, which their home host asks for once to start the positions
+    /// of users who joined before it kept them.
+    ReadPositionsGetLatest {
+        #[serde(with = "time::serde::rfc3339")]
+        before: OffsetDateTime,
+    },
     /// The presence statuses of the users who share a server or DM channel
     /// on this host with the delegated user, leaving out offline users, or of
     /// those who share one of the given servers or DM channels, including
@@ -670,7 +679,8 @@ impl FederationWsRequest {
             | Self::DmMembershipsDelete { .. }
             | Self::DmMembershipsCache(_) => Capability::DmMembershipsWrite,
             Self::ReadPositionsLocate { .. }
-            | Self::ReadPositionsGetSummaries { .. } => {
+            | Self::ReadPositionsGetSummaries { .. }
+            | Self::ReadPositionsGetLatest { .. } => {
                 Capability::ReadPositionsRead
             }
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
@@ -719,6 +729,7 @@ pub enum FederationWsReply {
     DmMembershipsCache,
     ReadPositionsLocate(OwnedReadPosition),
     ReadPositionsGetSummaries(Vec<ReadPositionSummary>),
+    ReadPositionsGetLatest(Vec<OwnedReadPosition>),
     PresenceStatusesGet(Vec<UserPresenceStatus>),
     PresenceTypingGet(TypingSnapshot),
 }
@@ -770,6 +781,11 @@ impl FederationWsReply {
             Self::ReadPositionsGetSummaries(summaries) => summaries
                 .iter()
                 .all(|summary| summary.text_channel_ref.host == *host),
+            Self::ReadPositionsGetLatest(positions) => {
+                positions.iter().all(|owned| {
+                    owned.read_position.text_channel_ref.host == *host
+                })
+            }
             // Peers answer for their own users only.
             Self::UsersGetByRef(user) => user.host == *host,
             // Peers answer for their own users and channels.
@@ -1296,6 +1312,18 @@ mod tests {
                 .unwrap(),
             serde_json::json!({ "type": "read_positions_updated", "data": [] })
         );
+        let get_latest = FederationWsRequest::ReadPositionsGetLatest {
+            before: OffsetDateTime::UNIX_EPOCH,
+        };
+        let wire = serde_json::json!({
+            "type": "read_positions_get_latest",
+            "data": { "before": "1970-01-01T00:00:00Z" }
+        });
+        assert_eq!(serde_json::to_value(&get_latest).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<FederationWsRequest>(wire).unwrap(),
+            get_latest
+        );
     }
 
     #[test]
@@ -1706,6 +1734,13 @@ mod tests {
         assert!(
             !FederationWsReply::ReadPositionsLocate(read_position(&b))
                 .is_owned_by(&a)
+        );
+        assert!(
+            !FederationWsReply::ReadPositionsGetLatest(vec![
+                read_position(&a),
+                read_position(&b),
+            ])
+            .is_owned_by(&a)
         );
         let summary = |host: &Host| ReadPositionSummary {
             text_channel_ref: TextChannelRef::new(
