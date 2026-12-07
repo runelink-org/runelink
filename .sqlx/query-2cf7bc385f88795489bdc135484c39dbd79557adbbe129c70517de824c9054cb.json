@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH channels AS (\n            SELECT c.server_id, NULL::UUID AS dm_channel_id,\n                c.id AS channel_id, c.text_channel_id\n            FROM server_users u\n            JOIN server_channels c ON c.server_id = u.server_id\n            WHERE u.user_name = $1 AND u.user_host = $2\n                AND c.text_channel_id IS NOT NULL\n            UNION ALL\n            SELECT NULL, d.id, NULL, d.text_channel_id\n            FROM dm_channel_members u\n            JOIN dm_channels d ON d.id = u.dm_channel_id\n            WHERE u.user_name = $1 AND u.user_host = $2\n        )\n        SELECT c.server_id AS \"server_id?\", c.dm_channel_id AS \"dm_channel_id?\",\n            c.channel_id AS \"channel_id?\",\n            c.text_channel_id AS \"text_channel_id!\", m.id, m.created_at\n        FROM channels c\n        CROSS JOIN LATERAL (\n            SELECT id, created_at\n            FROM messages\n            WHERE text_channel_id = c.text_channel_id AND created_at <= $3\n            ORDER BY created_at DESC, id DESC\n            LIMIT 1\n        ) m\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "dm_channel_id?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "channel_id?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "2cf7bc385f88795489bdc135484c39dbd79557adbbe129c70517de824c9054cb"
+}

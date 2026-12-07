@@ -81,9 +81,35 @@ CREATE TRIGGER remote_read_positions_set_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
 
+-- Hosts that users on this host are in servers or DM channels of, which they
+-- ask once for the latest message in each text channel there as of now, to
+-- start at it.
+CREATE TABLE read_position_backfills (
+    user_name TEXT NOT NULL,
+    user_host TEXT NOT NULL,
+    host TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_name, user_host, host),
+    CONSTRAINT read_position_backfills_user_fkey
+        FOREIGN KEY (user_name, user_host)
+        REFERENCES local_accounts (user_name, user_host)
+        ON DELETE CASCADE
+);
+
+INSERT INTO read_position_backfills (user_name, user_host, host)
+SELECT m.user_name, m.user_host, m.host
+FROM (
+    SELECT user_name, user_host, remote_server_host AS host
+    FROM user_remote_server_memberships
+    UNION
+    SELECT user_name, user_host, remote_dm_channel_host
+    FROM user_remote_dm_channel_memberships
+) m
+JOIN local_accounts a
+    ON a.user_name = m.user_name AND a.user_host = m.user_host;
+
 -- Existing members of servers and DM channels on this host start at each text
--- channel's latest message, as new members do. Positions in text channels on
--- other hosts start when their users join there next.
+-- channel's latest message, as new members do.
 INSERT INTO read_positions (
     user_name, user_host, text_channel_id, server_id, dm_channel_id,
     message_id, message_created_at
