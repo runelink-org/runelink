@@ -51,7 +51,8 @@ pub struct ReadStateListArgs {
     /// Only list servers' channels
     #[clap(long)]
     pub server: bool,
-    /// Only list a server's channels
+    /// Only list a server's channels. Without --host, it's found among the
+    /// servers you're in.
     #[clap(long)]
     pub server_id: Option<ServerId>,
     /// Only list the channels and DMs on a host, such as that of --server-id
@@ -75,7 +76,7 @@ pub async fn handle_read_state_commands(
 ) -> Result<(), CliError> {
     match &args.command {
         ReadStateCommands::List(list_args) => {
-            ctx.account.ok_or(CliError::MissingAccount)?;
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
             let mut summaries = requests::read_positions::fetch_all(
@@ -105,10 +106,27 @@ pub async fn handle_read_state_commands(
             };
             let server_text_channels = match list_args.server_id {
                 Some(server_id) => {
-                    let server_ref = ServerRef::new(
-                        ctx.resource_host(list_args.host.as_deref())?,
-                        server_id,
-                    );
+                    let server_ref = match list_args.host.as_deref() {
+                        Some(host) => ServerRef::new(
+                            ctx.resource_host(Some(host))?,
+                            server_id,
+                        ),
+                        // Whichever host it's on
+                        None => requests::memberships::fetch_by_user(
+                            ctx.client,
+                            &api_url,
+                            account.user_ref.clone(),
+                        )
+                        .await?
+                        .into_iter()
+                        .map(|membership| membership.server.to_ref())
+                        .find(|server_ref| server_ref.id == server_id)
+                        .ok_or_else(|| {
+                            CliError::NotFound(format!(
+                                "You aren't in a server with ID {server_id}."
+                            ))
+                        })?,
+                    };
                     let server = requests::servers::fetch_with_channels(
                         ctx.client,
                         &api_url,
