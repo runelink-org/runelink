@@ -19,7 +19,7 @@ pub mod input;
 pub mod members;
 pub mod messages;
 pub mod metadata;
-pub mod read_positions;
+pub mod read_states;
 pub mod select;
 pub mod servers;
 pub mod users;
@@ -81,7 +81,7 @@ pub enum Commands {
     /// Manage messages
     Message(messages::MessageArgs),
     /// See and set where you've read up to in channels and DMs
-    ReadPosition(read_positions::ReadPositionArgs),
+    ReadState(read_states::ReadStateArgs),
     /// Manage servers
     Server(servers::ServerArgs),
     /// Manage users
@@ -196,8 +196,8 @@ pub async fn handle_cli(
         Commands::Message(args) => {
             messages::handle_message_commands(ctx, args).await?;
         }
-        Commands::ReadPosition(args) => {
-            read_positions::handle_read_position_commands(ctx, args).await?;
+        Commands::ReadState(args) => {
+            read_states::handle_read_state_commands(ctx, args).await?;
         }
         Commands::Server(args) => {
             servers::handle_server_commands(ctx, args).await?;
