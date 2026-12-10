@@ -23,7 +23,7 @@ use crate::{
 use super::{
     context::CliContext,
     input::unwrap_or_prompt,
-    read_positions::MarkReadArgs,
+    read_states::MarkReadArgs,
     select::{
         ServerOrDms, get_channel_selection, get_channel_selection_with_inputs,
         get_server_or_dms_selection,
@@ -49,8 +49,7 @@ pub enum MessageCommands {
     Send(MessageSendArgs),
     /// Delete a message
     Delete(MessageDeleteArgs),
-    /// Mark a message and everything before it read (also `read-position
-    /// set`)
+    /// Mark a message and everything before it read (also `read-state set`)
     MarkRead(MarkReadArgs),
 }
 
@@ -442,7 +441,7 @@ pub async fn handle_message_commands(
         }
 
         MessageCommands::MarkRead(mark_args) => {
-            super::read_positions::mark_read(ctx, mark_args).await?;
+            super::read_states::mark_read(ctx, mark_args).await?;
         }
     };
     Ok(())
