@@ -127,14 +127,14 @@ pub enum ShowIds {
     Hide,
     Ids,
     /// The IDs of underlying resources, such as a channel's text channel.
-    /// A resource without one, such as a server, is shown with its own ID,
-    /// and a category, which has none, without an ID.
+    /// A resource without one, such as a server or category, is shown with
+    /// its own ID.
     Raw,
 }
 
 impl ShowIds {
     /// The ID to show for a resource with `id`, and `raw_id` for its
-    /// underlying resource.
+    /// underlying resource, if it has one.
     pub fn pick(
         self,
         id: impl Display,
@@ -143,7 +143,10 @@ impl ShowIds {
         match self {
             ShowIds::Hide => None,
             ShowIds::Ids => Some(id.to_string()),
-            ShowIds::Raw => raw_id.map(|raw_id| raw_id.to_string()),
+            ShowIds::Raw => Some(match raw_id {
+                Some(raw_id) => raw_id.to_string(),
+                None => id.to_string(),
+            }),
         }
     }
 
