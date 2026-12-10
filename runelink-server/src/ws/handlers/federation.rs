@@ -229,6 +229,7 @@ pub(super) async fn handle_federation_update(
 
         FederationWsUpdate::MessageUpserted { owner, message } => {
             let host = message.host.clone();
+            let latest = (message.text_channel_id, message.created_at);
             let update = ClientWsUpdate::MessageUpserted(message);
             match owner {
                 TextChannelOwner::Server(server_id) => {
@@ -240,6 +241,12 @@ pub(super) async fn handle_federation_update(
                     .await?;
                 }
                 TextChannelOwner::DmChannel(dm_channel_id) => {
+                    ops::read_positions::note_remote_latest_messages(
+                        state,
+                        &host,
+                        [latest],
+                    )
+                    .await;
                     fanout_remote_dm_channel_update(
                         state,
                         &DmChannelRef::new(host, dm_channel_id),

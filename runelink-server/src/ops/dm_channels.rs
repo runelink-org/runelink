@@ -367,8 +367,7 @@ pub async fn update(
     }
 }
 
-/// The DM channels a local user is in, on any host, most recently created
-/// first.
+/// The DM channels a local user is in, on any host, latest message first.
 pub async fn get_by_user(
     state: &AppState,
     user_ref: &UserRef,
