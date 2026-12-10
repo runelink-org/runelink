@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cached_remote_dm_channels d\n        SET latest_message_created_at = latest.created_at\n        FROM UNNEST($2::UUID[], $3::TIMESTAMPTZ[])\n            AS latest (text_channel_id, created_at)\n        WHERE d.host = $1 AND d.text_channel_id = latest.text_channel_id\n            AND (d.latest_message_created_at IS NULL\n                OR d.latest_message_created_at < latest.created_at)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "UuidArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3081820a9d9736aeae31947c2b94a1069948dd8e6802e204f7b25aafae9bc730"
+}

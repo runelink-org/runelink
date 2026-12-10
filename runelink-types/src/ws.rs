@@ -192,7 +192,8 @@ pub enum ClientWsRequest {
         dm_channel_ref: DmChannelRef,
         dm_channel_update: DmChannelUpdate,
     },
-    /// The DM channels a user is in, which only they may list.
+    /// The DM channels a user is in, latest message first, which only they
+    /// may list.
     DmMembershipsGetByUser {
         user_ref: UserRef,
     },

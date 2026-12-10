@@ -10,6 +10,7 @@ use runelink_types::{
 };
 use sqlx::{PgConnection, PgExecutor, types::Json};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::{
     db::DbPool,
@@ -392,7 +393,7 @@ pub async fn get_local_ids_for_user(
 }
 
 /// The DM channels a local user is in, on this host and announced by others,
-/// most recently created first.
+/// latest message first. Those without one go by when they were created.
 pub async fn get_by_user(
     pool: &DbPool,
     host: &Host,
@@ -409,9 +410,17 @@ pub async fn get_by_user(
             m.role AS "role!: DmChannelRole",
             m.created_at AS "joined_at!",
             m.updated_at AS "member_updated_at!",
-            NULL::TIMESTAMPTZ AS synced_at
+            NULL::TIMESTAMPTZ AS synced_at,
+            COALESCE(latest.created_at, d.created_at) AS "latest_at!"
         FROM dm_channels d
         JOIN dm_channel_members m ON m.dm_channel_id = d.id
+        LEFT JOIN LATERAL (
+            SELECT created_at
+            FROM messages
+            WHERE text_channel_id = d.text_channel_id
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+        ) latest ON TRUE
         WHERE m.user_name = $1 AND m.user_host = $2
 
         UNION ALL
@@ -420,14 +429,15 @@ pub async fn get_by_user(
         SELECT
             d.host, d.id, d.kind, d.title, d.user_refs, d.text_channel_id,
             d.remote_created_at, d.remote_updated_at,
-            m.role, m.remote_created_at, m.remote_updated_at, m.synced_at
+            m.role, m.remote_created_at, m.remote_updated_at, m.synced_at,
+            COALESCE(d.latest_message_created_at, d.remote_created_at)
         FROM cached_remote_dm_channels d
         JOIN user_remote_dm_channel_memberships m
             ON m.remote_dm_channel_host = d.host
                 AND m.remote_dm_channel_id = d.id
         WHERE m.user_name = $1 AND m.user_host = $2 AND m.announced
 
-        ORDER BY 7 DESC -- The DM channel's created_at
+        ORDER BY 13 DESC, 1, 2 -- latest_at, then host and ID
         "#,
         user_ref.name,
         user_ref.host.as_str(),
@@ -633,6 +643,37 @@ pub async fn delete_remote_membership(
     Ok(announced)
 }
 
+/// Move each cached remote DM channel on `host` forward to the latest message
+/// time given for its text channel, which may each appear at most once. Text
+/// channels of servers are ignored.
+pub async fn note_remote_latest_messages(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+    latest: &[(TextChannelId, OffsetDateTime)],
+) -> ApiResult<()> {
+    let (text_channel_ids, times): (Vec<Uuid>, Vec<OffsetDateTime>) = latest
+        .iter()
+        .map(|(text_channel_id, time)| (text_channel_id.as_uuid(), *time))
+        .unzip();
+    sqlx::query!(
+        r#"
+        UPDATE cached_remote_dm_channels d
+        SET latest_message_created_at = latest.created_at
+        FROM UNNEST($2::UUID[], $3::TIMESTAMPTZ[])
+            AS latest (text_channel_id, created_at)
+        WHERE d.host = $1 AND d.text_channel_id = latest.text_channel_id
+            AND (d.latest_message_created_at IS NULL
+                OR d.latest_message_created_at < latest.created_at)
+        "#,
+        host.as_str(),
+        &text_channel_ids,
+        &times,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 /// The local users whose memberships of a remote DM channel are announced.
 pub async fn get_remote_members(
     pool: &DbPool,
@@ -673,6 +714,74 @@ mod tests {
             .unwrap();
         sqlx::query("BEGIN").execute(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn remote_dm_channels_list_by_latest_message() {
+        let pool = test_pool().await;
+        let local = Host::parse("dm-test.local.example").unwrap();
+        let remote = Host::parse("dm-test.remote.example").unwrap();
+        let ana = UserRef::new("ana".into(), local.clone());
+        sqlx::query("INSERT INTO users (name, host) VALUES ($1, $2)")
+            .bind(&ana.name)
+            .bind(ana.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let now = crate::db::now();
+        let [older, newer] = [0, 1].map(|seconds| {
+            let created_at = now + time::Duration::seconds(seconds);
+            DmChannel {
+                id: DmChannelId::new(),
+                host: remote.clone(),
+                content: DmChannelContent::Group { title: None },
+                text_channel_id: TextChannelId::new(),
+                created_at,
+                updated_at: created_at,
+            }
+        });
+        for dm_channel in [&older, &newer] {
+            upsert_remote(&pool, dm_channel).await.unwrap();
+            let membership = DmChannelMembership {
+                dm_channel: dm_channel.clone(),
+                user_ref: ana.clone(),
+                role: DmChannelRole::Member,
+                joined_at: now,
+                updated_at: now,
+                synced_at: None,
+            };
+            upsert_remote_membership(&pool, &membership, true)
+                .await
+                .unwrap();
+        }
+        let listed = async || {
+            get_by_user(&pool, &local, &ana)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|membership| membership.dm_channel.id)
+                .collect::<Vec<_>>()
+        };
+
+        // Without messages, the newer DM channel comes first.
+        assert_eq!(listed().await, [newer.id, older.id]);
+
+        // A message in the older one moves it ahead, and an earlier one, as
+        // from a summary fetched before it, doesn't move it back.
+        for seconds in [10, 0] {
+            note_remote_latest_messages(
+                &pool,
+                &remote,
+                &[(
+                    older.text_channel_id,
+                    now + time::Duration::seconds(seconds),
+                )],
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed().await, [older.id, newer.id]);
+        }
     }
 
     #[tokio::test]

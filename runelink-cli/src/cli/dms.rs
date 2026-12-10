@@ -32,7 +32,7 @@ pub struct DmArgs {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum DmCommands {
-    /// List your DM channels, most recent first
+    /// List your DM channels, latest message first
     List,
     /// Start a one-to-one DM channel, or a group with --group
     Create(DmCreateArgs),

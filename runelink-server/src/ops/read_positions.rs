@@ -257,7 +257,46 @@ async fn remote_summaries(
             read_messages.get(&summary.text_channel_ref.id).copied();
         summary.unread_count = summary.unread_count.min(UNREAD_COUNT_LIMIT);
     }
+    // Catches up on latest messages that weren't relayed, such as while the
+    // host was disconnected
+    note_remote_latest_messages(
+        state,
+        host,
+        summaries.iter().filter_map(|summary| {
+            let message = summary.latest_message?;
+            Some((summary.text_channel_ref.id, message.created_at))
+        }),
+    )
+    .await;
     Ok(summaries)
+}
+
+/// Note when the latest messages in text channels on a peer were created, so
+/// that its DM channels are listed by them. Times that can't be stored, or are
+/// so far ahead that later messages could never pass them, are ignored. A
+/// failure is only logged, as the next message or summary catches up.
+pub async fn note_remote_latest_messages(
+    state: &AppState,
+    host: &Host,
+    latest: impl IntoIterator<Item = (TextChannelId, time::OffsetDateTime)>,
+) {
+    let max = time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW;
+    let latest = latest
+        .into_iter()
+        .filter(|(_, time)| is_storable(*time) && *time <= max)
+        .collect::<Vec<_>>();
+    if latest.is_empty() {
+        return;
+    }
+    if let Err(error) = queries::dm_channels::note_remote_latest_messages(
+        &*state.db_pool,
+        host,
+        &latest,
+    )
+    .await
+    {
+        log::warn!("Failed to note the latest messages on {host}: {error}");
+    }
 }
 
 /// Move the session user's read position in a message's text channel to the
