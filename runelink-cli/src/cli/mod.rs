@@ -22,6 +22,7 @@ pub mod metadata;
 pub mod read_states;
 pub mod select;
 pub mod servers;
+pub mod threads;
 pub mod users;
 
 #[derive(clap::Parser, Debug)]
@@ -55,6 +56,10 @@ pub struct Cli {
     /// Hide IDs in lists, prompts, and confirmations (the default)
     #[clap(long, global = true)]
     pub hide_ids: bool,
+    /// Show all threads in lists and prompts, including archived ones and
+    /// those you aren't in
+    #[clap(long, global = true)]
+    pub all_threads: bool,
     /// Print returned data as JSON instead of human-readable text
     #[clap(long, global = true, env = "RUNE_JSON", action = clap::ArgAction::SetTrue, value_parser = FalseyValueParser::new())]
     pub json: bool,
@@ -74,7 +79,7 @@ pub enum Commands {
     Login(account::LoginArgs),
     /// Logout from an account (alias for `account logout`)
     Logout(account::LogoutArgs),
-    /// Manage channels and categories
+    /// Manage channels, categories, and threads
     Channel(channels::ChannelArgs),
     /// Manage direct message (DM) channels
     Dm(dms::DmArgs),
@@ -171,6 +176,7 @@ pub async fn handle_cli(
         strict_input: cli.strict_input,
         show_hosts: cli.show_hosts,
         show_ids,
+        all_threads: cli.all_threads,
         json: cli.json,
     };
     let ctx = &mut ctx_owned;

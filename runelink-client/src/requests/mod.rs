@@ -11,6 +11,7 @@ pub mod memberships;
 pub mod messages;
 pub mod read_positions;
 pub mod servers;
+pub mod threads;
 pub mod users;
 
 pub use generic::*;

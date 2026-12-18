@@ -10,14 +10,12 @@ use runelink_types::{
 };
 
 use crate::{
-    cli::select::tree_order,
+    cli::select::{TreeItem, channel_tree},
     error::CliError,
-    util::{
-        ShowIds, channel_label, format_timestamp, list_label, server_label,
-    },
+    util::{ShowIds, format_timestamp, list_label, server_label},
 };
 
-use super::{context::CliContext, dms, messages::TextChannelArgs};
+use super::{context::CliContext, dms, messages::TextChannelArgs, threads};
 
 #[derive(clap::Args, Debug)]
 pub struct ReadStateArgs {
@@ -134,11 +132,19 @@ pub async fn handle_read_state_commands(
                         &server_ref,
                     )
                     .await?;
+                    let threads =
+                        threads::fetch_threads(ctx, &server.channels, None)
+                            .await?;
                     Some(
                         server
                             .channels
                             .iter()
                             .filter_map(|channel| channel.text_channel_ref())
+                            .chain(
+                                threads
+                                    .iter()
+                                    .map(|thread| thread.text_channel_ref()),
+                            )
                             .collect::<HashSet<_>>(),
                     )
                 }
@@ -186,7 +192,11 @@ pub async fn handle_read_state_commands(
                 &access_token,
                 &text_channel,
             )
-            .await?;
+            .await
+            .map_err(|error| match channel_args.thread_id {
+                Some(_) => threads::not_in_thread(error),
+                None => error.into(),
+            })?;
             ctx.output(&summary, || print_summary(&summary, ctx.show_ids))?;
         }
 
@@ -267,7 +277,8 @@ fn unread_label(count: u32) -> String {
 struct ListGroup {
     /// The server's label, above its indented channels
     heading: Option<String>,
-    /// Its text channels, and a server's categories, in order
+    /// Its text channels, and a server's categories and active threads, in
+    /// order
     entries: Vec<ListEntry>,
 }
 
@@ -325,12 +336,19 @@ async fn list_groups(
         else {
             continue;
         };
-        let entries = tree_order(&server.channels)
+        // Archived ones too, since positions in them are kept
+        let threads = threads::fetch_threads(ctx, &server.channels, None)
+            .await
+            .unwrap_or_default();
+        let entries = channel_tree(&server.channels, &threads)
             .into_iter()
-            .map(|(depth, channel)| ListEntry {
+            .map(|(depth, item)| ListEntry {
                 depth,
-                text_channel_ref: channel.text_channel_ref(),
-                label: channel_label(channel, ctx.show_ids),
+                text_channel_ref: match item {
+                    TreeItem::Channel(channel) => channel.text_channel_ref(),
+                    TreeItem::Thread(thread) => Some(thread.text_channel_ref()),
+                },
+                label: item.label(ctx.show_ids),
             })
             .collect();
         servers.push(ListGroup {
