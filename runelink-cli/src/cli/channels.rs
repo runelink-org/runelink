@@ -2,16 +2,19 @@ use runelink_client::requests;
 use runelink_types::{
     channel::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
-        ServerChannelKind, ServerChannelMove, ServerChannelRef,
+        ServerChannelKind, ServerChannelMove,
     },
+    message::{MessageId, MessageIdempotencyKey},
     server::{ServerId, ServerRef},
+    thread::{ServerThread, ServerThreadId, ServerThreadRef},
 };
+use serde::Serialize;
 
 use crate::{
     cli::select::{
-        ServerSelectionType, get_channel_selection_with_inputs,
-        get_server_selection, indented, select_inline, select_tree_inline,
-        tree_order,
+        Choices, Selection, ServerSelectionType, TreeItem, channel_tree,
+        get_channel_selection_with_inputs, get_server_selection, indented,
+        select_inline, select_tree_inline, tree_order,
     },
     error::CliError,
     util::{
@@ -22,6 +25,7 @@ use crate::{
 use super::{
     context::CliContext,
     input::{read_input, unwrap_or_prompt},
+    threads,
 };
 
 // The word for a server channel of this kind in prompts and output
@@ -89,18 +93,24 @@ pub struct ChannelArgs {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ChannelCommands {
-    /// Edit an existing channel
+    /// Edit a channel, category, or thread, or archive or reopen a thread
     Edit(ChannelEditArgs),
-    /// List all channels and categories
+    /// List channels and categories, with the threads you are in beneath
+    /// their channels
     List(ChannelListArgs),
-    /// Get a channel or category
+    /// Get a channel, category, or thread
     Get(ChannelGetArgs),
-    /// Create a new channel or category
+    /// Create a channel or category, or start a thread from a message
     Create(ChannelCreateArgs),
-    /// Delete a channel or an empty category
+    /// Delete a channel, an empty category, or a thread and its messages
     Delete(ChannelDeleteArgs),
     /// Move a channel or category within its server
     Move(ChannelMoveArgs),
+    /// Join a thread, which adds it to your channel lists and read states.
+    /// Sending a message in a thread also joins it.
+    Join(ThreadSelectArgs),
+    /// Leave a thread
+    Leave(ThreadSelectArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -117,14 +127,19 @@ pub struct ChannelListArgs {
 }
 
 #[derive(clap::Args, Debug)]
-#[clap(group(clap::ArgGroup::new("ids").args(["server_id", "channel_id"])))]
+#[clap(group(
+    clap::ArgGroup::new("ids").args(["server_id", "channel_id", "thread_id"])
+))]
 pub struct ChannelGetArgs {
-    /// The server to select a channel or category from
-    #[clap(long, conflicts_with = "channel_id")]
+    /// The server to select a channel, category, or thread from
+    #[clap(long, conflicts_with_all = ["channel_id", "thread_id"])]
     pub server_id: Option<ServerId>,
     /// The ID of the channel or category
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread_id")]
     pub channel_id: Option<ServerChannelId>,
+    /// The ID of the thread
+    #[clap(long)]
+    pub thread_id: Option<ServerThreadId>,
     /// The host of the server
     #[clap(long, requires = "ids")]
     pub host: Option<String>,
@@ -137,27 +152,47 @@ pub struct ChannelGetArgs {
 pub struct ChannelCreateArgs {
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataArgs,
-    /// The title of the channel or category
+    /// The title of the channel, category, or thread. Without one, a thread
+    /// is shown by the start of its message.
     #[clap(long)]
     pub title: Option<String>,
     /// The description of the channel or category
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread")]
     pub description: Option<String>,
     /// Skip description cli prompt
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread")]
     pub no_description: bool,
     /// Create a text channel
-    #[clap(long, conflicts_with = "category")]
+    #[clap(long, conflicts_with_all = ["category", "thread"])]
     pub text: bool,
     /// Create a category
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread")]
     pub category: bool,
+    /// Start a thread from a message
+    #[clap(long)]
+    pub thread: bool,
     /// The parent category ID
-    #[clap(long, conflicts_with = "root")]
+    #[clap(long, conflicts_with_all = ["root", "thread"])]
     pub parent_id: Option<ServerChannelId>,
     /// Create at the server root
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread")]
     pub root: bool,
+    /// The ID of the channel to start the thread in
+    #[clap(long, requires = "thread", conflicts_with = "server_id")]
+    pub channel_id: Option<ServerChannelId>,
+    /// The ID of the message to start the thread from
+    #[clap(long, requires = "thread")]
+    pub message_id: Option<MessageId>,
+    /// The body of the thread's first message
+    #[clap(long, requires = "thread", conflicts_with = "no_body")]
+    pub body: Option<String>,
+    /// Start the thread without a first message
+    #[clap(long, requires = "thread")]
+    pub no_body: bool,
+    /// A UUID that keeps retries from starting the thread twice, along with
+    /// its first message
+    #[clap(long, requires = "thread", conflicts_with = "no_body")]
+    pub idempotency_key: Option<MessageIdempotencyKey>,
     /// The server ID
     #[clap(long)]
     pub server_id: Option<ServerId>,
@@ -168,12 +203,15 @@ pub struct ChannelCreateArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct ChannelDeleteArgs {
-    /// The server to select a channel or category from
-    #[clap(long, conflicts_with = "channel_id")]
+    /// The server to select a channel, category, or thread from
+    #[clap(long, conflicts_with_all = ["channel_id", "thread_id"])]
     pub server_id: Option<ServerId>,
     /// The ID of the channel or category to delete
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread_id")]
     pub channel_id: Option<ServerChannelId>,
+    /// The ID of the thread to delete
+    #[clap(long)]
+    pub thread_id: Option<ServerThreadId>,
     /// The host of the server
     #[clap(long)]
     pub host: Option<String>,
@@ -201,25 +239,77 @@ pub struct ChannelMoveArgs {
     pub host: Option<String>,
 }
 
+#[derive(clap::Args, Debug)]
+pub struct ThreadSelectArgs {
+    /// The server to select a thread from
+    #[clap(long, conflicts_with = "thread_id")]
+    pub server_id: Option<ServerId>,
+    /// The ID of the thread
+    #[clap(long)]
+    pub thread_id: Option<ServerThreadId>,
+    /// The host of the server
+    #[clap(long)]
+    pub host: Option<String>,
+}
+
+/// A channel as `channel list` prints it as JSON, with the threads shown
+/// beneath it.
+#[derive(Serialize)]
+struct ListedChannel<'a> {
+    #[serde(flatten)]
+    channel: &'a ServerChannel,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    threads: Vec<&'a ServerThread>,
+}
+
 pub async fn handle_channel_commands(
     ctx: &mut CliContext<'_>,
     channel_args: &ChannelArgs,
 ) -> Result<(), CliError> {
     match &channel_args.command {
         ChannelCommands::Edit(edit_args) => {
+            ctx.account.ok_or(CliError::MissingAccount)?;
+            // Offer only what the flags can edit
+            let choices = if edit_args.archive
+                || edit_args.reopen
+                || edit_args.clear_title
+            {
+                // Reopening is for archived threads
+                ctx.all_threads |= edit_args.reopen;
+                Choices::Threads
+            } else if edit_args.description.is_some()
+                || edit_args.clear_description
+            {
+                Choices::Channels
+            } else {
+                Choices::Any
+            };
+            let original = match get_channel_selection_with_inputs(
+                ctx,
+                edit_args.channel_id,
+                edit_args.thread_id,
+                edit_args.server_id,
+                edit_args.host.as_deref(),
+                choices,
+                "--channel-id or --thread-id",
+            )
+            .await?
+            {
+                Selection::Channel(channel) => channel,
+                Selection::Thread(thread) => {
+                    return threads::edit(ctx, &thread, edit_args).await;
+                }
+            };
+            if edit_args.clear_title || edit_args.archive || edit_args.reopen {
+                return Err(CliError::InvalidArgument(
+                    "Only threads can be archived, reopened, or have their \
+                     titles cleared."
+                        .into(),
+                ));
+            }
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
-            let channel_ref = ServerChannelRef::new(
-                ctx.resource_host(edit_args.host.as_deref())?,
-                edit_args.channel_id,
-            );
-            let original = requests::channels::fetch_by_id(
-                ctx.client,
-                &api_url,
-                &access_token,
-                &channel_ref,
-            )
-            .await?;
+            let channel_ref = original.to_ref();
             let update = runelink_types::channel::ServerChannelUpdate {
                 title: edit_args.title.clone(),
                 metadata: edit_args.metadata.patch()?,
@@ -298,50 +388,83 @@ pub async fn handle_channel_commands(
                     .await?
                 }
             };
-            let ordered = tree_order(&channels);
-            let flat: Vec<_> = ordered.iter().map(|(_, c)| c).collect();
-            ctx.output(&flat, || {
+            let joined = threads::joined_text_channels(ctx).await?;
+            let channel_threads =
+                threads::fetch_threads(ctx, &channels, joined.as_ref()).await?;
+            let tree = channel_tree(&channels, &channel_threads);
+            // Threads follow their channels in the tree
+            let mut listed: Vec<ListedChannel> = Vec::new();
+            for (_, item) in &tree {
+                match item {
+                    TreeItem::Channel(channel) => listed.push(ListedChannel {
+                        channel,
+                        threads: Vec::new(),
+                    }),
+                    TreeItem::Thread(thread) => {
+                        if let Some(parent) = listed.last_mut() {
+                            parent.threads.push(thread);
+                        }
+                    }
+                }
+            }
+            ctx.output(&listed, || {
                 if channels.is_empty() {
                     println!(
                         "No channels available.\n\
                         For more information, try `rune channel --help`."
                     )
                 }
-                for (depth, channel) in &ordered {
-                    println!(
-                        "{}",
-                        indented(*depth, channel_label(channel, ctx.show_ids))
-                    );
+                for (depth, item) in &tree {
+                    println!("{}", indented(*depth, item.label(ctx.show_ids)));
                 }
             })?;
         }
 
         ChannelCommands::Get(get_args) => {
             ctx.account.ok_or(CliError::MissingAccount)?;
-            let channel = get_channel_selection_with_inputs(
+            let selection = get_channel_selection_with_inputs(
                 ctx,
                 get_args.channel_id,
+                get_args.thread_id,
                 get_args.server_id,
                 get_args.host.as_deref(),
-                false,
-                "--channel-id or --server-id",
+                Choices::Any,
+                "--channel-id, --thread-id, or --server-id",
             )
             .await?;
+            let server_ref = match &selection {
+                Selection::Channel(channel) => channel.server_ref(),
+                Selection::Thread(thread) => thread.server_ref(),
+            };
             let server = if get_args.show_server && !ctx.json {
                 let api_url = ctx.home_api_url().await?;
                 Some(
                     requests::servers::fetch_by_id(
                         ctx.client,
                         &api_url,
-                        &ServerRef::new(
-                            channel.host.clone(),
-                            channel.server_id,
-                        ),
+                        &server_ref,
                     )
                     .await?,
                 )
             } else {
                 None
+            };
+            let print_server = || {
+                if let Some(server) = &server {
+                    println!("Server: {}", server.title);
+                    println!("Host: {}", server.host);
+                    println!("Server ID: {}", server.id);
+                }
+            };
+            let channel = match selection {
+                Selection::Channel(channel) => channel,
+                Selection::Thread(thread) => {
+                    ctx.output(&thread, || {
+                        threads::print_thread(&thread);
+                        print_server();
+                    })?;
+                    return Ok(());
+                }
             };
             ctx.output(&channel, || {
                 println!("Title: {}", channel.title);
@@ -372,16 +495,15 @@ pub async fn handle_channel_commands(
                 }
                 println!("Created: {}", format_timestamp(channel.created_at));
                 println!("Updated: {}", format_timestamp(channel.updated_at));
-                if let Some(server) = &server {
-                    println!("Server: {}", server.title);
-                    println!("Host: {}", server.host);
-                    println!("Server ID: {}", server.id);
-                }
+                print_server();
             })?;
         }
 
         ChannelCommands::Create(create_args) => {
             ctx.account.ok_or(CliError::MissingAccount)?;
+            if create_args.thread {
+                return threads::create(ctx, create_args, None).await;
+            }
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
             let server_ref = match create_args.server_id {
@@ -396,6 +518,42 @@ pub async fn handle_channel_commands(
                 )
                 .await?
                 .to_ref(),
+            };
+            let kind = match (create_args.text, create_args.category) {
+                (true, _) => ServerChannelKind::Text,
+                (_, true) => ServerChannelKind::Category,
+                _ => {
+                    // Flags for channels and categories rule out threads
+                    let is_channel = create_args.description.is_some()
+                        || create_args.no_description
+                        || create_args.parent_id.is_some()
+                        || create_args.root;
+                    let kinds: &[&str] = if is_channel {
+                        &["Text", "Category"]
+                    } else {
+                        &["Text", "Category", "Thread"]
+                    };
+                    let kind = *select_inline(
+                        kinds,
+                        "Select type",
+                        "--text, --category, or --thread",
+                        |kind| (*kind).to_string(),
+                    )?
+                    .ok_or(CliError::Cancellation)?;
+                    eprintln!();
+                    match kind {
+                        "Text" => ServerChannelKind::Text,
+                        "Category" => ServerChannelKind::Category,
+                        _ => {
+                            return threads::create(
+                                ctx,
+                                create_args,
+                                Some(&server_ref),
+                            )
+                            .await;
+                        }
+                    }
+                }
             };
             let parent_channel_id =
                 match (create_args.parent_id, create_args.root) {
@@ -412,26 +570,6 @@ pub async fn handle_channel_commands(
                         select_parent(&channels, None, ctx.show_ids)?
                     }
                 };
-            let kind = match (create_args.text, create_args.category) {
-                (true, _) => ServerChannelKind::Text,
-                (_, true) => ServerChannelKind::Category,
-                _ => {
-                    let kinds =
-                        [ServerChannelKind::Text, ServerChannelKind::Category];
-                    let kind = *select_inline(
-                        &kinds,
-                        "Select type",
-                        "--text or --category",
-                        |kind| match kind {
-                            ServerChannelKind::Text => "Text".into(),
-                            ServerChannelKind::Category => "Category".into(),
-                        },
-                    )?
-                    .ok_or(CliError::Cancellation)?;
-                    eprintln!();
-                    kind
-                }
-            };
             let kind_label = label(kind);
             let title = unwrap_or_prompt(
                 create_args.title.clone(),
@@ -475,15 +613,22 @@ pub async fn handle_channel_commands(
             let _account = ctx.account.ok_or(CliError::MissingAccount)?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
-            let channel = get_channel_selection_with_inputs(
+            let channel = match get_channel_selection_with_inputs(
                 ctx,
                 delete_args.channel_id,
+                delete_args.thread_id,
                 delete_args.server_id,
                 delete_args.host.as_deref(),
-                false,
-                "--channel-id",
+                Choices::Any,
+                "--channel-id or --thread-id",
             )
-            .await?;
+            .await?
+            {
+                Selection::Channel(channel) => channel,
+                Selection::Thread(thread) => {
+                    return threads::delete(ctx, &thread).await;
+                }
+            };
             requests::channels::delete(
                 ctx.client,
                 &api_url,
@@ -500,15 +645,22 @@ pub async fn handle_channel_commands(
 
         ChannelCommands::Move(move_args) => {
             ctx.account.ok_or(CliError::MissingAccount)?;
-            let channel = get_channel_selection_with_inputs(
-                ctx,
-                move_args.channel_id,
-                move_args.server_id,
-                move_args.host.as_deref(),
-                false,
-                "--channel-id",
-            )
-            .await?;
+            let Selection::Channel(channel) =
+                get_channel_selection_with_inputs(
+                    ctx,
+                    move_args.channel_id,
+                    None,
+                    move_args.server_id,
+                    move_args.host.as_deref(),
+                    Choices::Channels,
+                    "--channel-id",
+                )
+                .await?
+            else {
+                return Err(CliError::InvalidArgument(
+                    "Threads stay beneath their channels.".into(),
+                ));
+            };
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
             let parent_channel_id = match (move_args.parent_id, move_args.root)
@@ -561,25 +713,93 @@ pub async fn handle_channel_commands(
                 }
             })?;
         }
+
+        ChannelCommands::Join(join_args) => {
+            ctx.account.ok_or(CliError::MissingAccount)?;
+            // Joining is for threads you aren't in
+            ctx.all_threads = true;
+            let thread = select_thread(ctx, join_args).await?;
+            threads::join(ctx, &thread).await?;
+        }
+
+        ChannelCommands::Leave(leave_args) => {
+            ctx.account.ok_or(CliError::MissingAccount)?;
+            match leave_args.thread_id {
+                Some(thread_id) => {
+                    let thread_ref = ServerThreadRef::new(
+                        ctx.resource_host(leave_args.host.as_deref())?,
+                        thread_id,
+                    );
+                    let label = ctx.show_ids.own(thread_id);
+                    threads::leave(ctx, &thread_ref, label).await?;
+                }
+                None => {
+                    let thread = select_thread(ctx, leave_args).await?;
+                    let label = threads::thread_label(&thread, ctx.show_ids);
+                    threads::leave(ctx, &thread.to_ref(), Some(label)).await?;
+                }
+            }
+        }
     };
     Ok(())
+}
+
+async fn select_thread(
+    ctx: &mut CliContext<'_>,
+    args: &ThreadSelectArgs,
+) -> Result<ServerThread, CliError> {
+    match get_channel_selection_with_inputs(
+        ctx,
+        None,
+        args.thread_id,
+        args.server_id,
+        args.host.as_deref(),
+        Choices::Threads,
+        "--thread-id",
+    )
+    .await?
+    {
+        Selection::Thread(thread) => Ok(*thread),
+        Selection::Channel(_) => {
+            Err(CliError::InvalidArgument("Choose a thread.".into()))
+        }
+    }
 }
 
 #[derive(clap::Args, Debug)]
 pub struct ChannelEditArgs {
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataEditArgs,
+    /// The server to select a channel, category, or thread from
+    #[clap(long, conflicts_with_all = ["channel_id", "thread_id"])]
+    pub server_id: Option<ServerId>,
+    /// The ID of the channel or category
+    #[clap(long, conflicts_with = "thread_id")]
+    pub channel_id: Option<ServerChannelId>,
+    /// The ID of the thread
     #[clap(long)]
-    pub channel_id: ServerChannelId,
+    pub thread_id: Option<ServerThreadId>,
     #[clap(long)]
     pub host: Option<String>,
     /// New title
-    #[clap(long)]
+    #[clap(long, conflicts_with = "clear_title")]
     pub title: Option<String>,
+    /// Remove a thread's title, showing it by the start of its message
+    #[clap(long, conflicts_with = "channel_id")]
+    pub clear_title: bool,
     /// New description
-    #[clap(long, conflicts_with = "clear_description")]
+    #[clap(
+        long,
+        conflicts_with_all = ["clear_description", "thread_id"]
+    )]
     pub description: Option<String>,
     /// Remove the description
-    #[clap(long)]
+    #[clap(long, conflicts_with = "thread_id")]
     pub clear_description: bool,
+    /// Archive a thread, which then takes no new messages
+    #[clap(long, conflicts_with_all = ["reopen", "channel_id"])]
+    pub archive: bool,
+    /// Reopen an archived thread
+    #[clap(long, conflicts_with = "channel_id")]
+    pub reopen: bool,
 }

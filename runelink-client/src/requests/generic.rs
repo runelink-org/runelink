@@ -171,8 +171,27 @@ pub async fn delete_authed(
     capability: Capability,
 ) -> Result<()> {
     debug!("deleting (authenticated): {url}");
-    let response = client
-        .delete(url)
+    send_empty_authed(client.delete(url), access_token, capability).await
+}
+
+/// Helper to post without a body, and expect none back, with client access
+/// token.
+pub async fn post_empty_authed(
+    client: &Client,
+    url: &str,
+    access_token: &str,
+    capability: Capability,
+) -> Result<()> {
+    debug!("posting (authenticated): {url}");
+    send_empty_authed(client.post(url), access_token, capability).await
+}
+
+async fn send_empty_authed(
+    request: reqwest::RequestBuilder,
+    access_token: &str,
+    capability: Capability,
+) -> Result<()> {
+    let response = request
         .header("Authorization", format!("Bearer {access_token}"))
         .header(HTTP_CAPABILITY_HEADER, http_header_value(&capability)?)
         .send()

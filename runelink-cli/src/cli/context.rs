@@ -27,6 +27,9 @@ pub struct CliContext<'a> {
     pub show_hosts: bool,
     /// Which IDs to show in lists, prompts, and other output
     pub show_ids: ShowIds,
+    /// Show all threads in lists and prompts, not only the active ones the
+    /// user is in
+    pub all_threads: bool,
     /// Print returned data as JSON, and nothing else, on stdout
     pub json: bool,
 }

@@ -12,6 +12,7 @@ use runelink_types::{
         MessageReplyPreview, NewMessage,
     },
     server::ServerId,
+    thread::{ServerThreadId, ServerThreadRef},
     user::User,
 };
 
@@ -25,8 +26,8 @@ use super::{
     input::unwrap_or_prompt,
     read_states::MarkReadArgs,
     select::{
-        ServerOrDms, get_channel_selection, get_channel_selection_with_inputs,
-        get_server_or_dms_selection,
+        Choices, Selection, ServerOrDms, get_channel_selection,
+        get_channel_selection_with_inputs, get_server_or_dms_selection,
     },
 };
 
@@ -157,7 +158,10 @@ pub struct MessageSendArgs {
 #[derive(clap::Args, Debug)]
 #[clap(group(
     clap::ArgGroup::new("ids")
-        .args(["server_id", "dm_channel_id", "channel_id", "text_channel_id"])
+        .args([
+            "server_id", "dm_channel_id", "channel_id", "thread_id",
+            "text_channel_id",
+        ])
         .multiple(true)
 ))]
 pub struct TextChannelArgs {
@@ -165,7 +169,8 @@ pub struct TextChannelArgs {
     #[clap(
         long,
         conflicts_with_all = [
-            "server", "server_id", "channel_id", "text_channel_id",
+            "server", "server_id", "channel_id", "thread_id",
+            "text_channel_id",
         ]
     )]
     pub dm: bool,
@@ -178,16 +183,24 @@ pub struct TextChannelArgs {
     /// The ID of a DM channel
     #[clap(
         long,
-        conflicts_with_all = ["server_id", "channel_id", "text_channel_id"]
+        conflicts_with_all = [
+            "server_id", "channel_id", "thread_id", "text_channel_id",
+        ]
     )]
     pub dm_channel_id: Option<DmChannelId>,
     /// The ID of the channel
-    #[clap(long, conflicts_with = "text_channel_id")]
+    #[clap(long, conflicts_with_all = ["thread_id", "text_channel_id"])]
     pub channel_id: Option<ServerChannelId>,
+    /// The ID of a thread. Sending a message in a thread joins it.
+    #[clap(
+        long,
+        conflicts_with_all = ["server", "server_id", "text_channel_id"]
+    )]
+    pub thread_id: Option<ServerThreadId>,
     /// The ID of the underlying text channel
     #[clap(long)]
     pub text_channel_id: Option<TextChannelId>,
-    /// The host of the server or DM channel
+    /// The host of the server, thread, or DM channel
     #[clap(long, requires = "ids")]
     pub host: Option<String>,
 }
@@ -456,6 +469,12 @@ pub(super) async fn resolve_text_channel(
         let host = ctx.resource_host(args.host.as_deref())?;
         return Ok(TextChannelRef::new(host, text_channel_id));
     }
+    if let Some(thread_id) = args.thread_id {
+        let host = ctx.resource_host(args.host.as_deref())?;
+        let thread_ref = ServerThreadRef::new(host, thread_id);
+        let thread = super::threads::fetch_thread(ctx, &thread_ref).await?;
+        return Ok(thread.text_channel_ref());
+    }
     if args.dm_channel_id.is_some() || args.dm {
         return super::dms::resolve_text_channel(
             ctx,
@@ -464,35 +483,42 @@ pub(super) async fn resolve_text_channel(
         )
         .await;
     }
-    let flags = "--channel-id or --text-channel-id";
-    let channel = if args.server
+    let flags = "--channel-id, --thread-id, or --text-channel-id";
+    let all_flags =
+        "--dm-channel-id, --channel-id, --thread-id, or --text-channel-id";
+    let selection = if args.server
         || args.channel_id.is_some()
         || args.server_id.is_some()
     {
         get_channel_selection_with_inputs(
             ctx,
             args.channel_id,
+            None,
             args.server_id,
             args.host.as_deref(),
-            true,
+            Choices::Text,
             flags,
         )
         .await?
     } else {
-        match get_server_or_dms_selection(
-            ctx,
-            "--dm-channel-id, --channel-id, or --text-channel-id",
-        )
-        .await?
-        {
+        match get_server_or_dms_selection(ctx, all_flags).await? {
             ServerOrDms::Dms => {
                 return super::dms::resolve_text_channel(ctx, None, None).await;
             }
             ServerOrDms::Server(server) => {
-                get_channel_selection(ctx, &server.to_ref(), true, flags)
-                    .await?
+                get_channel_selection(
+                    ctx,
+                    &server.to_ref(),
+                    Choices::Text,
+                    flags,
+                )
+                .await?
             }
         }
+    };
+    let channel = match selection {
+        Selection::Thread(thread) => return Ok(thread.text_channel_ref()),
+        Selection::Channel(channel) => channel,
     };
     channel.text_channel_ref().ok_or_else(|| {
         CliError::InvalidArgument(format!(

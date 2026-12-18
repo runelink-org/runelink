@@ -10,6 +10,7 @@ use runelink_types::{
     channel::{ServerChannel, ServerChannelId, ServerChannelRef},
     host::Host,
     server::{Server, ServerId, ServerRef},
+    thread::{ServerThread, ServerThreadId, ServerThreadRef},
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -17,12 +18,13 @@ use std::io::Write;
 
 use crate::{
     error::CliError,
-    util::{channel_label, server_label},
+    util::{ShowIds, channel_label, server_label},
 };
 
 use super::{
     context::CliContext,
     input::{is_non_interactive, missing_argument},
+    threads::{self, thread_label},
 };
 
 /// Interactively select an item. With `--non-interactive`, fails naming the
@@ -314,14 +316,98 @@ pub fn indented(depth: usize, item: impl fmt::Display) -> String {
     format!("{}{item}", "  ".repeat(depth))
 }
 
-/// Interactively select a channel, optionally only text channels. `flags`
-/// name the arguments that would provide the choice instead.
+/// A row of a server's channel tree: a channel or category, or a thread
+/// beneath its parent channel.
+#[derive(Clone, Copy)]
+pub enum TreeItem<'a> {
+    Channel(&'a ServerChannel),
+    Thread(&'a ServerThread),
+}
+
+impl TreeItem<'_> {
+    pub fn label(self, show_ids: ShowIds) -> String {
+        match self {
+            Self::Channel(channel) => channel_label(channel, show_ids),
+            Self::Thread(thread) => thread_label(thread, show_ids),
+        }
+    }
+}
+
+/// Channels in tree order, each followed by its threads one level deeper.
+pub fn channel_tree<'a>(
+    channels: &'a [ServerChannel],
+    threads: &'a [ServerThread],
+) -> Vec<(usize, TreeItem<'a>)> {
+    tree_order(channels)
+        .into_iter()
+        .flat_map(|(depth, channel)| {
+            let threads = threads.iter().filter(move |thread| {
+                thread.host == channel.host
+                    && thread.parent_channel_id == channel.id
+            });
+            std::iter::once((depth, TreeItem::Channel(channel)))
+                .chain(threads.map(move |t| (depth + 1, TreeItem::Thread(t))))
+        })
+        .collect()
+}
+
+/// A channel, category, or thread chosen from a server's channel tree.
+pub enum Selection {
+    Channel(ServerChannel),
+    Thread(Box<ServerThread>),
+}
+
+/// Which rows of a server's channel tree a prompt lets you choose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Choices {
+    /// Channels, categories, and threads
+    Any,
+    /// Channels and categories, without threads
+    Channels,
+    /// Text channels and threads, which hold messages
+    Text,
+    /// Text channels, which threads start from
+    Parents,
+    Threads,
+}
+
+impl Choices {
+    fn shows_threads(self) -> bool {
+        !matches!(self, Self::Channels | Self::Parents)
+    }
+
+    fn selectable(self, item: TreeItem<'_>) -> bool {
+        match (self, item) {
+            (Self::Any, _)
+            | (Self::Text | Self::Threads, TreeItem::Thread(_)) => true,
+            (Self::Channels, TreeItem::Channel(_)) => true,
+            (Self::Text | Self::Parents, TreeItem::Channel(channel)) => {
+                channel.is_text()
+            }
+            _ => false,
+        }
+    }
+
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Any => "Select channel, category, or thread",
+            Self::Channels => "Select channel or category",
+            Self::Text => "Select channel or thread",
+            Self::Parents => "Select channel",
+            Self::Threads => "Select thread",
+        }
+    }
+}
+
+/// Interactively select from a server's channel tree, which shows threads
+/// as `--all-threads` says unless `choices` leaves them out. `flags` name
+/// the arguments that would provide the choice instead.
 pub async fn get_channel_selection(
     ctx: &mut CliContext<'_>,
     server_ref: &ServerRef,
-    text_only: bool,
+    choices: Choices,
     flags: &str,
-) -> Result<ServerChannel, CliError> {
+) -> Result<Selection, CliError> {
     let api_url = ctx.home_api_url().await?;
     let access_token = ctx.get_access_token().await?;
     let channels = requests::channels::fetch_by_server(
@@ -331,48 +417,66 @@ pub async fn get_channel_selection(
         server_ref,
     )
     .await?;
-    // Categories stay visible for context when only text channels can be
-    // chosen
-    let selectable = |c: &ServerChannel| !text_only || c.is_text();
-    let choices = tree_order(&channels);
-    if !choices.iter().any(|(_, c)| selectable(c)) {
-        return Err(CliError::NoActionPossible(
-            "No channels available.\n\
-                For more information, try `rune channel --help`."
-                .into(),
-        ));
-    }
-    let prompt = if text_only {
-        "Select channel"
+    let threads = if choices.shows_threads() {
+        let joined = threads::joined_text_channels(ctx).await?;
+        threads::fetch_threads(ctx, &channels, joined.as_ref()).await?
     } else {
-        "Select channel or category"
+        Vec::new()
     };
-    let (_, channel) = select_tree_inline(
-        &choices,
-        prompt,
+    // Rows that can't be chosen stay visible for context
+    let items = channel_tree(&channels, &threads);
+    if !items.iter().any(|(_, item)| choices.selectable(*item)) {
+        let message = match choices {
+            Choices::Threads if !ctx.all_threads => {
+                "No threads available. Use --all-threads to include archived \
+                 threads and those you aren't in."
+            }
+            Choices::Threads => "No threads available.",
+            _ => {
+                "No channels available.\n\
+                 For more information, try `rune channel --help`."
+            }
+        };
+        return Err(CliError::NoActionPossible(message.into()));
+    }
+    let (_, item) = select_tree_inline(
+        &items,
+        choices.prompt(),
         flags,
         |(depth, _)| *depth,
-        |(_, c)| selectable(c),
-        |(_, c)| channel_label(c, ctx.show_ids),
+        |(_, item)| choices.selectable(*item),
+        |(_, item)| item.label(ctx.show_ids),
     )?
     .ok_or(CliError::Cancellation)?;
     eprintln!();
-    Ok((*channel).clone())
+    Ok(match item {
+        TreeItem::Channel(channel) => Selection::Channel((*channel).clone()),
+        TreeItem::Thread(thread) => {
+            Selection::Thread(Box::new((*thread).clone()))
+        }
+    })
 }
 
-/// Resolve a channel by ID, or prompt for one in the given server, or in a
-/// server chosen at a prompt. IDs are on `host`, or the home host if it is
-/// not given. Prompts offer only text channels when `text_only` is set.
-/// `flags` name the arguments that would provide the channel instead.
+/// Resolve a channel or thread by ID, or prompt for one in the given server,
+/// or in a server chosen at a prompt. IDs are on `host`, or the home host if
+/// it is not given. `flags` name the arguments that would provide the choice
+/// instead.
 pub async fn get_channel_selection_with_inputs(
     ctx: &mut CliContext<'_>,
     channel_id: Option<ServerChannelId>,
+    thread_id: Option<ServerThreadId>,
     server_id: Option<ServerId>,
     host: Option<&str>,
-    text_only: bool,
+    choices: Choices,
     flags: &str,
-) -> Result<ServerChannel, CliError> {
+) -> Result<Selection, CliError> {
     let host = ctx.resource_host(host)?;
+    if let Some(thread_id) = thread_id {
+        let thread_ref = ServerThreadRef::new(host, thread_id);
+        return Ok(Selection::Thread(Box::new(
+            threads::fetch_thread(ctx, &thread_ref).await?,
+        )));
+    }
     match (channel_id, server_id) {
         (Some(channel_id), _) => {
             let api_url = ctx.home_api_url().await?;
@@ -384,13 +488,13 @@ pub async fn get_channel_selection_with_inputs(
                 &ServerChannelRef::new(host, channel_id),
             )
             .await?;
-            Ok(channel)
+            Ok(Selection::Channel(channel))
         }
         (None, Some(server_id)) => {
             get_channel_selection(
                 ctx,
                 &ServerRef::new(host, server_id),
-                text_only,
+                choices,
                 flags,
             )
             .await
@@ -402,7 +506,7 @@ pub async fn get_channel_selection_with_inputs(
                 flags,
             )
             .await?;
-            get_channel_selection(ctx, &server.to_ref(), text_only, flags).await
+            get_channel_selection(ctx, &server.to_ref(), choices, flags).await
         }
     }
 }
