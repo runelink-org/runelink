@@ -34,6 +34,10 @@ use crate::{
         NewServerMembershipFull, Server, ServerId, ServerMember,
         ServerMembership, ServerRef, ServerWithChannels,
     },
+    thread::{
+        CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
+        ServerThreadRef, ServerThreadUpdate,
+    },
     user::{NewUser, User, UserRef},
 };
 
@@ -221,6 +225,42 @@ pub enum ClientWsRequest {
     ReadPositionsSet {
         message_ref: MessageRef,
     },
+    /// Starts a thread beneath a server channel, joined by the
+    /// authenticated user once it has a message.
+    ThreadsCreate {
+        channel_ref: ServerChannelRef,
+        new_thread: NewServerThread,
+    },
+    /// The threads in a server that aren't archived.
+    ThreadsGetByServer {
+        server_ref: ServerRef,
+    },
+    /// Every thread beneath a server channel, archived ones included, latest
+    /// activity first.
+    ThreadsGetByChannel {
+        channel_ref: ServerChannelRef,
+    },
+    ThreadsGetById {
+        thread_ref: ServerThreadRef,
+    },
+    ThreadsUpdate {
+        thread_ref: ServerThreadRef,
+        thread_update: ServerThreadUpdate,
+    },
+    ThreadsDelete {
+        thread_ref: ServerThreadRef,
+    },
+    /// Joins the authenticated user to a thread, starting their read
+    /// position at its latest message. Threads without messages can't be
+    /// joined yet.
+    ThreadsJoin {
+        thread_ref: ServerThreadRef,
+    },
+    /// Removes the authenticated user from a thread, dropping their read
+    /// position in it.
+    ThreadsLeave {
+        thread_ref: ServerThreadRef,
+    },
     /// Chooses the authenticated user's presence status.
     PresenceStatusUpdate {
         status: ChosenPresenceStatus,
@@ -298,6 +338,15 @@ impl ClientWsRequest {
                 Capability::ReadPositionsRead
             }
             Self::ReadPositionsSet { .. } => Capability::ReadPositionsWrite,
+            Self::ThreadsCreate { .. } => Capability::ThreadsCreate,
+            Self::ThreadsGetByServer { .. }
+            | Self::ThreadsGetByChannel { .. }
+            | Self::ThreadsGetById { .. } => Capability::ThreadsRead,
+            Self::ThreadsUpdate { .. } => Capability::ThreadsUpdate,
+            Self::ThreadsDelete { .. } => Capability::ThreadsDelete,
+            Self::ThreadsJoin { .. } | Self::ThreadsLeave { .. } => {
+                Capability::ThreadMembershipsWrite
+            }
             Self::PresenceStatusUpdate { .. } => Capability::PresenceStatus,
             Self::PresenceTypingUpdate { .. } => Capability::PresenceTyping,
         }
@@ -426,6 +475,24 @@ impl ClientWsRequest {
             Self::ReadPositionsSet { .. } => {
                 matches!(reply, Reply::ReadPositionsSet(_))
             }
+            Self::ThreadsCreate { .. } => {
+                matches!(reply, Reply::ThreadsCreate(_))
+            }
+            Self::ThreadsGetByServer { .. } => {
+                matches!(reply, Reply::ThreadsGetByServer(_))
+            }
+            Self::ThreadsGetByChannel { .. } => {
+                matches!(reply, Reply::ThreadsGetByChannel(_))
+            }
+            Self::ThreadsGetById { .. } => {
+                matches!(reply, Reply::ThreadsGetById(_))
+            }
+            Self::ThreadsUpdate { .. } => {
+                matches!(reply, Reply::ThreadsUpdate(_))
+            }
+            Self::ThreadsDelete { .. } => matches!(reply, Reply::ThreadsDelete),
+            Self::ThreadsJoin { .. } => matches!(reply, Reply::ThreadsJoin),
+            Self::ThreadsLeave { .. } => matches!(reply, Reply::ThreadsLeave),
             Self::PresenceStatusUpdate { .. } => {
                 matches!(reply, Reply::PresenceStatusUpdate)
             }
@@ -485,6 +552,14 @@ pub enum ClientWsReply {
     ReadPositionsGetAll(Vec<ReadPositionSummary>),
     ReadPositionsGetByTextChannel(ReadPositionSummary),
     ReadPositionsSet(ReadPosition),
+    ThreadsCreate(Box<CreatedServerThread>),
+    ThreadsGetByServer(Vec<ServerThread>),
+    ThreadsGetByChannel(Vec<ServerThread>),
+    ThreadsGetById(ServerThread),
+    ThreadsUpdate(ServerThread),
+    ThreadsDelete,
+    ThreadsJoin,
+    ThreadsLeave,
     PresenceStatusUpdate,
     PresenceTypingUpdate,
 }
@@ -620,6 +695,28 @@ pub enum FederationWsRequest {
         #[serde(with = "time::serde::rfc3339")]
         before: OffsetDateTime,
     },
+    /// Starts a thread beneath a server channel on this host, by the
+    /// delegated user.
+    ThreadsCreate {
+        channel_id: ServerChannelId,
+        new_thread: NewServerThread,
+    },
+    ThreadsGetByServer {
+        server_id: ServerId,
+    },
+    ThreadsGetByChannel {
+        channel_id: ServerChannelId,
+    },
+    ThreadsGetById {
+        thread_id: ServerThreadId,
+    },
+    ThreadsUpdate {
+        thread_id: ServerThreadId,
+        thread_update: ServerThreadUpdate,
+    },
+    ThreadsDelete {
+        thread_id: ServerThreadId,
+    },
     /// The presence statuses of the users who share a server or DM channel
     /// on this host with the delegated user, leaving out offline users, or of
     /// those who share one of the given servers or DM channels, including
@@ -684,6 +781,12 @@ impl FederationWsRequest {
             | Self::ReadPositionsGetLatest { .. } => {
                 Capability::ReadPositionsRead
             }
+            Self::ThreadsCreate { .. } => Capability::ThreadsCreate,
+            Self::ThreadsGetByServer { .. }
+            | Self::ThreadsGetByChannel { .. }
+            | Self::ThreadsGetById { .. } => Capability::ThreadsRead,
+            Self::ThreadsUpdate { .. } => Capability::ThreadsUpdate,
+            Self::ThreadsDelete { .. } => Capability::ThreadsDelete,
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
             Self::PresenceTypingGet => Capability::PresenceTyping,
         }
@@ -731,6 +834,12 @@ pub enum FederationWsReply {
     ReadPositionsLocate(OwnedReadPosition),
     ReadPositionsGetSummaries(Vec<ReadPositionSummary>),
     ReadPositionsGetLatest(Vec<OwnedReadPosition>),
+    ThreadsCreate(Box<CreatedServerThread>),
+    ThreadsGetByServer(Vec<ServerThread>),
+    ThreadsGetByChannel(Vec<ServerThread>),
+    ThreadsGetById(ServerThread),
+    ThreadsUpdate(ServerThread),
+    ThreadsDelete,
     PresenceStatusesGet(Vec<UserPresenceStatus>),
     PresenceTypingGet(TypingSnapshot),
 }
@@ -747,6 +856,8 @@ impl FederationWsReply {
         };
         let messages =
             |messages: &[Message]| messages.iter().all(|m| m.host == *host);
+        let threads =
+            |threads: &[ServerThread]| threads.iter().all(|t| t.host == *host);
         match self {
             Self::ServersCreate(server)
             | Self::ServersGetById(server)
@@ -787,6 +898,22 @@ impl FederationWsReply {
                     owned.read_position.text_channel_ref.host == *host
                 })
             }
+            Self::ThreadsCreate(created) => {
+                let CreatedServerThread {
+                    thread,
+                    first_message,
+                } = &**created;
+                thread.host == *host
+                    && first_message.as_ref().is_none_or(|message| {
+                        message.host == *host
+                            && message.text_channel_id == thread.text_channel_id
+                    })
+            }
+            Self::ThreadsGetById(thread) | Self::ThreadsUpdate(thread) => {
+                thread.host == *host
+            }
+            Self::ThreadsGetByServer(list)
+            | Self::ThreadsGetByChannel(list) => threads(list),
             // Peers answer for their own users only.
             Self::UsersGetByRef(user) => user.host == *host,
             // Peers answer for their own users and channels.
@@ -809,7 +936,8 @@ impl FederationWsReply {
             | Self::ChannelsDelete
             | Self::DmMembershipsGetMembersByDmChannel(_)
             | Self::DmMembershipsDelete
-            | Self::DmMembershipsCache => true,
+            | Self::DmMembershipsCache
+            | Self::ThreadsDelete => true,
         }
     }
 }
@@ -832,6 +960,8 @@ pub enum ClientWsUpdate {
         server_ref: ServerRef,
     },
     ChannelUpserted(ServerChannel),
+    /// The channel's threads and the read positions in them were deleted
+    /// too.
     ChannelDeleted {
         server_ref: ServerRef,
         channel_id: ServerChannelId,
@@ -861,6 +991,24 @@ pub enum ClientWsUpdate {
     /// they join. Updates and replies may arrive out of order, so clients
     /// keep the later position.
     ReadPositionsUpdated(Vec<ReadPosition>),
+    /// Read positions of the authenticated user's that were dropped, because
+    /// they left the threads that own their text channels.
+    ReadPositionsDeleted {
+        text_channel_refs: Vec<TextChannelRef>,
+    },
+    /// A thread was started, edited, archived, or reopened. Messages in it
+    /// don't send it again, so clients keep it current from `MessageUpserted`:
+    /// a message after `latest_message` is new, so it becomes `latest_message`
+    /// and adds one to `message_count`, and a message that becomes deleted
+    /// takes one away. The starter message is its `starter_preview`.
+    ThreadUpserted(ServerThread),
+    /// A thread, its text channel, and the read positions in it were deleted.
+    ThreadDeleted {
+        server_ref: ServerRef,
+        channel_id: ServerChannelId,
+        thread_id: ServerThreadId,
+        text_channel_id: TextChannelId,
+    },
 }
 
 impl ClientWsUpdate {
@@ -891,7 +1039,13 @@ impl ClientWsUpdate {
                 Capability::PresenceStatus
             }
             Self::PresenceTypingUpdated(_) => Capability::PresenceTyping,
-            Self::ReadPositionsUpdated(_) => Capability::ReadPositionsEvents,
+            Self::ReadPositionsUpdated(_)
+            | Self::ReadPositionsDeleted { .. } => {
+                Capability::ReadPositionsEvents
+            }
+            Self::ThreadUpserted(_) | Self::ThreadDeleted { .. } => {
+                Capability::ThreadsEvents
+            }
         }
     }
 }
@@ -954,6 +1108,13 @@ pub enum FederationWsUpdate {
         user_ref: UserRef,
         read_positions: Vec<OwnedReadPosition>,
     },
+    ThreadUpserted(ServerThread),
+    ThreadDeleted {
+        server_ref: ServerRef,
+        channel_id: ServerChannelId,
+        thread_id: ServerThreadId,
+        text_channel_id: TextChannelId,
+    },
 }
 
 impl FederationWsUpdate {
@@ -965,8 +1126,10 @@ impl FederationWsUpdate {
             Self::MembershipUpserted(membership) => &membership.server.host,
             Self::MembershipDeleted { server_ref, .. }
             | Self::ServerDeleted { server_ref }
-            | Self::ChannelDeleted { server_ref, .. } => &server_ref.host,
+            | Self::ChannelDeleted { server_ref, .. }
+            | Self::ThreadDeleted { server_ref, .. } => &server_ref.host,
             Self::ServerUpserted(server) => &server.host,
+            Self::ThreadUpserted(thread) => &thread.host,
             Self::ChannelUpserted(channel) => &channel.host,
             Self::MessageUpserted { message, .. } => &message.host,
             Self::DmChannelUpserted(dm_channel) => &dm_channel.host,
@@ -1021,6 +1184,9 @@ impl FederationWsUpdate {
                 Capability::PresenceTyping
             }
             Self::ReadPositionsSeeded { .. } => Capability::ReadPositionsEvents,
+            Self::ThreadUpserted(_) | Self::ThreadDeleted { .. } => {
+                Capability::ThreadsEvents
+            }
         }
     }
 }
@@ -1139,6 +1305,7 @@ mod tests {
             author: None,
             reply_to: None,
             reply_preview: None,
+            thread_id: None,
             metadata: None,
             content: MessageContent::Active {
                 body: "hi".into(),
@@ -1168,6 +1335,7 @@ mod tests {
                 crate::dm_channel::DmChannelId::new(),
             ),
             channel_id: None,
+            thread_id: None,
             read_position: crate::read_position::ReadPosition {
                 text_channel_ref: TextChannelRef::new(
                     host.clone(),
@@ -1811,7 +1979,7 @@ mod tests {
                 "type": "hello",
                 "data": {
                     "negotiation_version": 1,
-                    "capabilities": { "messages.read": ["2026.12.05"] }
+                    "capabilities": { "messages.read": ["2026.12.18"] }
                 }
             })
         );

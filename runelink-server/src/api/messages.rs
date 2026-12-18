@@ -55,9 +55,8 @@ pub async fn create(
         &new_message,
     )
     .await?;
-    if query.mark_read {
-        ops::read_positions::mark_sent(&state, &session, &message).await;
-    }
+    ops::read_positions::mark_sent(&state, &session, &message, query.mark_read)
+        .await;
     Ok((StatusCode::CREATED, Json(message)))
 }
 

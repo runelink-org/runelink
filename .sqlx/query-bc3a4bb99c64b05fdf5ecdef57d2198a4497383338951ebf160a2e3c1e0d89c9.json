@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM remote_read_positions\n        WHERE text_channel_host = $1 AND server_id = $2 AND thread_id = $3\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc3a4bb99c64b05fdf5ecdef57d2198a4497383338951ebf160a2e3c1e0d89c9"
+}

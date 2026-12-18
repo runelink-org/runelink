@@ -227,6 +227,41 @@ pub(super) async fn handle_federation_update(
             .await?;
         }
 
+        FederationWsUpdate::ThreadUpserted(thread) => {
+            fanout_remote_server_update(
+                state,
+                &thread.server_ref(),
+                ClientWsUpdate::ThreadUpserted(thread),
+            )
+            .await?;
+        }
+
+        FederationWsUpdate::ThreadDeleted {
+            server_ref,
+            channel_id,
+            thread_id,
+            text_channel_id,
+        } => {
+            // Before telling clients, so that a refetch doesn't find them
+            queries::read_positions::delete_remote_by_thread(
+                &*state.db_pool,
+                &server_ref,
+                thread_id,
+            )
+            .await?;
+            fanout_remote_server_update(
+                state,
+                &server_ref,
+                ClientWsUpdate::ThreadDeleted {
+                    server_ref: server_ref.clone(),
+                    channel_id,
+                    thread_id,
+                    text_channel_id,
+                },
+            )
+            .await?;
+        }
+
         FederationWsUpdate::MessageUpserted { owner, message } => {
             let host = message.host.clone();
             let latest = (message.text_channel_id, message.created_at);
@@ -1058,6 +1093,129 @@ pub(super) async fn handle_federation_request(
                 })?;
             ops::dm_channels::cache(state, &sender, &memberships).await?;
             Ok(FederationWsReply::DmMembershipsCache)
+        }
+
+        FederationWsRequest::ThreadsCreate {
+            channel_id,
+            new_thread,
+        } => {
+            let requirement =
+                ops::threads::auth::federated::create(state, channel_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let created = ops::threads::create(
+                state,
+                &session,
+                &state.config.local_ref(channel_id),
+                &new_thread,
+            )
+            .await?;
+            Ok(FederationWsReply::ThreadsCreate(Box::new(created)))
+        }
+
+        FederationWsRequest::ThreadsGetByServer { server_id } => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::threads::auth::federated::get_by_server(state, server_id),
+            )
+            .await?;
+            let threads = ops::threads::get_by_server(
+                state,
+                &session,
+                &state.config.local_ref(server_id),
+            )
+            .await?;
+            Ok(FederationWsReply::ThreadsGetByServer(threads))
+        }
+
+        FederationWsRequest::ThreadsGetByChannel { channel_id } => {
+            let requirement =
+                ops::channels::auth::federated::get_by_id(state, channel_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let threads = ops::threads::get_by_channel(
+                state,
+                &session,
+                &state.config.local_ref(channel_id),
+            )
+            .await?;
+            Ok(FederationWsReply::ThreadsGetByChannel(threads))
+        }
+
+        FederationWsRequest::ThreadsGetById { thread_id } => {
+            let requirement =
+                ops::threads::auth::federated::get_by_id(state, thread_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let thread = ops::threads::get_by_id(
+                state,
+                &session,
+                &state.config.local_ref(thread_id),
+            )
+            .await?;
+            Ok(FederationWsReply::ThreadsGetById(thread))
+        }
+
+        FederationWsRequest::ThreadsUpdate {
+            thread_id,
+            thread_update,
+        } => {
+            let requirement =
+                ops::threads::auth::federated::update(state, thread_id).await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let thread = ops::threads::update(
+                state,
+                &session,
+                &state.config.local_ref(thread_id),
+                &thread_update,
+            )
+            .await?;
+            Ok(FederationWsReply::ThreadsUpdate(thread))
+        }
+
+        FederationWsRequest::ThreadsDelete { thread_id } => {
+            let requirement =
+                ops::threads::auth::federated::delete(state, thread_id).await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            ops::threads::delete(
+                state,
+                &session,
+                &state.config.local_ref(thread_id),
+            )
+            .await?;
+            Ok(FederationWsReply::ThreadsDelete)
         }
 
         FederationWsRequest::ReadPositionsLocate { message_id } => {

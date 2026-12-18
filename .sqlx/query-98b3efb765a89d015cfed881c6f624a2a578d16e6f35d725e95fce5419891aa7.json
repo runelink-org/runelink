@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            text_channel_id AS \"text_channel_id!\",\n            server_id AS \"server_id?\",\n            NULL::UUID AS \"dm_channel_id?\"\n        FROM server_channels\n        WHERE text_channel_id = ANY($1)\n        UNION ALL\n        SELECT text_channel_id, NULL, id\n        FROM dm_channels\n        WHERE text_channel_id = ANY($1)\n        ",
+  "query": "\n        SELECT\n            text_channel_id AS \"text_channel_id!\",\n            server_id AS \"server_id?\",\n            NULL::UUID AS \"dm_channel_id?\"\n        FROM server_channels\n        WHERE text_channel_id = ANY($1)\n        UNION ALL\n        SELECT text_channel_id, server_id, NULL\n        FROM server_threads\n        WHERE text_channel_id = ANY($1)\n        UNION ALL\n        SELECT text_channel_id, NULL, id\n        FROM dm_channels\n        WHERE text_channel_id = ANY($1)\n        ",
   "describe": {
     "columns": [
       {
@@ -33,5 +33,5 @@
       null
     ]
   },
-  "hash": "156d477b2f572b353f80e416499c551e35ec9f60d676b5286dbd5d45b12b5f42"
+  "hash": "98b3efb765a89d015cfed881c6f624a2a578d16e6f35d725e95fce5419891aa7"
 }

@@ -10,6 +10,7 @@ pub mod metadata;
 pub mod presence;
 pub mod read_position;
 pub mod server;
+pub mod thread;
 pub mod user;
 pub mod ws;
 
@@ -23,5 +24,6 @@ pub use message::*;
 pub use presence::*;
 pub use read_position::*;
 pub use server::*;
+pub use thread::*;
 pub use user::*;
 pub use ws::*;

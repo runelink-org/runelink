@@ -1,0 +1,205 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                t.id AS \"id!\",\n                t.server_id AS \"server_id!\",\n                t.parent_channel_id AS \"parent_channel_id!\",\n                t.text_channel_id AS \"text_channel_id!\",\n                t.starter_message_id,\n                t.title,\n                t.metadata,\n                t.archived_at,\n                t.created_at AS \"created_at!\",\n                t.updated_at AS \"updated_at!\",\n                to_jsonb(c) AS \"creator: Json<User>\",\n                to_jsonb(sa) AS \"starter_author: Json<User>\",\n                s.body AS \"starter_body?\",\n                s.deleted_at AS \"starter_deleted_at?\",\n                (\n                    SELECT count(*)\n                    FROM messages m\n                    WHERE m.text_channel_id = t.text_channel_id\n                        AND m.deleted_at IS NULL\n                ) AS \"message_count!\",\n                latest.id AS \"latest_message_id?\",\n                latest.created_at AS \"latest_message_created_at?\"\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN users sa\n                ON sa.name = s.author_name AND sa.host = s.author_host\n            LEFT JOIN LATERAL (\n                SELECT id, created_at\n                FROM messages\n                WHERE text_channel_id = t.text_channel_id\n                ORDER BY created_at DESC, id DESC\n                LIMIT 1\n            ) latest ON TRUE\n            WHERE t.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "server_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "parent_channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "parent_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "text_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "starter_message_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "starter_message_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "archived_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "archived_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "updated_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "creator: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "starter_author: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "starter_body?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "starter_deleted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "message_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "latest_message_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "latest_message_created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      true,
+      true,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "1ab4c9230a0345699c94085ee4c5d16a45c311dd8695b2e802a31a72f53735f8"
+}

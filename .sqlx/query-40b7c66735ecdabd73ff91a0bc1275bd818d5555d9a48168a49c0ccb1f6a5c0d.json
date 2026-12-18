@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT\n                    m.id AS \"id!\",\n                    m.text_channel_id AS \"text_channel_id!\",\n                    m.body,\n                    m.metadata,\n                    m.reply_to AS \"reply_to: MessageId\",\n                    m.deleted_at,\n                    m.created_at AS \"created_at!\",\n                    m.updated_at AS \"updated_at!\",\n                    m.edited_at,\n                    to_jsonb(a) AS \"author: Json<User>\",\n                    r.body AS \"reply_body?\",\n                    r.deleted_at AS \"reply_deleted_at?\",\n                    to_jsonb(ra) AS \"reply_author: Json<User>\"\n                FROM messages m\n                LEFT JOIN users a\n                    ON a.name = m.author_name AND a.host = m.author_host\n                LEFT JOIN messages r\n                    ON r.id = m.reply_to\n                    AND r.text_channel_id = m.text_channel_id\n                LEFT JOIN users ra\n                    ON ra.name = r.author_name AND ra.host = r.author_host\n                WHERE m.id = $1;",
+  "query": "\n                SELECT\n                    m.id AS \"id!\",\n                    m.text_channel_id AS \"text_channel_id!\",\n                    m.body,\n                    m.metadata,\n                    m.reply_to AS \"reply_to: MessageId\",\n                    m.deleted_at,\n                    m.created_at AS \"created_at!\",\n                    m.updated_at AS \"updated_at!\",\n                    m.edited_at,\n                    to_jsonb(a) AS \"author: Json<User>\",\n                    r.body AS \"reply_body?\",\n                    r.deleted_at AS \"reply_deleted_at?\",\n                    to_jsonb(ra) AS \"reply_author: Json<User>\",\n                    th.id AS \"thread_id?: ServerThreadId\"\n                FROM messages m\n                LEFT JOIN users a\n                    ON a.name = m.author_name AND a.host = m.author_host\n                LEFT JOIN messages r\n                    ON r.id = m.reply_to\n                    AND r.text_channel_id = m.text_channel_id\n                LEFT JOIN users ra\n                    ON ra.name = r.author_name AND ra.host = r.author_host\n                LEFT JOIN server_threads th ON th.starter_message_id = m.id\n                WHERE m.id = $1 AND m.text_channel_id = $2;",
   "describe": {
     "columns": [
       {
@@ -135,10 +135,22 @@
         "name": "reply_author: Json<User>",
         "type_info": "Jsonb",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "thread_id?: ServerThreadId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "id"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -155,8 +167,9 @@
       null,
       true,
       true,
-      null
+      null,
+      true
     ]
   },
-  "hash": "7cd595ff39d0028e692331d9c0b55a7bb37d65c5c5df7479795709a5aa1ccf8a"
+  "hash": "40b7c66735ecdabd73ff91a0bc1275bd818d5555d9a48168a49c0ccb1f6a5c0d"
 }

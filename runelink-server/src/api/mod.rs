@@ -13,6 +13,7 @@ mod memberships;
 mod messages;
 mod read_positions;
 mod servers;
+mod threads;
 mod users;
 
 /// Creates a router for all API endpoints.
@@ -72,6 +73,18 @@ pub fn router() -> Router<AppState> {
                 .patch(channels::update),
         )
         .route("/channels/{host}/{id}/move", post(channels::move_channel))
+        .route(
+            "/channels/{host}/{id}/threads",
+            get(threads::get_by_channel).post(threads::create),
+        )
+        .route(
+            "/threads/{host}/{id}",
+            get(threads::get_by_id)
+                .delete(threads::delete)
+                .patch(threads::update),
+        )
+        .route("/threads/{host}/{id}/join", post(threads::join))
+        .route("/threads/{host}/{id}/leave", post(threads::leave))
         .route("/dm_channels", post(dm_channels::create))
         .route(
             "/dm_channels/{host}/{id}",
@@ -96,6 +109,7 @@ pub fn router() -> Router<AppState> {
             "/servers/{host}/{id}/channels",
             get(channels::get_by_server).post(channels::create),
         )
+        .route("/servers/{host}/{id}/threads", get(threads::get_by_server))
         .route(
             "/servers/{host}/{id}/with_channels",
             get(servers::get_with_channels),

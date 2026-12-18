@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM read_positions rp\n            USING server_threads t\n            WHERE t.id = $3 AND rp.text_channel_id = t.text_channel_id\n                AND rp.user_name = $1 AND rp.user_host = $2\n            RETURNING rp.text_channel_id AS \"text_channel_id: TextChannelId\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id: TextChannelId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "read_positions",
+            "name": "text_channel_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2a85cdfd9746efb23b2ea12fc1555848ac427d30159fa94003d888525bfb9510"
+}
