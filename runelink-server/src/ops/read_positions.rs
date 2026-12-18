@@ -13,6 +13,7 @@ use runelink_types::{
         OwnedReadPosition, ReadPosition, ReadPositionSummary,
         UNREAD_COUNT_LIMIT,
     },
+    thread::ServerThreadRef,
     user::UserRef,
     ws::{ClientWsUpdate, FederationWsReply, FederationWsRequest},
 };
@@ -22,7 +23,7 @@ use crate::{
     auth::Session,
     config::Locality,
     error::{ApiError, ApiResult},
-    queries,
+    queries::{self, read_positions::PositionWrite},
     state::AppState,
 };
 
@@ -213,6 +214,7 @@ async fn backfill_host(
             &*state.db_pool,
             user_ref,
             position,
+            PositionWrite::Advance,
         )
         .await
         {
@@ -301,12 +303,27 @@ pub async fn note_remote_latest_messages(
 
 /// Move the session user's read position in a message's text channel to the
 /// message, unless it is already past it, and tell their clients if it
-/// moved. Returns where the position ends up.
+/// moved. Returns where the position ends up. In a thread, only members have
+/// positions, so reading one doesn't join it, and fails for others.
 pub async fn set(
     state: &AppState,
     session: &Session,
     message_ref: &MessageRef,
 ) -> ApiResult<ReadPosition> {
+    write(state, session, message_ref, PositionWrite::Advance)
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+/// Write the session user's read position at a message as `write` allows,
+/// and tell their clients if it changed. Returns where the position ends up,
+/// if it has one.
+async fn write(
+    state: &AppState,
+    session: &Session,
+    message_ref: &MessageRef,
+    write: PositionWrite,
+) -> ApiResult<Option<ReadPosition>> {
     let user_ref = reader(session)?;
     let pool = &*state.db_pool;
     let (requested, moved) = match state.config.locality(&message_ref.host) {
@@ -318,10 +335,10 @@ pub async fn set(
             )
             .await?;
             let moved = queries::read_positions::upsert_local(
-                pool, user_ref, &position,
+                pool, user_ref, &position, write,
             )
             .await?;
-            (position.read_position, moved)
+            (position, moved)
         }
         Locality::Remote(host) => {
             let position = federation::request!(
@@ -340,47 +357,107 @@ pub async fn set(
                 )));
             }
             let moved = queries::read_positions::upsert_remote(
-                pool, user_ref, &position,
+                pool, user_ref, &position, write,
             )
             .await?;
-            (position.read_position, moved)
+            (position, moved)
         }
     };
     if let Some(position) = moved {
         notify(state, user_ref, vec![position.clone()]).await;
-        return Ok(position);
+        return Ok(Some(position));
     }
     // Already there or past it
-    queries::read_positions::get(
+    let current = queries::read_positions::get(
         pool,
         state.config.public_host(),
         user_ref,
-        &requested.text_channel_ref,
+        &requested.read_position.text_channel_ref,
     )
-    .await?
-    .ok_or(ApiError::NotFound)
+    .await?;
+    if current.is_none() && requested.thread_id.is_some() {
+        return Err(ApiError::BadRequest(
+            "Join the thread to keep a read position in it".into(),
+        ));
+    }
+    Ok(current)
 }
 
-/// Move the author's read position to a message they just sent. A remote
-/// message takes another round trip, so it is marked in the background,
-/// which may finish after replying. The message was sent either way, so
-/// failures are only logged.
-pub async fn mark_sent(state: &AppState, session: &Session, message: &Message) {
-    let is_local = state.config.locality(&message.host).is_local();
+/// Join the author to the thread of a message they just sent, if it is in one
+/// they aren't in, and with `mark_read`, move their read position to it.
+/// Without `mark_read`, positions in other text channels are left as they
+/// are. A remote message takes another round trip, so moving a position that
+/// exists is done in the background, which may finish after replying, and
+/// never starts one, so that it can't undo a leave meanwhile. Joining is done
+/// before replying. The message was sent either way, so failures are only
+/// logged.
+pub async fn mark_sent(
+    state: &AppState,
+    session: &Session,
+    message: &Message,
+    mark_read: bool,
+) {
+    let has_position = match reader(session) {
+        Ok(user_ref) => queries::read_positions::get(
+            &*state.db_pool,
+            state.config.public_host(),
+            user_ref,
+            &message.text_channel_ref(),
+        )
+        .await
+        .is_ok_and(|position| position.is_some()),
+        Err(_) => false,
+    };
+    let in_background =
+        state.config.locality(&message.host).is_remote() && has_position;
+    if in_background && !mark_read {
+        return;
+    }
     let (state, session) = (state.clone(), session.clone());
     let message_ref = message.to_ref();
+    let text_channel_ref = message.text_channel_ref();
     let mark = async move {
-        if let Err(error) = set(&state, &session, &message_ref).await {
+        let result = if in_background {
+            write(&state, &session, &message_ref, PositionWrite::Advance).await
+        } else if mark_read {
+            write(&state, &session, &message_ref, PositionWrite::JoinOrAdvance)
+                .await
+        } else {
+            join_sent(&state, &session, &message_ref, &text_channel_ref).await
+        };
+        if let Err(error) = result {
             log::warn!(
                 "Failed to mark {message_ref} read after sending it: {error}"
             );
         }
     };
-    if is_local {
-        mark.await;
-    } else {
+    if in_background {
         tokio::spawn(mark);
+    } else {
+        mark.await;
     }
+}
+
+/// Join the author to the thread of a message they sent, if it is in one.
+/// Joining never moves a position, so only a missing one needs the message
+/// located, which saves a round trip in almost every other text channel.
+async fn join_sent(
+    state: &AppState,
+    session: &Session,
+    message_ref: &MessageRef,
+    text_channel_ref: &TextChannelRef,
+) -> ApiResult<Option<ReadPosition>> {
+    let current = queries::read_positions::get(
+        &*state.db_pool,
+        state.config.public_host(),
+        reader(session)?,
+        text_channel_ref,
+    )
+    .await?;
+    if current.is_some() {
+        return Ok(current);
+    }
+    write(state, session, message_ref, PositionWrite::Join).await
 }
 
 /// Store the read positions that a home user starts with in the text
@@ -405,7 +482,10 @@ pub async fn store_seeded(
     for position in read_positions {
         moved.extend(
             queries::read_positions::upsert_remote(
-                &mut *tx, user_ref, position,
+                &mut *tx,
+                user_ref,
+                position,
+                PositionWrite::Advance,
             )
             .await?,
         );
@@ -414,6 +494,73 @@ pub async fn store_seeded(
     if !moved.is_empty() {
         notify(state, user_ref, moved).await;
     }
+    Ok(())
+}
+
+/// Join the session user to a thread at `position`, its latest message, and
+/// tell their clients. Joining a thread they are in already changes nothing.
+pub async fn join(
+    state: &AppState,
+    session: &Session,
+    position: &OwnedReadPosition,
+) -> ApiResult<()> {
+    let user_ref = reader(session)?;
+    let host = &position.read_position.text_channel_ref.host;
+    let joined = match state.config.locality(host) {
+        Locality::Local => {
+            queries::read_positions::upsert_local(
+                &*state.db_pool,
+                user_ref,
+                position,
+                PositionWrite::Join,
+            )
+            .await?
+        }
+        Locality::Remote(host) => {
+            check_owned(host, position)?;
+            queries::read_positions::upsert_remote(
+                &*state.db_pool,
+                user_ref,
+                position,
+                PositionWrite::Join,
+            )
+            .await?
+        }
+    };
+    if let Some(position) = joined {
+        notify(state, user_ref, vec![position]).await;
+    }
+    Ok(())
+}
+
+/// Drop the session user's read position in a thread, which leaves it, and
+/// tell their clients. This host knows the thread of each position, so it
+/// doesn't ask the thread's host. Leaving a thread they aren't in changes
+/// nothing.
+pub async fn leave(
+    state: &AppState,
+    session: &Session,
+    thread_ref: &ServerThreadRef,
+) -> ApiResult<()> {
+    let user_ref = reader(session)?;
+    let left = queries::read_positions::delete_by_thread(
+        &*state.db_pool,
+        state.config.public_host(),
+        user_ref,
+        thread_ref,
+    )
+    .await?;
+    // Not in the thread
+    let text_channel_ref = left.ok_or(ApiError::NotFound)?;
+    let _ = state
+        .client_ws_manager
+        .send_update_to_users(
+            [user_ref],
+            ClientWsUpdate::ReadPositionsDeleted {
+                text_channel_refs: vec![text_channel_ref],
+            },
+        )
+        .await;
     Ok(())
 }
 

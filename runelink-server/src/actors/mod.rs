@@ -54,6 +54,10 @@ use runelink_types::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
         ServerUpdate,
     },
+    thread::{
+        CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
+        ServerThreadUpdate,
+    },
     user::{NewUser, User, UserRef},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -122,6 +126,13 @@ struct Update {
     federation: FederationWsUpdate,
 }
 
+fn message_upserted(owner: TextChannelOwner, message: Message) -> Update {
+    Update {
+        client: ClientWsUpdate::MessageUpserted(message.clone()),
+        federation: FederationWsUpdate::MessageUpserted { owner, message },
+    }
+}
+
 /// The recipients of an owner's updates.
 #[derive(Debug, Default)]
 struct Targets {
@@ -149,13 +160,15 @@ struct OwnerState {
     stopped: bool,
     members: HashMap<UserRef, Role>,
     text_channels: HashSet<TextChannelId>,
+    /// The text channels of archived threads, which take no new messages.
+    archived_text_channels: HashSet<TextChannelId>,
 }
 
 impl OwnerState {
     /// Load an owner's state. Fails with `NotFound` for unknown owners.
     async fn load(ctx: &ActorCtx, owner: TextChannelOwner) -> ApiResult<Self> {
         let mut tx = db::begin_snapshot(&ctx.db_pool).await?;
-        let (members, text_channels) = match owner {
+        let (members, text_channels, archived_text_channels) = match owner {
             TextChannelOwner::Server(server_id) => {
                 queries::servers::get_by_id(&mut *tx, &ctx.config, server_id)
                     .await?;
@@ -169,7 +182,11 @@ impl OwnerState {
                     &mut *tx, server_id,
                 )
                 .await?;
-                (members, text_channels)
+                let archived = queries::threads::get_archived_text_channel_ids(
+                    &mut *tx, server_id,
+                )
+                .await?;
+                (members, text_channels, archived)
             }
             TextChannelOwner::DmChannel(dm_channel_id) => {
                 let dm_channel = queries::dm_channels::get_by_id(
@@ -184,7 +201,7 @@ impl OwnerState {
                         .into_iter()
                         .map(|(user, role)| (user, role.into()))
                         .collect();
-                (members, vec![dm_channel.text_channel_id])
+                (members, vec![dm_channel.text_channel_id], Vec::new())
             }
         };
         tx.commit().await?;
@@ -192,6 +209,9 @@ impl OwnerState {
             stopped: false,
             members,
             text_channels: text_channels.into_iter().collect(),
+            archived_text_channels: archived_text_channels
+                .into_iter()
+                .collect(),
         })
     }
 
@@ -250,6 +270,8 @@ enum Change {
     RemoveMember(UserRef),
     AddTextChannel(TextChannelId),
     RemoveTextChannel(TextChannelId),
+    /// Archives or reopens a thread's text channel.
+    ArchiveTextChannel(TextChannelId, bool),
     Delete,
 }
 
@@ -267,6 +289,17 @@ impl<Output> Outcome<Output> {
         Self {
             output,
             updates: vec![update],
+            user_updates: Vec::new(),
+            changes: Vec::new(),
+        }
+    }
+
+    /// An outcome that changed nothing, such as a retry, so that no one is
+    /// told.
+    fn unchanged(output: Output) -> Self {
+        Self {
+            output,
+            updates: Vec::new(),
             user_updates: Vec::new(),
             changes: Vec::new(),
         }
@@ -302,7 +335,10 @@ impl<Output> Outcome<Output> {
         if ctx.config.locality(&user_ref.host).is_local() {
             for position in &positions {
                 queries::read_positions::upsert_local(
-                    &mut *conn, &user_ref, position,
+                    &mut *conn,
+                    &user_ref,
+                    position,
+                    queries::read_positions::PositionWrite::Advance,
                 )
                 .await?;
             }
@@ -435,7 +471,14 @@ async fn run_owner<A: OwnerActor>(
                         }
                         Change::RemoveTextChannel(id) => {
                             state.text_channels.remove(&id);
+                            state.archived_text_channels.remove(&id);
                             removed_channels.push(id);
+                        }
+                        Change::ArchiveTextChannel(id, true) => {
+                            state.archived_text_channels.insert(id);
+                        }
+                        Change::ArchiveTextChannel(id, false) => {
+                            state.archived_text_channels.remove(&id);
                         }
                         Change::Delete => stop = true,
                     }
@@ -662,6 +705,54 @@ impl Actors {
         auth: Authorization,
     ) -> ApiResult<()> {
         let op = ServerOp::DeleteChannel(channel_id);
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Done => Ok(()),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Start a thread beneath a server channel, with its first message if
+    /// one is given.
+    pub async fn create_thread(
+        &self,
+        server_id: ServerId,
+        channel_id: ServerChannelId,
+        new_thread: NewServerThread,
+        creator: UserRef,
+        auth: Authorization,
+    ) -> ApiResult<CreatedServerThread> {
+        let op = ServerOp::CreateThread {
+            channel_id,
+            new_thread,
+            creator,
+        };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::CreatedThread(created) => Ok(*created),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn update_thread(
+        &self,
+        server_id: ServerId,
+        thread_id: ServerThreadId,
+        update: ServerThreadUpdate,
+        auth: Authorization,
+    ) -> ApiResult<ServerThread> {
+        let op = ServerOp::UpdateThread { thread_id, update };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Thread(thread) => Ok(*thread),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn delete_thread(
+        &self,
+        server_id: ServerId,
+        thread_id: ServerThreadId,
+        auth: Authorization,
+    ) -> ApiResult<()> {
+        let op = ServerOp::DeleteThread(thread_id);
         match self.server_op(server_id, op, auth).await? {
             ServerOutput::Done => Ok(()),
             output => Err(unexpected(output)),

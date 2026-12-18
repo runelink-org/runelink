@@ -5,6 +5,7 @@ use runelink_types::{
         Message, MessageContent, MessageId, MessagePage, MessagePageCursor,
         MessagePagePosition, MessageRef, MessageReplyPreview, NewMessage,
     },
+    thread::ServerThreadId,
     user::{User, UserRef},
 };
 use serde::{Deserialize, Serialize};
@@ -35,12 +36,15 @@ pub struct DbMessage {
     pub reply_author: Option<Json<User>>,
     pub reply_body: Option<String>,
     pub reply_deleted_at: Option<OffsetDateTime>,
+    /// The thread started from the message, if any.
+    pub thread_id: Option<ServerThreadId>,
 }
 
-/// Query [`DbMessage`]s from messages `m` with their authors and the messages
-/// they reply to. `$from` is the table or CTE name that `m` aliases, `$prefix`
-/// comes before the `SELECT`, such as a `WITH` clause, and `$suffix` after
-/// the joins. Each is a string literal, so the query is still checked.
+/// Query [`DbMessage`]s from messages `m` with their authors, the messages
+/// they reply to, and the threads started from them. `$from` is the table or
+/// CTE name that `m` aliases, `$prefix` comes before the `SELECT`, such as a
+/// `WITH` clause, and `$suffix` after the joins. Each is a string literal, so
+/// the query is still checked.
 macro_rules! query_messages {
     ($prefix:tt, $from:tt, $suffix:tt $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
@@ -60,7 +64,8 @@ macro_rules! query_messages {
                     to_jsonb(a) AS "author: Json<User>",
                     r.body AS "reply_body?",
                     r.deleted_at AS "reply_deleted_at?",
-                    to_jsonb(ra) AS "reply_author: Json<User>"
+                    to_jsonb(ra) AS "reply_author: Json<User>",
+                    th.id AS "thread_id?: ServerThreadId"
                 FROM "#
                 + $from
                 + r#" m
@@ -71,6 +76,7 @@ macro_rules! query_messages {
                     AND r.text_channel_id = m.text_channel_id
                 LEFT JOIN users ra
                     ON ra.name = r.author_name AND ra.host = r.author_host
+                LEFT JOIN server_threads th ON th.starter_message_id = m.id
                 "#
                 + $suffix
             $(, $arg)*
@@ -80,7 +86,7 @@ macro_rules! query_messages {
 
 /// Validate the wire form of a message's content, which has nullable `body`
 /// and `deleted_at` fields.
-fn content(
+pub(super) fn content(
     body: Option<String>,
     deleted_at: Option<OffsetDateTime>,
 ) -> ApiResult<MessageContent> {
@@ -115,6 +121,7 @@ impl DbMessage {
             author: self.author.map(|json_user| json_user.0),
             reply_to: self.reply_to,
             reply_preview,
+            thread_id: self.thread_id,
             metadata: match self.metadata {
                 None => None,
                 Some(serde_json::Value::Object(metadata)) => Some(metadata),
@@ -424,11 +431,13 @@ pub async fn get_location(
 ) -> ApiResult<MessageLocation> {
     let row = sqlx::query!(
         r#"
-        SELECT c.server_id AS "server_id?", d.id AS "dm_channel_id?",
+        SELECT COALESCE(c.server_id, t.server_id) AS "server_id?",
+            d.id AS "dm_channel_id?",
             m.text_channel_id AS "text_channel_id!", m.author_name,
             m.author_host AS "author_host: Host"
         FROM messages m
         LEFT JOIN server_channels c ON c.text_channel_id = m.text_channel_id
+        LEFT JOIN server_threads t ON t.text_channel_id = m.text_channel_id
         LEFT JOIN dm_channels d ON d.text_channel_id = m.text_channel_id
         WHERE m.id = $1
         "#,

@@ -150,7 +150,8 @@ pub async fn get_server_id(
     Ok(server_id.into())
 }
 
-/// Get what owns a text channel: a server channel's server, or a DM channel.
+/// Get what owns a text channel: the server of a server channel or thread, or
+/// a DM channel.
 pub async fn get_owner_by_text_channel(
     pool: &DbPool,
     text_channel_id: TextChannelId,
@@ -158,8 +159,12 @@ pub async fn get_owner_by_text_channel(
     let row = sqlx::query!(
         r#"
         SELECT
-            (SELECT server_id FROM server_channels WHERE text_channel_id = $1)
-                AS server_id,
+            COALESCE(
+                (SELECT server_id FROM server_channels
+                    WHERE text_channel_id = $1),
+                (SELECT server_id FROM server_threads
+                    WHERE text_channel_id = $1)
+            ) AS server_id,
             (SELECT id FROM dm_channels WHERE text_channel_id = $1)
                 AS dm_channel_id
         "#,
@@ -202,6 +207,10 @@ pub async fn get_owners_by_text_channels(
             server_id AS "server_id?",
             NULL::UUID AS "dm_channel_id?"
         FROM server_channels
+        WHERE text_channel_id = ANY($1)
+        UNION ALL
+        SELECT text_channel_id, server_id, NULL
+        FROM server_threads
         WHERE text_channel_id = ANY($1)
         UNION ALL
         SELECT text_channel_id, NULL, id
@@ -317,7 +326,7 @@ pub async fn delete(
     Ok(text_channel_id.map(Into::into))
 }
 
-/// The text channels in a server.
+/// The text channels in a server, its threads' included.
 pub async fn get_text_channel_ids(
     executor: impl PgExecutor<'_>,
     server_id: ServerId,
@@ -325,7 +334,9 @@ pub async fn get_text_channel_ids(
     let ids = sqlx::query_scalar!(
         r#"
         SELECT text_channel_id AS "text_channel_id!" FROM server_channels
-        WHERE server_id = $1 AND text_channel_id IS NOT NULL;
+        WHERE server_id = $1 AND text_channel_id IS NOT NULL
+        UNION ALL
+        SELECT text_channel_id FROM server_threads WHERE server_id = $1;
         "#,
         server_id.as_uuid(),
     )

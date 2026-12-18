@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT text_channel_id FROM server_threads WHERE parent_channel_id = $1;",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "text_channel_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8874fab0a6693ab5b0e3ee4cf4f7acca649a6348d7dec6cdb702238424907e03"
+}

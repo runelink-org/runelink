@@ -6,9 +6,14 @@ use runelink_types::{
         ServerChannelKind, ServerChannelMove, ServerChannelUpdate,
         TextChannelOwner,
     },
+    message::MessageId,
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
         ServerRef, ServerRole, ServerUpdate,
+    },
+    thread::{
+        CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
+        ServerThreadUpdate,
     },
     user::{User, UserRef},
     ws::{ClientWsUpdate, FederationWsUpdate},
@@ -17,12 +22,12 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{
     ActorCtx, Change, Outcome, OwnerActor, OwnerMailbox, OwnerSender,
-    OwnerState, Role, Update, begin_checked,
+    OwnerState, Role, Update, begin_checked, message_upserted,
 };
 use crate::{
     auth::Authorization,
     auth_service::NAME_REUSE_DELAY,
-    channel_tree,
+    channel_tree, db,
     error::{ApiError, ApiResult},
     queries,
 };
@@ -50,6 +55,16 @@ pub(super) enum ServerOp {
         remote_user: Option<User>,
     },
     DeleteMembership(UserRef),
+    CreateThread {
+        channel_id: ServerChannelId,
+        new_thread: NewServerThread,
+        creator: UserRef,
+    },
+    UpdateThread {
+        thread_id: ServerThreadId,
+        update: ServerThreadUpdate,
+    },
+    DeleteThread(ServerThreadId),
 }
 
 #[derive(Debug)]
@@ -58,6 +73,8 @@ pub(super) enum ServerOutput {
     Channel(ServerChannel),
     Channels(Vec<ServerChannel>),
     Membership(Box<FullServerMembership>),
+    CreatedThread(Box<CreatedServerThread>),
+    Thread(Box<ServerThread>),
     Done,
 }
 
@@ -212,6 +229,12 @@ async fn apply(
                     "Only empty categories can be deleted".into(),
                 ));
             }
+            // Its threads go with it.
+            let thread_text_channels =
+                queries::threads::get_text_channel_ids_by_channel(
+                    &mut *conn, channel_id,
+                )
+                .await?;
             let text_channel_id =
                 queries::channels::delete(conn, server_id, channel_id).await?;
             let mut outcome = Outcome::new(
@@ -227,9 +250,12 @@ async fn apply(
                     },
                 },
             );
-            outcome
-                .changes
-                .extend(text_channel_id.map(Change::RemoveTextChannel));
+            outcome.changes.extend(
+                text_channel_id
+                    .into_iter()
+                    .chain(thread_text_channels)
+                    .map(Change::RemoveTextChannel),
+            );
             Ok(outcome)
         }
 
@@ -293,7 +319,175 @@ async fn apply(
             )
             .with_change(Change::RemoveMember(user_ref)))
         }
+
+        ServerOp::CreateThread {
+            channel_id,
+            new_thread,
+            creator,
+        } => {
+            create_thread(ctx, server_id, conn, channel_id, new_thread, creator)
+                .await
+        }
+
+        ServerOp::UpdateThread { thread_id, update } => {
+            let thread = queries::threads::update(
+                conn, host, server_id, thread_id, &update,
+            )
+            .await?;
+            let archive = Change::ArchiveTextChannel(
+                thread.text_channel_id,
+                thread.is_archived(),
+            );
+            Ok(Outcome::new(
+                ServerOutput::Thread(Box::new(thread.clone())),
+                thread_upserted(thread),
+            )
+            .with_change(archive))
+        }
+
+        ServerOp::DeleteThread(thread_id) => {
+            let (channel_id, text_channel_id) =
+                queries::threads::delete(conn, server_id, thread_id).await?;
+            let server_ref = ServerRef::new(host.clone(), server_id);
+            Ok(Outcome::new(
+                ServerOutput::Done,
+                Update {
+                    client: ClientWsUpdate::ThreadDeleted {
+                        server_ref: server_ref.clone(),
+                        channel_id,
+                        thread_id,
+                        text_channel_id,
+                    },
+                    federation: FederationWsUpdate::ThreadDeleted {
+                        server_ref,
+                        channel_id,
+                        thread_id,
+                        text_channel_id,
+                    },
+                },
+            )
+            .with_change(Change::RemoveTextChannel(text_channel_id)))
+        }
     }
+}
+
+/// Start a thread beneath a text channel of the server, from a message
+/// there, with its first message if one is given. The thread's text channel
+/// is new, so no channel actor orders its messages yet.
+async fn create_thread(
+    ctx: &ActorCtx,
+    server_id: ServerId,
+    conn: &mut PgConnection,
+    channel_id: ServerChannelId,
+    new_thread: NewServerThread,
+    creator: UserRef,
+) -> ApiResult<Outcome<ServerOutput>> {
+    let host = ctx.config.public_host();
+    let bad_request = |message: &str| ApiError::BadRequest(message.into());
+    let parent = queries::channels::get_by_id(&mut *conn, host, channel_id)
+        .await
+        .map_err(|error| match error {
+            ApiError::NotFound => bad_request("Parent channel not found"),
+            error => error,
+        })?;
+    if parent.server_id != server_id {
+        return Err(bad_request("Parent channel not found"));
+    }
+    let ServerChannelContent::Text {
+        text_channel_id: parent_text_channel_id,
+    } = parent.content
+    else {
+        return Err(bad_request("Threads can only start in text channels"));
+    };
+    let Some(starter_message_id) = new_thread.starter_message_id else {
+        return Err(bad_request(
+            "Threads in text channels start from a message",
+        ));
+    };
+    if let Some(first_message) = &new_thread.first_message {
+        if first_message.author != creator {
+            return Err(bad_request(
+                "A thread's first message is from its creator",
+            ));
+        }
+        if first_message.reply_to.is_some() {
+            return Err(bad_request(
+                "A thread's first message has nothing to reply to",
+            ));
+        }
+        // A retry gets the thread it already started
+        if let Some((thread_id, message_id)) = queries::threads::find_retried(
+            &mut *conn,
+            channel_id,
+            starter_message_id,
+            first_message,
+        )
+        .await?
+        {
+            let thread =
+                queries::threads::get_by_id(&mut *conn, host, thread_id)
+                    .await?;
+            let message =
+                queries::messages::get_by_id(&mut *conn, host, message_id)
+                    .await?;
+            return Ok(Outcome::unchanged(ServerOutput::CreatedThread(
+                Box::new(CreatedServerThread {
+                    thread,
+                    first_message: Some(message),
+                }),
+            )));
+        }
+    }
+    queries::threads::check_starter(
+        &mut *conn,
+        parent_text_channel_id,
+        starter_message_id,
+    )
+    .await?;
+    let (thread_id, text_channel_id) = queries::threads::insert(
+        &mut *conn,
+        server_id,
+        channel_id,
+        &new_thread,
+        &creator,
+    )
+    .await?;
+    let first_message = match &new_thread.first_message {
+        Some(new_message) => Some(
+            queries::messages::insert(
+                &mut *conn,
+                host,
+                MessageId::new(),
+                text_channel_id,
+                new_message,
+                db::now(),
+            )
+            .await
+            // The retry check above found no thread for this key
+            .map_err(|error| match error {
+                ApiError::DuplicateMessage(_) => ApiError::Conflict(
+                    "That idempotency key was used for another message".into(),
+                ),
+                error => error,
+            })?,
+        ),
+        None => None,
+    };
+    let thread =
+        queries::threads::get_by_id(&mut *conn, host, thread_id).await?;
+    let mut updates = vec![thread_upserted(thread.clone())];
+    updates.extend(first_message.clone().map(|message| {
+        message_upserted(TextChannelOwner::Server(server_id), message)
+    }));
+    Ok(Outcome {
+        output: ServerOutput::CreatedThread(Box::new(CreatedServerThread {
+            thread,
+            first_message,
+        })),
+        updates,
+        user_updates: Vec::new(),
+        changes: vec![Change::AddTextChannel(text_channel_id)],
+    })
 }
 
 /// Create the server along with its creator's admin membership, so that it is
@@ -401,6 +595,13 @@ fn channel_upserted(channel: ServerChannel) -> Update {
     Update {
         client: ClientWsUpdate::ChannelUpserted(channel.clone()),
         federation: FederationWsUpdate::ChannelUpserted(channel),
+    }
+}
+
+fn thread_upserted(thread: ServerThread) -> Update {
+    Update {
+        client: ClientWsUpdate::ThreadUpserted(thread.clone()),
+        federation: FederationWsUpdate::ThreadUpserted(thread),
     }
 }
 

@@ -5,8 +5,7 @@ use std::sync::Arc;
 use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
-    message::{Message, MessageId, MessageUpdate, NewMessage},
-    ws::{ClientWsUpdate, FederationWsUpdate},
+    message::{Message, MessageContent, MessageId, MessageUpdate, NewMessage},
 };
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
@@ -14,7 +13,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::{
     ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
-    SharedState, Update, begin_checked,
+    SharedState, begin_checked, message_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -81,17 +80,12 @@ pub(super) fn spawn(
             )
             .await;
             let result = match result {
-                Ok(message) => {
-                    let update = Update {
-                        client: ClientWsUpdate::MessageUpserted(
-                            message.clone(),
-                        ),
-                        federation: FederationWsUpdate::MessageUpserted {
-                            owner,
-                            message: message.clone(),
-                        },
-                    };
-                    ctx.fanout(&state.targets(&ctx.config), vec![update]).await;
+                Ok((message, changed)) => {
+                    if changed {
+                        let update = message_upserted(owner, message.clone());
+                        ctx.fanout(&state.targets(&ctx.config), vec![update])
+                            .await;
+                    }
                     Ok(message)
                 }
                 Err(error) => Err(error),
@@ -102,7 +96,8 @@ pub(super) fn spawn(
     mailbox
 }
 
-/// Run one operation in its own transaction.
+/// Run one operation in its own transaction, returning the message and
+/// whether it changed, so that clients are told.
 async fn execute(
     ctx: &ActorCtx,
     owner: TextChannelOwner,
@@ -111,14 +106,30 @@ async fn execute(
     clock: &mut Clock,
     op: ChannelOp,
     auth: Authorization,
-) -> ApiResult<Message> {
+) -> ApiResult<(Message, bool)> {
     let mut tx = begin_checked(ctx, owner, state, &auth).await?;
+    if matches!(op, ChannelOp::Create(_))
+        && state.archived_text_channels.contains(&text_channel_id)
+    {
+        return Err(ApiError::BadRequest(
+            "Archived threads take no new messages until they are reopened"
+                .into(),
+        ));
+    }
     let now = clock.next(&mut tx, text_channel_id).await?;
+    let is_delete = matches!(op, ChannelOp::Delete(_));
     let message =
         apply(&mut tx, ctx.config.public_host(), text_channel_id, op, now)
             .await?;
     tx.commit().await?;
-    Ok(message)
+    // Deleting again keeps the first deletion, which clients have, so they
+    // don't count it twice
+    let changed = !is_delete
+        || matches!(
+            message.content,
+            MessageContent::Deleted { deleted_at, .. } if deleted_at == now
+        );
+    Ok((message, changed))
 }
 
 async fn apply(

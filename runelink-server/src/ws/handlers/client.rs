@@ -540,9 +540,10 @@ pub(super) async fn handle_client_request(
                 &new_message,
             )
             .await?;
-            if mark_read {
-                ops::read_positions::mark_sent(state, &session, &message).await;
-            }
+            ops::read_positions::mark_sent(
+                state, &session, &message, mark_read,
+            )
+            .await;
             Ok(ClientWsReply::MessagesCreate(message))
         }
 
@@ -640,6 +641,96 @@ pub(super) async fn handle_client_request(
             let position =
                 ops::read_positions::set(state, &session, &message_ref).await?;
             Ok(ClientWsReply::ReadPositionsSet(position))
+        }
+
+        ClientWsRequest::ThreadsCreate {
+            channel_ref,
+            new_thread,
+        } => {
+            let requirement =
+                ops::threads::auth::create(state, &channel_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let created = ops::threads::create(
+                state,
+                &session,
+                &channel_ref,
+                &new_thread,
+            )
+            .await?;
+            Ok(ClientWsReply::ThreadsCreate(Box::new(created)))
+        }
+
+        ClientWsRequest::ThreadsGetByServer { server_ref } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::threads::auth::get_by_server(&server_ref),
+            )
+            .await?;
+            let threads =
+                ops::threads::get_by_server(state, &session, &server_ref)
+                    .await?;
+            Ok(ClientWsReply::ThreadsGetByServer(threads))
+        }
+
+        ClientWsRequest::ThreadsGetByChannel { channel_ref } => {
+            let requirement =
+                ops::channels::auth::get_by_id(state, &channel_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let threads =
+                ops::threads::get_by_channel(state, &session, &channel_ref)
+                    .await?;
+            Ok(ClientWsReply::ThreadsGetByChannel(threads))
+        }
+
+        ClientWsRequest::ThreadsGetById { thread_ref } => {
+            let requirement =
+                ops::threads::auth::get_by_id(state, &thread_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let thread =
+                ops::threads::get_by_id(state, &session, &thread_ref).await?;
+            Ok(ClientWsReply::ThreadsGetById(thread))
+        }
+
+        ClientWsRequest::ThreadsUpdate {
+            thread_ref,
+            thread_update,
+        } => {
+            let requirement =
+                ops::threads::auth::update(state, &thread_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let thread = ops::threads::update(
+                state,
+                &session,
+                &thread_ref,
+                &thread_update,
+            )
+            .await?;
+            Ok(ClientWsReply::ThreadsUpdate(thread))
+        }
+
+        ClientWsRequest::ThreadsDelete { thread_ref } => {
+            let requirement =
+                ops::threads::auth::delete(state, &thread_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            ops::threads::delete(state, &session, &thread_ref).await?;
+            Ok(ClientWsReply::ThreadsDelete)
+        }
+
+        ClientWsRequest::ThreadsJoin { thread_ref } => {
+            let requirement =
+                ops::threads::auth::join(state, &thread_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            ops::threads::join(state, &session, &thread_ref).await?;
+            Ok(ClientWsReply::ThreadsJoin)
+        }
+
+        ClientWsRequest::ThreadsLeave { thread_ref } => {
+            let session =
+                authorize_client(state, conn_id, ops::threads::auth::leave())
+                    .await?;
+            ops::threads::leave(state, &session, &thread_ref).await?;
+            Ok(ClientWsReply::ThreadsLeave)
         }
 
         ClientWsRequest::PresenceStatusUpdate { status } => {

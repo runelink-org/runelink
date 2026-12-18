@@ -763,6 +763,7 @@ mod tests {
                     host: runelink_types::host::Host::parse("localhost")
                         .unwrap(),
                     text_channel_id: TextChannelId::new(),
+                    thread_id: None,
                     author: None,
                     reply_to: None,
                     reply_preview: None,

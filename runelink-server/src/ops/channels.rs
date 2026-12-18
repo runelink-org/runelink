@@ -204,7 +204,7 @@ pub mod auth {
     use crate::auth::Requirement as Req;
 
     /// The server that owns a local server channel.
-    async fn local_server_ref(
+    pub(crate) async fn local_server_ref(
         state: &AppState,
         channel_id: ServerChannelId,
     ) -> ApiResult<ServerRef> {

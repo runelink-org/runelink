@@ -10,7 +10,7 @@ use runelink_types::capability::{
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
         NEGOTIATION_VERSION, auth, channels, dm_channels, dm_memberships,
-        memberships, messages, read_positions, servers, users,
+        memberships, messages, read_positions, servers, threads, users,
     },
 };
 use runelink_types::host::Host;
@@ -211,6 +211,25 @@ fn required_capability(
         (&Method::POST, "/messages/{host}/{id}/read") => required(
             Capability::ReadPositionsWrite,
             read_positions::WRITE_VERSIONS,
+        ),
+        (&Method::GET, "/channels/{host}/{id}/threads")
+        | (&Method::GET, "/servers/{host}/{id}/threads")
+        | (&Method::GET, "/threads/{host}/{id}") => {
+            required(Capability::ThreadsRead, threads::READ_VERSIONS)
+        }
+        (&Method::POST, "/channels/{host}/{id}/threads") => {
+            required(Capability::ThreadsCreate, threads::CREATE_VERSIONS)
+        }
+        (&Method::PATCH, "/threads/{host}/{id}") => {
+            required(Capability::ThreadsUpdate, threads::UPDATE_VERSIONS)
+        }
+        (&Method::DELETE, "/threads/{host}/{id}") => {
+            required(Capability::ThreadsDelete, threads::DELETE_VERSIONS)
+        }
+        (&Method::POST, "/threads/{host}/{id}/join")
+        | (&Method::POST, "/threads/{host}/{id}/leave") => required(
+            Capability::ThreadMembershipsWrite,
+            threads::MEMBERSHIPS_WRITE_VERSIONS,
         ),
         _ => None,
     }

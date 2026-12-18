@@ -2,7 +2,7 @@ use runelink_types::capability::{
     Capability, CapabilityVersion, preferred_version,
     versions::{
         auth, channels, dm_channels, dm_memberships, memberships, messages,
-        presence, read_positions, servers, system, users,
+        presence, read_positions, servers, system, threads, users,
     },
 };
 
@@ -49,6 +49,14 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::ServersDelete => servers::DELETE_VERSIONS,
         Capability::ServersEvents => &[],
         Capability::ServersRead => servers::READ_VERSIONS,
+        Capability::ThreadMembershipsWrite => {
+            threads::MEMBERSHIPS_WRITE_VERSIONS
+        }
+        Capability::ThreadsCreate => threads::CREATE_VERSIONS,
+        Capability::ThreadsDelete => threads::DELETE_VERSIONS,
+        Capability::ThreadsEvents => &[],
+        Capability::ThreadsRead => threads::READ_VERSIONS,
+        Capability::ThreadsUpdate => threads::UPDATE_VERSIONS,
         Capability::UsersCreate => users::CREATE_VERSIONS,
         Capability::UsersDelete => users::DELETE_VERSIONS,
         Capability::UsersEvents => &[],
@@ -101,6 +109,14 @@ pub const fn client_websocket(
         Capability::ServersDelete => servers::DELETE_VERSIONS,
         Capability::ServersEvents => servers::EVENTS_VERSIONS,
         Capability::ServersRead => servers::READ_VERSIONS,
+        Capability::ThreadMembershipsWrite => {
+            threads::MEMBERSHIPS_WRITE_VERSIONS
+        }
+        Capability::ThreadsCreate => threads::CREATE_VERSIONS,
+        Capability::ThreadsDelete => threads::DELETE_VERSIONS,
+        Capability::ThreadsEvents => threads::EVENTS_VERSIONS,
+        Capability::ThreadsRead => threads::READ_VERSIONS,
+        Capability::ThreadsUpdate => threads::UPDATE_VERSIONS,
         Capability::UsersCreate => users::CREATE_VERSIONS,
         Capability::UsersDelete => users::DELETE_VERSIONS,
         Capability::UsersEvents => users::EVENTS_VERSIONS,

@@ -4,6 +4,7 @@ use time::OffsetDateTime;
 use crate::{
     channel::{ServerChannelId, TextChannelOwner, TextChannelRef},
     message::MessageId,
+    thread::ServerThreadId,
 };
 
 /// Unread counts stop at this many messages.
@@ -46,23 +47,30 @@ pub struct ReadPositionSummary {
 /// text channel there, which the reader's home host keeps so that it can drop
 /// the position once they leave or the channel is deleted. On the wire the
 /// owner is flattened into exactly one of `server_id` or `dm_channel_id`.
+///
+/// A read position in a thread's text channel is also the reader's membership
+/// of the thread, so it only starts when they join the thread.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OwnedReadPosition {
     #[serde(flatten)]
     pub owner: TextChannelOwner,
-    /// The server channel that owns the text channel, which only servers
-    /// have.
+    /// The server channel that owns the text channel, or the thread's parent,
+    /// which only servers have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<ServerChannelId>,
+    /// The thread that owns the text channel, if one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ServerThreadId>,
     pub read_position: ReadPosition,
 }
 
 impl OwnedReadPosition {
     /// Whether the server channel is given exactly when a server owns the
-    /// text channel.
+    /// text channel, which threads also need.
     pub fn is_consistent(&self) -> bool {
-        matches!(self.owner, TextChannelOwner::Server(_))
-            == self.channel_id.is_some()
+        let is_server = matches!(self.owner, TextChannelOwner::Server(_));
+        is_server == self.channel_id.is_some()
+            && (is_server || self.thread_id.is_none())
     }
 }
 
@@ -96,6 +104,7 @@ mod tests {
                 OwnedReadPosition {
                     owner: TextChannelOwner::Server(server_id),
                     channel_id: Some(channel_id),
+                    thread_id: None,
                     read_position: read_position.clone(),
                 },
                 json!({
@@ -108,6 +117,7 @@ mod tests {
                 OwnedReadPosition {
                     owner: TextChannelOwner::DmChannel(dm_channel_id),
                     channel_id: None,
+                    thread_id: None,
                     read_position: read_position.clone(),
                 },
                 json!({

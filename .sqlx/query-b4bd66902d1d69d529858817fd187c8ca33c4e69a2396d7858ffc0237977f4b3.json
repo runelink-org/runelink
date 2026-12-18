@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT text_channel_id AS \"text_channel_id!\" FROM server_channels\n        WHERE server_id = $1 AND text_channel_id IS NOT NULL\n        UNION ALL\n        SELECT text_channel_id FROM server_threads WHERE server_id = $1;\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b4bd66902d1d69d529858817fd187c8ca33c4e69a2396d7858ffc0237977f4b3"
+}

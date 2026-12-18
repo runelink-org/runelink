@@ -4,7 +4,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
     host::Host,
-    ids::{TextChannelId, TextChannelRef},
+    ids::{ServerThreadId, TextChannelId, TextChannelRef},
     metadata::Metadata,
     user::{User, UserRef},
 };
@@ -24,6 +24,11 @@ pub struct Message {
     /// a message in the same text channel, as replies are sent to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_preview: Option<MessageReplyPreview>,
+    /// The thread started from this message, if any. Starting or deleting the
+    /// thread doesn't send the message again, since `ThreadUpserted` and
+    /// `ThreadDeleted` say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ServerThreadId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
     #[serde(flatten)]
