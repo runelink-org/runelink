@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT text_channel_id, channel_id AS \"channel_id!\",\n            thread_id AS \"thread_id!\"\n        FROM remote_read_positions\n        WHERE user_name = $1 AND user_host = $2 AND text_channel_host = $3\n            AND thread_id IS NOT NULL AND channel_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "remote_read_positions",
+            "name": "text_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "remote_read_positions",
+            "name": "channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "thread_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "remote_read_positions",
+            "name": "thread_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f9b7bbacba9763a715ed3645f70678018f1cb52961c070bc0914127e85886112"
+}

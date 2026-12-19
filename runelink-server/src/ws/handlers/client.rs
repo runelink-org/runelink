@@ -659,6 +659,16 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ReadPositionsSet(position))
         }
 
+        ClientWsRequest::ReadPositionsMark { message_ref } => {
+            let requirement =
+                ops::read_positions::auth::set(state, &message_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let position =
+                ops::read_positions::mark(state, &session, &message_ref)
+                    .await?;
+            Ok(ClientWsReply::ReadPositionsMark(position))
+        }
+
         ClientWsRequest::ThreadsCreate {
             channel_ref,
             new_thread,

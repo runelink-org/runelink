@@ -1,19 +1,20 @@
 //! Read positions, which a user's home host keeps for every text channel they
-//! are in, and which only the user sees. The hosts of remote text channels
-//! check positions there and summarize what comes after them.
+//! are in, with marks for messages after them that the user read on their
+//! own, and which only the user sees. The hosts of remote text channels check
+//! positions there and summarize what comes after them.
 
 use std::collections::{HashMap, HashSet};
 
 use futures_util::future::join_all;
 use runelink_types::{
-    channel::{TextChannelId, TextChannelRef},
+    channel::{ServerChannelId, TextChannelId, TextChannelRef},
     host::Host,
     message::{Message, MessageRef},
     read_position::{
-        OwnedReadPosition, ReadPosition, ReadPositionSummary,
+        MessagePosition, OwnedReadPosition, ReadPosition, ReadPositionSummary,
         UNREAD_COUNT_LIMIT,
     },
-    thread::ServerThreadRef,
+    thread::{ServerThreadId, ServerThreadRef},
     user::UserRef,
     ws::{ClientWsUpdate, FederationWsReply, FederationWsRequest},
 };
@@ -63,6 +64,7 @@ pub async fn get_all(
         &*state.db_pool,
         local_host,
         user_ref,
+        None,
     )
     .await?
     {
@@ -202,9 +204,14 @@ async fn backfill_host(
     )?;
     for position in &latest {
         check_owned(host, position)?;
-        if position.read_position.message.created_at > before {
+        if position.thread_id.is_some()
+            || position
+                .read_position
+                .message
+                .is_none_or(|message| message.created_at > before)
+        {
             return Err(ApiError::Internal(format!(
-                "{host} gave read positions after {before}"
+                "{host} gave read positions after {before} or in threads"
             )));
         }
     }
@@ -218,7 +225,10 @@ async fn backfill_host(
         )
         .await
         {
-            Ok(_) | Err(ApiError::NotFound) => {}
+            Ok(Some(moved)) => {
+                drop_passed_marks(state, user_ref, &moved.text_channel_ref);
+            }
+            Ok(None) | Err(ApiError::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
@@ -235,9 +245,9 @@ async fn remote_summaries(
     read_positions: Vec<ReadPosition>,
     text_channel_id: Option<TextChannelId>,
 ) -> ApiResult<Vec<ReadPositionSummary>> {
-    let read_messages = read_positions
+    let kept = read_positions
         .iter()
-        .map(|position| (position.text_channel_ref.id, position.message))
+        .map(|position| (position.text_channel_ref.id, position.clone()))
         .collect::<HashMap<_, _>>();
     let mut summaries = federation::request!(
         state,
@@ -249,14 +259,25 @@ async fn remote_summaries(
         },
         FederationWsReply::ReadPositionsGetSummaries(summaries) => summaries
     )?;
+    let threads = queries::read_positions::get_remote_threads(
+        &*state.db_pool,
+        reader(session)?,
+        host,
+    )
+    .await?;
     let mut seen = HashSet::new();
-    summaries.retain(|summary| {
+    summaries.retain_mut(|summary| {
         let id = summary.text_channel_ref.id;
-        text_channel_id.is_none_or(|wanted| id == wanted) && seen.insert(id)
+        attribute(summary, &threads)
+            && text_channel_id.is_none_or(|wanted| id == wanted)
+            && seen.insert(id)
     });
     for summary in &mut summaries {
-        summary.read_message =
-            read_messages.get(&summary.text_channel_ref.id).copied();
+        let position = kept.get(&summary.text_channel_ref.id);
+        summary.read_message = position.and_then(|position| position.message);
+        summary.read_marks = position
+            .map(|position| position.marks.clone())
+            .unwrap_or_default();
         summary.unread_count = summary.unread_count.min(UNREAD_COUNT_LIMIT);
     }
     // Catches up on latest messages that weren't relayed, such as while the
@@ -271,6 +292,25 @@ async fn remote_summaries(
     )
     .await;
     Ok(summaries)
+}
+
+/// Whether a peer's summary of a text channel there can be kept, with the
+/// thread and parent that this host stored for the user's position in it.
+/// Only this host knows which threads the user is in, so the peer's are
+/// replaced, and its thread summaries without a thread position here are
+/// left out.
+fn attribute(
+    summary: &mut ReadPositionSummary,
+    threads: &HashMap<TextChannelId, (ServerChannelId, ServerThreadId)>,
+) -> bool {
+    match threads.get(&summary.text_channel_ref.id) {
+        Some(&(channel_id, thread_id)) => {
+            summary.channel_id = Some(channel_id);
+            summary.thread_id = Some(thread_id);
+            true
+        }
+        None => summary.thread_id.is_none(),
+    }
 }
 
 /// Note when the latest messages in text channels on a peer were created, so
@@ -303,8 +343,9 @@ pub async fn note_remote_latest_messages(
 
 /// Move the session user's read position in a message's text channel to the
 /// message, unless it is already past it, and tell their clients if it
-/// moved. Returns where the position ends up. In a thread, only members have
-/// positions, so reading one doesn't join it, and fails for others.
+/// moved. Returns where the position ends up. In a thread,
+/// only members have positions, so reading one doesn't join it, and fails for
+/// others.
 pub async fn set(
     state: &AppState,
     session: &Session,
@@ -315,30 +356,93 @@ pub async fn set(
         .ok_or(ApiError::NotFound)
 }
 
-/// Write the session user's read position at a message as `write` allows,
-/// and tell their clients if it changed. Returns where the position ends up,
-/// if it has one.
-async fn write(
+/// Mark a message read on its own for the session user, if it is after their
+/// read position in its text channel, and tell their clients.
+/// Returns where the position ends up, with its marks. A text channel where
+/// they have no position starts one at no message, except a thread's, where
+/// only members have positions.
+pub async fn mark(
     state: &AppState,
     session: &Session,
     message_ref: &MessageRef,
-    write: PositionWrite,
-) -> ApiResult<Option<ReadPosition>> {
+) -> ApiResult<ReadPosition> {
     let user_ref = reader(session)?;
-    let pool = &*state.db_pool;
-    let (requested, moved) = match state.config.locality(&message_ref.host) {
+    let located = locate(state, session, message_ref).await?;
+    let text_channel_ref = &located.read_position.text_channel_ref;
+    let message = located
+        .read_position
+        .message
+        .ok_or_else(|| ApiError::Internal("Located no message".into()))?;
+    let local_host = state.config.public_host();
+    let mut start = located.clone();
+    start.read_position.message = None;
+    // In one transaction that keeps the position locked, so that a join or
+    // leave meanwhile can't lose the mark or bring back a position that was
+    // just dropped. Starting at no message moves nothing, so there are no
+    // passed marks to drop.
+    let mut tx = state.db_pool.begin().await?;
+    if text_channel_ref.host == *local_host {
+        queries::read_positions::upsert_local(
+            &mut *tx,
+            user_ref,
+            &start,
+            PositionWrite::Advance,
+        )
+        .await?;
+    } else {
+        queries::read_positions::upsert_remote(
+            &mut *tx,
+            user_ref,
+            &start,
+            PositionWrite::Advance,
+        )
+        .await?;
+    }
+    let exists = queries::read_positions::insert_mark(
+        &mut *tx,
+        local_host,
+        user_ref,
+        text_channel_ref,
+        message,
+    )
+    .await?;
+    if !exists {
+        return Err(if located.thread_id.is_some() {
+            not_joined()
+        } else {
+            ApiError::NotFound
+        });
+    }
+    let current = queries::read_positions::get(
+        &mut *tx,
+        local_host,
+        user_ref,
+        text_channel_ref,
+    )
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    // Even if nothing changed, so that a retry tells clients about a mark
+    // whose update was lost
+    notify(state, user_ref, vec![current.clone()]).await;
+    Ok(current)
+}
+
+/// The read position at a message, with what owns its text channel, which
+/// the message's host gives.
+async fn locate(
+    state: &AppState,
+    session: &Session,
+    message_ref: &MessageRef,
+) -> ApiResult<OwnedReadPosition> {
+    match state.config.locality(&message_ref.host) {
         Locality::Local => {
-            let position = queries::read_positions::locate(
-                pool,
+            queries::read_positions::locate(
+                &*state.db_pool,
                 &message_ref.host,
                 message_ref.id,
             )
-            .await?;
-            let moved = queries::read_positions::upsert_local(
-                pool, user_ref, &position, write,
-            )
-            .await?;
-            (position, moved)
+            .await
         }
         Locality::Remote(host) => {
             let position = federation::request!(
@@ -351,33 +455,122 @@ async fn write(
                 FederationWsReply::ReadPositionsLocate(position) => position
             )?;
             check_owned(host, &position)?;
-            if position.read_position.message.id != message_ref.id {
+            if position.read_position.message.map(|message| message.id)
+                != Some(message_ref.id)
+            {
                 return Err(ApiError::Internal(format!(
                     "{host} located the wrong message"
                 )));
             }
-            let moved = queries::read_positions::upsert_remote(
-                pool, user_ref, &position, write,
-            )
-            .await?;
-            (position, moved)
+            Ok(position)
         }
-    };
-    if let Some(position) = moved {
-        notify(state, user_ref, vec![position.clone()]).await;
-        return Ok(Some(position));
     }
-    // Already there or past it
+}
+
+/// Write a home user's read position, on this host or another, as `write`
+/// allows, dropping the marks it moves past. Returns the new position,
+/// without marks, if it changed.
+async fn upsert(
+    state: &AppState,
+    user_ref: &UserRef,
+    position: &OwnedReadPosition,
+    write: PositionWrite,
+) -> ApiResult<Option<ReadPosition>> {
+    let pool = &*state.db_pool;
+    let local_host = state.config.public_host();
+    let read_position = &position.read_position;
+    let moved = if read_position.text_channel_ref.host == *local_host {
+        queries::read_positions::upsert_local(pool, user_ref, position, write)
+            .await?
+    } else {
+        queries::read_positions::upsert_remote(pool, user_ref, position, write)
+            .await?
+    };
+    // Joining only starts positions, which have no marks yet
+    if moved.is_some() && write != PositionWrite::Join {
+        drop_passed_marks(state, user_ref, &read_position.text_channel_ref);
+    }
+    Ok(moved)
+}
+
+/// Drop the marks that a moved position passed, in the background, so that
+/// clients hear about the move as soon as it is written. Reads leave out
+/// passed marks, so failing to drop them only keeps them longer.
+fn drop_passed_marks(
+    state: &AppState,
+    user_ref: &UserRef,
+    text_channel_ref: &TextChannelRef,
+) {
+    let pool = state.db_pool.clone();
+    let local_host = state.config.public_host().clone();
+    let user_ref = user_ref.clone();
+    let text_channel_ref = text_channel_ref.clone();
+    tokio::spawn(async move {
+        if let Err(error) = queries::read_positions::delete_passed_marks(
+            &*pool,
+            &local_host,
+            &user_ref,
+            &text_channel_ref,
+        )
+        .await
+        {
+            log::warn!("Failed to drop passed read marks: {error}");
+        }
+    });
+}
+
+/// A home user's position in the text channel of a located message, with its
+/// marks. Fails in a thread they aren't in.
+async fn current(
+    state: &AppState,
+    user_ref: &UserRef,
+    located: &OwnedReadPosition,
+) -> ApiResult<Option<ReadPosition>> {
     let current = queries::read_positions::get(
-        pool,
+        &*state.db_pool,
         state.config.public_host(),
         user_ref,
-        &requested.read_position.text_channel_ref,
+        &located.read_position.text_channel_ref,
     )
     .await?;
-    if current.is_none() && requested.thread_id.is_some() {
-        return Err(ApiError::BadRequest(
-            "Join the thread to keep a read position in it".into(),
+    if current.is_none() && located.thread_id.is_some() {
+        return Err(not_joined());
+    }
+    Ok(current)
+}
+
+fn not_joined() -> ApiError {
+    ApiError::BadRequest("Join the thread to keep a read position in it".into())
+}
+
+/// Write the session user's read position at a message as `write` allows,
+/// and tell their clients if it changed. Returns where the position ends up,
+/// if it has one, with its marks only if it didn't change.
+async fn write(
+    state: &AppState,
+    session: &Session,
+    message_ref: &MessageRef,
+    write: PositionWrite,
+) -> ApiResult<Option<ReadPosition>> {
+    let user_ref = reader(session)?;
+    let located = locate(state, session, message_ref).await?;
+    if let Some(moved) = upsert(state, user_ref, &located, write).await? {
+        notify(state, user_ref, vec![moved.clone()]).await;
+        return Ok(Some(moved));
+    }
+    let current = current(state, user_ref, &located).await?;
+    // A join still in flight when the write looked for a thread position
+    // leaves it behind
+    let order = |message: Option<MessagePosition>| {
+        message.map(|message| (message.created_at, message.id.as_uuid()))
+    };
+    if write != PositionWrite::Join
+        && current.as_ref().is_some_and(|current| {
+            order(current.message) < order(located.read_position.message)
+        })
+    {
+        return Err(ApiError::Conflict(
+            "The read position changed meanwhile, so try again".into(),
         ));
     }
     Ok(current)
@@ -476,6 +669,15 @@ pub async fn store_seeded(
     }
     for position in read_positions {
         check_owned(host, position)?;
+        // Seeds are at the latest messages of the text channels a user
+        // joins with, so never in threads
+        if position.read_position.message.is_none()
+            || position.thread_id.is_some()
+        {
+            return Err(ApiError::Internal(format!(
+                "{host} seeded a read position at no message or in a thread"
+            )));
+        }
     }
     let mut tx = state.db_pool.begin().await?;
     let mut moved = Vec::new();
@@ -491,14 +693,18 @@ pub async fn store_seeded(
         );
     }
     tx.commit().await?;
+    for position in &moved {
+        drop_passed_marks(state, user_ref, &position.text_channel_ref);
+    }
     if !moved.is_empty() {
         notify(state, user_ref, moved).await;
     }
     Ok(())
 }
 
-/// Join the session user to a thread at `position`, its latest message, and
-/// tell their clients. Joining a thread they are in already changes nothing.
+/// Join the session user to a thread at `position`, its latest message, if it
+/// has any, and tell their clients. Joining a thread they are in already
+/// changes nothing.
 pub async fn join(
     state: &AppState,
     session: &Session,
@@ -506,28 +712,12 @@ pub async fn join(
 ) -> ApiResult<()> {
     let user_ref = reader(session)?;
     let host = &position.read_position.text_channel_ref.host;
-    let joined = match state.config.locality(host) {
-        Locality::Local => {
-            queries::read_positions::upsert_local(
-                &*state.db_pool,
-                user_ref,
-                position,
-                PositionWrite::Join,
-            )
-            .await?
-        }
-        Locality::Remote(host) => {
-            check_owned(host, position)?;
-            queries::read_positions::upsert_remote(
-                &*state.db_pool,
-                user_ref,
-                position,
-                PositionWrite::Join,
-            )
-            .await?
-        }
-    };
-    if let Some(position) = joined {
+    if let Locality::Remote(host) = state.config.locality(host) {
+        check_owned(host, position)?;
+    }
+    if let Some(position) =
+        upsert(state, user_ref, position, PositionWrite::Join).await?
+    {
         notify(state, user_ref, vec![position]).await;
     }
     Ok(())
@@ -565,15 +755,18 @@ pub async fn leave(
 }
 
 /// Positions from a peer must be in its own text channels, with an owner that
-/// matches the channel's kind, and not so far ahead that later messages could
-/// never move them.
+/// matches the channel's kind, at no message or one not so far ahead that
+/// later messages could never move it, and without marks.
 fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
     let read_position = &position.read_position;
     if read_position.text_channel_ref.host != *host
         || !position.is_consistent()
-        || !is_storable(read_position.message.created_at)
-        || read_position.message.created_at
-            > time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW
+        || !read_position.marks.is_empty()
+        || read_position.message.is_some_and(|message| {
+            !is_storable(message.created_at)
+                || message.created_at
+                    > time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW
+        })
     {
         return Err(ApiError::Internal(format!(
             "{host} gave an invalid read position"
@@ -582,10 +775,14 @@ fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
     Ok(())
 }
 
-/// Whether the database can store a time, which it does in UTC, where a time
-/// with an offset may be past the years it allows.
+/// Whether the database can store a time as it is, which it does in UTC to
+/// the microsecond, and give it back in RFC 3339, which only has years 0 to
+/// 9999. A time with an offset may be past those in UTC.
 pub fn is_storable(time: time::OffsetDateTime) -> bool {
-    time.checked_to_offset(time::UtcOffset::UTC).is_some()
+    time.nanosecond().is_multiple_of(1_000)
+        && time
+            .checked_to_offset(time::UtcOffset::UTC)
+            .is_some_and(|utc| (0..=9999).contains(&utc.year()))
 }
 
 /// Tell the user's clients that their read positions moved.
@@ -651,5 +848,43 @@ pub mod auth {
         pub fn get_for_member() -> Req {
             Req::Federation
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peers_summaries_take_the_threads_this_host_stored() {
+        let host = Host::parse("peer.example").unwrap();
+        let summary = |thread_id: Option<ServerThreadId>| ReadPositionSummary {
+            text_channel_ref: TextChannelRef::new(
+                host.clone(),
+                TextChannelId::new(),
+            ),
+            channel_id: Some(ServerChannelId::new()),
+            thread_id,
+            read_message: None,
+            read_marks: Vec::new(),
+            latest_message: None,
+            unread_count: 0,
+        };
+        let (parent, joined) = (ServerChannelId::new(), ServerThreadId::new());
+        let mut in_thread = summary(Some(ServerThreadId::new()));
+        let mut unmarked_thread = summary(None);
+        let threads = HashMap::from([
+            (in_thread.text_channel_ref.id, (parent, joined)),
+            (unmarked_thread.text_channel_ref.id, (parent, joined)),
+        ]);
+        // Another thread's ID, or none, is replaced with the joined one's.
+        for summary in [&mut in_thread, &mut unmarked_thread] {
+            assert!(attribute(summary, &threads));
+            assert_eq!(summary.channel_id, Some(parent));
+            assert_eq!(summary.thread_id, Some(joined));
+        }
+        // A text channel without a thread position here isn't a thread's.
+        assert!(!attribute(&mut summary(Some(joined)), &threads));
+        assert!(attribute(&mut summary(None), &threads));
     }
 }

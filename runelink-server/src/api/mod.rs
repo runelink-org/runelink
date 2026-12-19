@@ -58,6 +58,10 @@ pub fn router() -> Router<AppState> {
                 .patch(messages::update),
         )
         .route("/messages/{host}/{id}/read", post(read_positions::set))
+        .route(
+            "/messages/{host}/{id}/read_mark",
+            post(read_positions::mark),
+        )
         .route("/read_positions", get(read_positions::get_all))
         .route(
             "/text_channels/{host}/{id}/messages",

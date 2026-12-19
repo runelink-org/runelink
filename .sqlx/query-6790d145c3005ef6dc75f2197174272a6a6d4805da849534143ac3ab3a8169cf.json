@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH local AS (\n            DELETE FROM read_marks k\n            USING read_positions p\n            WHERE $3::TEXT IS NULL AND k.user_name = $1 AND k.user_host = $2\n                AND k.text_channel_id = $4\n                AND p.user_name = $1 AND p.user_host = $2\n                AND p.text_channel_id = $4\n                AND (k.message_created_at, k.message_id)\n                    <= (p.message_created_at, p.message_id)\n        )\n        DELETE FROM remote_read_marks k\n        USING remote_read_positions p\n        WHERE k.user_name = $1 AND k.user_host = $2\n            AND k.text_channel_host = $3 AND k.text_channel_id = $4\n            AND p.user_name = $1 AND p.user_host = $2\n            AND p.text_channel_host = $3 AND p.text_channel_id = $4\n            AND (k.message_created_at, k.message_id)\n                <= (p.message_created_at, p.message_id)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6790d145c3005ef6dc75f2197174272a6a6d4805da849534143ac3ab3a8169cf"
+}

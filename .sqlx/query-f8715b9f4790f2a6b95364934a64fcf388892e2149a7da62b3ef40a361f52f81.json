@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH positions AS (\n            SELECT NULL::TEXT AS host, text_channel_id, message_id,\n                message_created_at\n            FROM read_positions\n            WHERE user_name = $1 AND user_host = $2\n            UNION ALL\n            SELECT text_channel_host, text_channel_id, message_id,\n                message_created_at\n            FROM remote_read_positions\n            WHERE user_name = $1 AND user_host = $2\n        ), marks AS (\n            SELECT NULL::TEXT AS host, text_channel_id, message_id,\n                message_created_at\n            FROM read_marks\n            WHERE user_name = $1 AND user_host = $2\n            UNION ALL\n            SELECT text_channel_host, text_channel_id, message_id,\n                message_created_at\n            FROM remote_read_marks\n            WHERE user_name = $1 AND user_host = $2\n        )\n        SELECT p.host AS \"host?: Host\",\n            p.text_channel_id AS \"text_channel_id!\",\n            p.message_id, p.message_created_at,\n            COALESCE(k.ids, '{}') AS \"mark_ids!\",\n            COALESCE(k.times, '{}') AS \"mark_times!\"\n        FROM positions p\n        LEFT JOIN LATERAL (\n            SELECT\n                array_agg(m.message_id\n                    ORDER BY m.message_created_at, m.message_id) AS ids,\n                array_agg(m.message_created_at\n                    ORDER BY m.message_created_at, m.message_id) AS times\n            FROM marks m\n            WHERE m.host IS NOT DISTINCT FROM p.host\n                AND m.text_channel_id = p.text_channel_id\n                AND (\n                    p.message_id IS NULL\n                    OR (m.message_created_at, m.message_id)\n                        > (p.message_created_at, p.message_id)\n                )\n        ) k ON TRUE\n        WHERE $3::UUID IS NULL\n            OR (p.text_channel_id = $3 AND p.host IS NOT DISTINCT FROM $4)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host?: Host",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "message_id",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "message_created_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "mark_ids!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "mark_times!",
+        "type_info": "TimestamptzArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f8715b9f4790f2a6b95364934a64fcf388892e2149a7da62b3ef40a361f52f81"
+}

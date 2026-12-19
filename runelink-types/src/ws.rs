@@ -224,9 +224,16 @@ pub enum ClientWsRequest {
         text_channel_ref: TextChannelRef,
     },
     /// Moves the authenticated user's read position in a message's text
-    /// channel to the message, unless it is already past it. Replies with the
-    /// position it ends up at.
+    /// channel to the message, unless it is already past it, which drops the
+    /// marks it passes. Replies with the position it ends up at, which leaves
+    /// out the marks after it if it moved, so clients keep theirs.
     ReadPositionsSet {
+        message_ref: MessageRef,
+    },
+    /// Marks a message read on its own for the authenticated user, unless
+    /// their read position in its text channel is already past it. Replies
+    /// with the position it ends up at.
+    ReadPositionsMark {
         message_ref: MessageRef,
     },
     /// Starts a thread beneath a server channel, joined by the
@@ -255,8 +262,8 @@ pub enum ClientWsRequest {
         thread_ref: ServerThreadRef,
     },
     /// Joins the authenticated user to a thread, starting their read
-    /// position at its latest message. Threads without messages can't be
-    /// joined yet.
+    /// position at its latest message, or at no message in a thread without
+    /// any.
     ThreadsJoin {
         thread_ref: ServerThreadRef,
     },
@@ -342,7 +349,9 @@ impl ClientWsRequest {
             | Self::ReadPositionsGetByTextChannel { .. } => {
                 Capability::ReadPositionsRead
             }
-            Self::ReadPositionsSet { .. } => Capability::ReadPositionsWrite,
+            Self::ReadPositionsSet { .. } | Self::ReadPositionsMark { .. } => {
+                Capability::ReadPositionsWrite
+            }
             Self::ThreadsCreate { .. } => Capability::ThreadsCreate,
             Self::ThreadsGetByServer { .. }
             | Self::ThreadsGetByChannel { .. }
@@ -481,6 +490,9 @@ impl ClientWsRequest {
             Self::ReadPositionsSet { .. } => {
                 matches!(reply, Reply::ReadPositionsSet(_))
             }
+            Self::ReadPositionsMark { .. } => {
+                matches!(reply, Reply::ReadPositionsMark(_))
+            }
             Self::ThreadsCreate { .. } => {
                 matches!(reply, Reply::ThreadsCreate(_))
             }
@@ -559,6 +571,7 @@ pub enum ClientWsReply {
     ReadPositionsGetAll(Vec<ReadPositionSummary>),
     ReadPositionsGetByTextChannel(ReadPositionSummary),
     ReadPositionsSet(ReadPosition),
+    ReadPositionsMark(ReadPosition),
     ThreadsCreate(Box<CreatedServerThread>),
     ThreadsGetByServer(Vec<ServerThread>),
     ThreadsGetByChannel(Vec<ServerThread>),
@@ -993,10 +1006,12 @@ pub enum ClientWsUpdate {
     /// authenticated user is in, which may include that user. Channels with
     /// no update have no one typing.
     PresenceTypingUpdated(ChannelTyping),
-    /// Read positions of the authenticated user's that moved, including
-    /// those they start with in the text channels of a server or DM channel
-    /// they join. Updates and replies may arrive out of order, so clients
-    /// keep the later position.
+    /// Read positions of the authenticated user's that moved or gained
+    /// marks, including those they start with in the text channels of a
+    /// server or DM channel they join. Positions may be sent again
+    /// unchanged. Updates and replies may arrive out of order, and may leave
+    /// out marks, so clients keep the later position with the marks of both
+    /// that are after it.
     ReadPositionsUpdated(Vec<ReadPosition>),
     /// Read positions of the authenticated user's that were dropped, because
     /// they left the threads that own their text channels.
@@ -1351,16 +1366,13 @@ mod tests {
             ),
             channel_id: None,
             thread_id: None,
-            read_position: crate::read_position::ReadPosition {
-                text_channel_ref: TextChannelRef::new(
-                    host.clone(),
-                    TextChannelId::new(),
-                ),
-                message: crate::read_position::MessagePosition {
+            read_position: crate::read_position::ReadPosition::new(
+                TextChannelRef::new(host.clone(), TextChannelId::new()),
+                Some(crate::read_position::MessagePosition {
                     id: MessageId::new(),
                     created_at: OffsetDateTime::UNIX_EPOCH,
-                },
-            },
+                }),
+            ),
         }
     }
 
@@ -1468,6 +1480,19 @@ mod tests {
             .unwrap(),
             serde_json::json!({
                 "type": "read_positions_set",
+                "data": { "message_ref": { "host": "a.example", "id": id } }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ClientWsRequest::ReadPositionsMark {
+                message_ref: crate::message::MessageRef::new(
+                    host("a.example"),
+                    message_id,
+                ),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "type": "read_positions_mark",
                 "data": { "message_ref": { "host": "a.example", "id": id } }
             })
         );
@@ -1936,7 +1961,10 @@ mod tests {
                 host.clone(),
                 TextChannelId::new(),
             ),
+            channel_id: None,
+            thread_id: None,
             read_message: None,
+            read_marks: Vec::new(),
             latest_message: None,
             unread_count: 0,
         };

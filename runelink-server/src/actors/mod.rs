@@ -1711,18 +1711,19 @@ mod tests {
             .await
             .unwrap();
         // Only the channel with a message gets a position.
-        let expected = vec![ReadPosition {
-            text_channel_ref: f.actors.ctx.config.local_ref(text_channel_id),
-            message: MessagePosition {
+        let expected = vec![ReadPosition::new(
+            f.actors.ctx.config.local_ref(text_channel_id),
+            Some(MessagePosition {
                 id: message.id,
                 created_at: message.created_at,
-            },
-        }];
+            }),
+        )];
         assert_eq!(
             queries::read_positions::get_by_user(
                 &*f.pool,
                 f.actors.ctx.config.public_host(),
-                &f.user_ref
+                &f.user_ref,
+                None,
             )
             .await
             .unwrap(),
