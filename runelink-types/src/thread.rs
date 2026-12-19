@@ -44,7 +44,7 @@ pub struct ServerThread {
     pub creator: Option<User>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
-    /// Archived threads take no new messages until they are reopened.
+    /// A new message in an archived thread reopens it.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub archived_at: Option<OffsetDateTime>,
     /// Its messages that aren't deleted, as of when it was read. Updates

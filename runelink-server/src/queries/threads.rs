@@ -403,21 +403,23 @@ pub async fn get_text_channel_ids_by_channel(
     Ok(ids.into_iter().map(Into::into).collect())
 }
 
-/// The text channels of a server's archived threads.
-pub async fn get_archived_text_channel_ids(
+/// Reopen the thread that owns a text channel if it is archived, returning
+/// its ID if it was.
+pub async fn reopen(
     executor: impl PgExecutor<'_>,
-    server_id: ServerId,
-) -> ApiResult<Vec<TextChannelId>> {
-    let ids = sqlx::query_scalar!(
+    text_channel_id: TextChannelId,
+) -> ApiResult<Option<ServerThreadId>> {
+    let id = sqlx::query_scalar!(
         r#"
-        SELECT text_channel_id FROM server_threads
-        WHERE server_id = $1 AND archived_at IS NOT NULL;
+        UPDATE server_threads SET archived_at = NULL
+        WHERE text_channel_id = $1 AND archived_at IS NOT NULL
+        RETURNING id;
         "#,
-        server_id.as_uuid(),
+        text_channel_id.as_uuid(),
     )
-    .fetch_all(executor)
+    .fetch_optional(executor)
     .await?;
-    Ok(ids.into_iter().map(Into::into).collect())
+    Ok(id.map(Into::into))
 }
 
 /// Whether a message can start a thread in a text channel: it is there and
@@ -689,11 +691,18 @@ mod tests {
                 .len(),
             1
         );
+
+        // Reopening it for a new message works once.
         assert_eq!(
-            get_archived_text_channel_ids(&pool, server.into())
+            reopen(&pool, text_channel_id).await.unwrap(),
+            Some(thread_id)
+        );
+        assert_eq!(reopen(&pool, text_channel_id).await.unwrap(), None);
+        assert!(
+            !get_by_id(&pool, host, thread_id)
                 .await
-                .unwrap(),
-            vec![text_channel_id]
+                .unwrap()
+                .is_archived()
         );
 
         // Deleting the parent deletes the thread and its text channel.

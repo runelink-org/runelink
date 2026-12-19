@@ -996,11 +996,13 @@ pub enum ClientWsUpdate {
     ReadPositionsDeleted {
         text_channel_refs: Vec<TextChannelRef>,
     },
-    /// A thread was started, edited, archived, or reopened. Messages in it
-    /// don't send it again, so clients keep it current from `MessageUpserted`:
-    /// a message after `latest_message` is new, so it becomes `latest_message`
-    /// and adds one to `message_count`, and a message that becomes deleted
-    /// takes one away. The starter message is its `starter_preview`.
+    /// A thread was started, edited, archived, or reopened, as a new message
+    /// in an archived thread does before the message arrives. Messages don't
+    /// otherwise send it again, so clients keep it current from
+    /// `MessageUpserted`: a message after `latest_message` is new, so it
+    /// becomes `latest_message` and adds one to `message_count`, and a
+    /// message that becomes deleted takes one away. The starter message is
+    /// its `starter_preview`.
     ThreadUpserted(ServerThread),
     /// A thread, its text channel, and the read positions in it were deleted.
     ThreadDeleted {
