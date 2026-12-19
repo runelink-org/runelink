@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT text_channel_id FROM server_threads\n        WHERE server_id = $1 AND archived_at IS NOT NULL;\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "text_channel_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a5969cca889a51ab783d44854ab7d7a594b25b11327c90bcf63a6d66e18d2386"
+}

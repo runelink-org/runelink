@@ -1,6 +1,6 @@
 //! The channel actor: the messages of one text channel.
 
-use std::sync::Arc;
+use std::{ops::Deref, sync::Arc};
 
 use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
@@ -9,7 +9,7 @@ use runelink_types::{
 };
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, RwLockReadGuard, RwLockWriteGuard, mpsc};
 
 use super::{
     ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
@@ -36,7 +36,7 @@ pub(super) fn spawn(
     registry: Arc<Mutex<Registry>>,
     owner: TextChannelOwner,
     text_channel_id: TextChannelId,
-    state: SharedState,
+    shared: SharedState,
 ) -> ChannelMailbox {
     let (mailbox, mut inbox) =
         mpsc::channel::<Envelope<ChannelOp, Message>>(MAILBOX_CAPACITY);
@@ -45,7 +45,16 @@ pub(super) fn spawn(
         while let Some(Envelope { op, auth, reply }) = inbox.recv().await {
             // Held until the message is fanned out, so that owner operations
             // never interleave with it.
-            let state = state.read().await;
+            let mut state = Guard::Read(shared.read().await);
+            // A message that reopens its archived thread runs alone, as an
+            // owner operation does, so that nothing changes the thread, such
+            // as its starter message, before clients hear about it.
+            let reopens = matches!(op, ChannelOp::Create(_))
+                && state.archived_text_channels.contains(&text_channel_id);
+            if reopens {
+                drop(state);
+                state = Guard::Write(shared.write().await);
+            }
             if !state.text_channels.contains(&text_channel_id) {
                 let _ = reply.send(Err(ApiError::NotFound));
                 drop(state);
@@ -81,6 +90,9 @@ pub(super) fn spawn(
             .await;
             let result = match result {
                 Ok((message, updates)) => {
+                    if let Guard::Write(state) = &mut state {
+                        state.archived_text_channels.remove(&text_channel_id);
+                    }
                     ctx.fanout(&state.targets(&ctx.config), updates).await;
                     Ok(message)
                 }
@@ -90,6 +102,24 @@ pub(super) fn spawn(
         }
     });
     mailbox
+}
+
+/// The channel actor's hold on its owner's state: the read side, or the write
+/// side for a message that reopens its thread.
+enum Guard<'a> {
+    Read(RwLockReadGuard<'a, OwnerState>),
+    Write(RwLockWriteGuard<'a, OwnerState>),
+}
+
+impl Deref for Guard<'_> {
+    type Target = OwnerState;
+
+    fn deref(&self) -> &OwnerState {
+        match self {
+            Self::Read(guard) => guard,
+            Self::Write(guard) => guard,
+        }
+    }
 }
 
 /// Run one operation in its own transaction, returning the message and the
@@ -109,7 +139,7 @@ async fn execute(
     // A new message reopens its archived thread, which clients hear about
     // first.
     if matches!(op, ChannelOp::Create(_))
-        && matches!(owner, TextChannelOwner::Server(_))
+        && state.archived_text_channels.contains(&text_channel_id)
         && let Some(thread_id) =
             queries::threads::reopen(&mut *tx, text_channel_id).await?
     {

@@ -334,10 +334,15 @@ async fn apply(
                 conn, host, server_id, thread_id, &update,
             )
             .await?;
+            let archive = Change::ArchiveTextChannel(
+                thread.text_channel_id,
+                thread.is_archived(),
+            );
             Ok(Outcome::new(
                 ServerOutput::Thread(Box::new(thread.clone())),
                 thread_upserted(thread),
-            ))
+            )
+            .with_change(archive))
         }
 
         ServerOp::DeleteThread(thread_id) => {

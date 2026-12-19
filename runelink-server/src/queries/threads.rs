@@ -403,6 +403,23 @@ pub async fn get_text_channel_ids_by_channel(
     Ok(ids.into_iter().map(Into::into).collect())
 }
 
+/// The text channels of a server's archived threads.
+pub async fn get_archived_text_channel_ids(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+) -> ApiResult<Vec<TextChannelId>> {
+    let ids = sqlx::query_scalar!(
+        r#"
+        SELECT text_channel_id FROM server_threads
+        WHERE server_id = $1 AND archived_at IS NOT NULL;
+        "#,
+        server_id.as_uuid(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(ids.into_iter().map(Into::into).collect())
+}
+
 /// Reopen the thread that owns a text channel if it is archived, returning
 /// its ID if it was.
 pub async fn reopen(
@@ -690,6 +707,12 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        assert_eq!(
+            get_archived_text_channel_ids(&pool, server.into())
+                .await
+                .unwrap(),
+            vec![text_channel_id]
         );
 
         // Reopening it for a new message works once.
