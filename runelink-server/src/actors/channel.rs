@@ -90,10 +90,15 @@ pub(super) fn spawn(
             .await;
             let result = match result {
                 Ok((message, updates)) => {
+                    // If this isn't reached after a commit, the entry only
+                    // costs a later message the write lock, since reopening
+                    // checks the database.
                     if let Guard::Write(state) = &mut state {
                         state.archived_text_channels.remove(&text_channel_id);
                     }
-                    ctx.fanout(&state.targets(&ctx.config), updates).await;
+                    if !updates.is_empty() {
+                        ctx.fanout(&state.targets(&ctx.config), updates).await;
+                    }
                     Ok(message)
                 }
                 Err(error) => Err(error),

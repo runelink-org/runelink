@@ -158,7 +158,8 @@ impl Targets {
     }
 }
 
-/// What an owner's actors know about it, kept current by the owner's actor.
+/// What an owner's actors know about it, kept current by them under the write
+/// lock.
 #[derive(Debug, Default)]
 struct OwnerState {
     /// Set once the owner's actor stops: the owner is gone, its creation
@@ -1039,8 +1040,8 @@ impl Actors {
                 }
             };
             // Loaded without holding the registry, so that unknown IDs and
-            // slow loads never hold up other lookups. Only an owner's actor
-            // changes it, so what was loaded is still current unless an actor
+            // slow loads never hold up other lookups. Only an owner's actors
+            // change it, so what was loaded is still current unless an actor
             // started and then stopped meanwhile.
             let loaded = OwnerState::load(&self.ctx, owner).await?;
             let mut registry = self.registry.lock().await;
