@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use runelink_types::{
     channel::{
-        ServerChannelId, TextChannelId, TextChannelOwner, TextChannelRef,
+        ServerChannelId, ServerChannelRef, TextChannelId, TextChannelOwner,
+        TextChannelRef,
     },
     host::Host,
     message::MessageId,
@@ -441,6 +442,39 @@ fn message_parts(
         .unzip()
 }
 
+/// The threads beneath a server channel, on this host or another, that a home
+/// user is in.
+pub async fn get_joined_thread_ids(
+    executor: impl PgExecutor<'_>,
+    local_host: &Host,
+    user_ref: &UserRef,
+    channel_ref: &ServerChannelRef,
+) -> ApiResult<Vec<ServerThreadId>> {
+    let host =
+        (channel_ref.host != *local_host).then_some(channel_ref.host.as_str());
+    let ids = sqlx::query_scalar!(
+        r#"
+        SELECT t.id AS "id!"
+        FROM read_positions rp
+        JOIN server_threads t ON t.text_channel_id = rp.text_channel_id
+        WHERE $3::TEXT IS NULL AND rp.user_name = $1 AND rp.user_host = $2
+            AND t.parent_channel_id = $4
+        UNION ALL
+        SELECT thread_id AS "id!"
+        FROM remote_read_positions
+        WHERE user_name = $1 AND user_host = $2 AND text_channel_host = $3
+            AND channel_id = $4 AND thread_id IS NOT NULL
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        host,
+        channel_ref.id.as_uuid(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(ids.into_iter().map(Into::into).collect())
+}
+
 /// Mark a message read on its own for a home user, if it is after their read
 /// position in its text channel, on this host or another. Only positions that
 /// exist get marks. Returns whether the position exists, which is locked
@@ -697,7 +731,8 @@ fn marks(ids: Vec<Uuid>, times: Vec<OffsetDateTime>) -> Vec<MessagePosition> {
 /// `text_channel_id`. `read_positions` gives their positions and marks,
 /// which their home host keeps, and those in other text channels are ignored.
 /// Threads are only summarized where the user has a position, since that is
-/// their membership.
+/// their membership. Archived threads have nothing unread, nor do closed
+/// posts count in their forum, until a message reopens them.
 pub async fn get_summaries(
     executor: impl PgExecutor<'_>,
     host: &Host,
@@ -732,19 +767,21 @@ pub async fn get_summaries(
         r#"
         WITH channels AS (
             SELECT c.text_channel_id AS id, c.id AS channel_id,
-                NULL::UUID AS thread_id
+                NULL::UUID AS thread_id, c.kind = 'forum' AS is_forum,
+                FALSE AS is_archived
             FROM server_users u
             JOIN server_channels c ON c.server_id = u.server_id
             WHERE u.user_name = $1 AND u.user_host = $2
                 AND c.text_channel_id IS NOT NULL
             UNION ALL
-            SELECT t.text_channel_id, t.parent_channel_id, t.id
+            SELECT t.text_channel_id, t.parent_channel_id, t.id, FALSE,
+                t.archived_at IS NOT NULL
             FROM server_users u
             JOIN server_threads t ON t.server_id = u.server_id
             WHERE u.user_name = $1 AND u.user_host = $2
                 AND t.text_channel_id = ANY($3)
             UNION ALL
-            SELECT d.text_channel_id, NULL, NULL
+            SELECT d.text_channel_id, NULL, NULL, FALSE, FALSE
             FROM dm_channel_members u
             JOIN dm_channels d ON d.id = u.dm_channel_id
             WHERE u.user_name = $1 AND u.user_host = $2
@@ -759,7 +796,8 @@ pub async fn get_summaries(
                 FROM (
                     SELECT 1
                     FROM messages m
-                    WHERE m.text_channel_id = c.id AND m.deleted_at IS NULL
+                    WHERE NOT c.is_archived
+                        AND m.text_channel_id = c.id AND m.deleted_at IS NULL
                         AND (m.author_name, m.author_host)
                             IS DISTINCT FROM ($1, $2)
                         -- Without a position, every message is unread. One
@@ -769,6 +807,13 @@ pub async fn get_summaries(
                             COALESCE(p.message_id, '00000000-0000-0000-0000-000000000000')
                         )
                         AND m.id <> ALL($8::UUID[])
+                        AND NOT (
+                            c.is_forum AND EXISTS (
+                                SELECT FROM server_threads t
+                                WHERE t.starter_message_id = m.id
+                                    AND t.archived_at IS NOT NULL
+                            )
+                        )
                     LIMIT $6
                 ) unread
             ) AS "unread_count!"
@@ -1289,7 +1334,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        message(&pool, text_channels[0], &other, 0, false).await;
+        let starter = message(&pool, text_channels[0], &other, 0, false).await;
         let first = message(&pool, text_channels[1], &other, 1, false).await;
         let second = message(&pool, text_channels[1], &other, 2, false).await;
 
@@ -1351,6 +1396,42 @@ mod tests {
             })
             .unwrap();
         assert_eq!(in_thread.unread_count, 1);
+
+        // An archived thread counts nothing unread, nor does its starter if
+        // it is a post.
+        sqlx::query("UPDATE server_threads SET starter_message_id = $1, archived_at = NOW() WHERE id = $2")
+            .bind(starter.as_uuid())
+            .bind(thread)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let unread_counts = async || {
+            let mut summaries =
+                get_summaries(&pool, host, &reader, &positions, None)
+                    .await
+                    .unwrap();
+            summaries.sort_by_key(|summary| summary.thread_id.is_some());
+            summaries
+                .iter()
+                .map(|summary| summary.unread_count)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(unread_counts().await, vec![1, 0]);
+        sqlx::query("UPDATE server_channels SET kind = 'forum' WHERE id = $1")
+            .bind(parent)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(unread_counts().await, vec![0, 0]);
+        sqlx::query(
+            "UPDATE server_threads SET archived_at = NULL WHERE id = $1",
+        )
+        .bind(thread)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unread_counts().await, vec![1, 1]);
+
         // Once joined, reading moves the position.
         assert!(
             upsert_local(&pool, &reader, &at_second, PositionWrite::Advance)

@@ -63,3 +63,26 @@ pub async fn set(
     )
     .await
 }
+
+/// Mark a message read on its own, unless the authenticated user's read
+/// position is already past it. Returns where the position ends up.
+pub async fn mark(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    message_ref: &MessageRef,
+) -> Result<ReadPosition> {
+    let url = format!(
+        "{api_url}/messages/{}/{}/read_mark",
+        message_ref.host, message_ref.id
+    );
+    info!("marking message read on its own: {url}");
+    post_json_authed(
+        client,
+        &url,
+        access_token,
+        &(),
+        Capability::ReadPositionsWrite,
+    )
+    .await
+}

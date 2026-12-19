@@ -73,7 +73,8 @@ pub struct ReadPositionSummary {
     pub latest_message: Option<MessagePosition>,
     /// The unread messages after `read_message`, leaving out those in
     /// `read_marks`, deleted messages, and the user's own, up to
-    /// [`UNREAD_COUNT_LIMIT`].
+    /// [`UNREAD_COUNT_LIMIT`]. An archived thread counts none, and a forum
+    /// leaves out its closed posts.
     pub unread_count: u32,
 }
 

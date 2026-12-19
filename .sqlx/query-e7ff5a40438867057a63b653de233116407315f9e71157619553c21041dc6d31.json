@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                t.id AS \"id!\",\n                t.server_id AS \"server_id!\",\n                t.parent_channel_id AS \"parent_channel_id!\",\n                t.text_channel_id AS \"text_channel_id!\",\n                t.starter_message_id,\n                t.title,\n                t.metadata,\n                t.archived_at,\n                t.created_at AS \"created_at!\",\n                t.updated_at AS \"updated_at!\",\n                to_jsonb(c) AS \"creator: Json<User>\",\n                to_jsonb(sa) AS \"starter_author: Json<User>\",\n                s.body AS \"starter_body?\",\n                s.deleted_at AS \"starter_deleted_at?\",\n                (\n                    SELECT count(*)\n                    FROM messages m\n                    WHERE m.text_channel_id = t.text_channel_id\n                        AND m.deleted_at IS NULL\n                ) AS \"message_count!\",\n                latest.id AS \"latest_message_id?\",\n                latest.created_at AS \"latest_message_created_at?\"\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN users sa\n                ON sa.name = s.author_name AND sa.host = s.author_host\n            LEFT JOIN LATERAL (\n                SELECT id, created_at\n                FROM messages\n                WHERE text_channel_id = t.text_channel_id\n                ORDER BY created_at DESC, id DESC\n                LIMIT 1\n            ) latest ON TRUE\n            \n        WHERE t.parent_channel_id = $1\n        ORDER BY COALESCE(latest.created_at, t.created_at) DESC, t.id DESC\n        ",
+  "query": "\n            SELECT\n                t.id AS \"id!\",\n                t.server_id AS \"server_id!\",\n                t.parent_channel_id AS \"parent_channel_id!\",\n                t.text_channel_id AS \"text_channel_id!\",\n                t.starter_message_id,\n                t.title,\n                t.metadata,\n                t.archived_at,\n                t.created_at AS \"created_at!\",\n                t.updated_at AS \"updated_at!\",\n                to_jsonb(c) AS \"creator: Json<User>\",\n                to_jsonb(sa) AS \"starter_author: Json<User>\",\n                s.created_at AS \"starter_created_at?\",\n                s.body AS \"starter_body?\",\n                s.deleted_at AS \"starter_deleted_at?\",\n                (\n                    SELECT count(*)\n                    FROM messages m\n                    WHERE m.text_channel_id = t.text_channel_id\n                        AND m.deleted_at IS NULL\n                ) AS \"message_count!\",\n                latest.id AS \"latest_message_id?\",\n                latest.created_at AS \"latest_message_created_at?\"\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN users sa\n                ON sa.name = s.author_name AND sa.host = s.author_host\n            LEFT JOIN LATERAL (\n                SELECT id, created_at\n                FROM messages\n                WHERE text_channel_id = t.text_channel_id\n                ORDER BY created_at DESC, id DESC\n                LIMIT 1\n            ) latest ON TRUE\n            \n        CROSS JOIN LATERAL (\n            SELECT CASE WHEN $2 THEN t.created_at\n                ELSE COALESCE(latest.created_at, t.created_at)\n            END AS time\n        ) sort\n        WHERE t.parent_channel_id = $1\n            AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)\n            AND ($5::BOOL IS NULL OR (t.id = ANY($6)) = $5)\n            AND (\n                $7::TEXT IS NULL\n                OR ($11 AND lower($7) IN (\n                    lower(c.display_name),\n                    t.creator_name,\n                    '@' || t.creator_host,\n                    t.creator_name || '@' || t.creator_host\n                ))\n                OR (NOT $11 AND (\n                    strpos(lower(c.display_name), lower($7)) > 0\n                    OR strpos(\n                        CASE WHEN strpos($7, '@') > 0\n                            THEN t.creator_name || '@' || t.creator_host\n                            ELSE t.creator_name\n                        END,\n                        lower($7)\n                    ) > 0\n                ))\n            )\n            AND ($12::TEXT IS NULL OR strpos(lower(t.title), lower($12)) > 0)\n            AND (\n                $8::TIMESTAMPTZ IS NULL\n                OR ($3 AND (sort.time, t.id) < ($8, $9))\n                OR (NOT $3 AND (sort.time, t.id) > ($8, $9))\n            )\n        ORDER BY\n            CASE WHEN $3 THEN sort.time END DESC,\n            CASE WHEN $3 THEN t.id END DESC,\n            sort.time ASC, t.id ASC\n        LIMIT $10\n        ",
   "describe": {
     "columns": [
       {
@@ -127,6 +127,17 @@
       },
       {
         "ordinal": 12,
+        "name": "starter_created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "starter_body?",
         "type_info": "Text",
         "origin": {
@@ -137,7 +148,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "starter_deleted_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -148,13 +159,13 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "message_count!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "latest_message_id?",
         "type_info": "Uuid",
         "origin": {
@@ -165,7 +176,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "latest_message_created_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -178,7 +189,18 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "UuidArray",
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Int8",
+        "Bool",
+        "Text"
       ]
     },
     "nullable": [
@@ -194,6 +216,7 @@
       false,
       null,
       null,
+      false,
       true,
       true,
       null,
@@ -201,5 +224,5 @@
       false
     ]
   },
-  "hash": "1e1d0e2eb96ca23be5dfd5bdade5095f5cedc00d87c81f2380f7723da3944d5a"
+  "hash": "e7ff5a40438867057a63b653de233116407315f9e71157619553c21041dc6d31"
 }

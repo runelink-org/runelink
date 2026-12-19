@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT t.id AS \"id!\"\n        FROM read_positions rp\n        JOIN server_threads t ON t.text_channel_id = rp.text_channel_id\n        WHERE $3::TEXT IS NULL AND rp.user_name = $1 AND rp.user_host = $2\n            AND t.parent_channel_id = $4\n        UNION ALL\n        SELECT thread_id AS \"id!\"\n        FROM remote_read_positions\n        WHERE user_name = $1 AND user_host = $2 AND text_channel_host = $3\n            AND channel_id = $4 AND thread_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8a2146b9006b22732e458daeff5c3f2b11a9a95c28cbeb0addf24c59f3998c3c"
+}

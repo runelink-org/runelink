@@ -171,13 +171,16 @@ struct OwnerState {
     text_channels: HashSet<TextChannelId>,
     /// The text channels of archived threads, which a new message reopens.
     archived_text_channels: HashSet<TextChannelId>,
+    /// The text channels of forums, where only starting a post sends a
+    /// message.
+    forum_text_channels: HashSet<TextChannelId>,
 }
 
 impl OwnerState {
     /// Load an owner's state. Fails with `NotFound` for unknown owners.
     async fn load(ctx: &ActorCtx, owner: TextChannelOwner) -> ApiResult<Self> {
         let mut tx = db::begin_snapshot(&ctx.db_pool).await?;
-        let (members, text_channels, archived_text_channels) = match owner {
+        let (members, text_channels, archived, forums) = match owner {
             TextChannelOwner::Server(server_id) => {
                 queries::servers::get_by_id(&mut *tx, &ctx.config, server_id)
                     .await?;
@@ -195,7 +198,11 @@ impl OwnerState {
                     &mut *tx, server_id,
                 )
                 .await?;
-                (members, text_channels, archived)
+                let forums = queries::channels::get_forum_text_channel_ids(
+                    &mut *tx, server_id,
+                )
+                .await?;
+                (members, text_channels, archived, forums)
             }
             TextChannelOwner::DmChannel(dm_channel_id) => {
                 let dm_channel = queries::dm_channels::get_by_id(
@@ -210,7 +217,8 @@ impl OwnerState {
                         .into_iter()
                         .map(|(user, role)| (user, role.into()))
                         .collect();
-                (members, vec![dm_channel.text_channel_id], Vec::new())
+                let text_channels = vec![dm_channel.text_channel_id];
+                (members, text_channels, Vec::new(), Vec::new())
             }
         };
         tx.commit().await?;
@@ -218,9 +226,8 @@ impl OwnerState {
             stopped: false,
             members,
             text_channels: text_channels.into_iter().collect(),
-            archived_text_channels: archived_text_channels
-                .into_iter()
-                .collect(),
+            archived_text_channels: archived.into_iter().collect(),
+            forum_text_channels: forums.into_iter().collect(),
         })
     }
 
@@ -278,6 +285,7 @@ enum Change {
     AddMember(UserRef, Role),
     RemoveMember(UserRef),
     AddTextChannel(TextChannelId),
+    AddForumTextChannel(TextChannelId),
     RemoveTextChannel(TextChannelId),
     /// Archives or reopens a thread's text channel.
     ArchiveTextChannel(TextChannelId, bool),
@@ -478,9 +486,14 @@ async fn run_owner<A: OwnerActor>(
                         Change::AddTextChannel(id) => {
                             state.text_channels.insert(id);
                         }
+                        Change::AddForumTextChannel(id) => {
+                            state.text_channels.insert(id);
+                            state.forum_text_channels.insert(id);
+                        }
                         Change::RemoveTextChannel(id) => {
                             state.text_channels.remove(&id);
                             state.archived_text_channels.remove(&id);
+                            state.forum_text_channels.remove(&id);
                             removed_channels.push(id);
                         }
                         Change::ArchiveTextChannel(id, true) => {
@@ -732,7 +745,7 @@ impl Actors {
     ) -> ApiResult<CreatedServerThread> {
         let op = ServerOp::CreateThread {
             channel_id,
-            new_thread,
+            new_thread: Box::new(new_thread),
             creator,
         };
         match self.server_op(server_id, op, auth).await? {
@@ -2233,6 +2246,7 @@ mod tests {
                 channel_id,
                 NewServerThread {
                     starter_message_id: Some(starter.id),
+                    starter_message: None,
                     title: None,
                     metadata: None,
                     first_message: None,

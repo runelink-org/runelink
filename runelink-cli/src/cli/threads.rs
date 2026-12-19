@@ -1,13 +1,15 @@
 use std::collections::HashSet;
 
-use reqwest::StatusCode;
+use reqwest::{Client, StatusCode};
 use runelink_client::{Error as ClientError, requests};
 use runelink_types::{
     channel::{ServerChannel, TextChannelRef},
     message::NewMessage,
     server::ServerRef,
     thread::{
-        NewServerThread, ServerThread, ServerThreadRef, ServerThreadUpdate,
+        NewServerThread, ServerThread, ServerThreadPageCursor,
+        ServerThreadPageQuery, ServerThreadRef, ServerThreadSort,
+        ServerThreadUpdate, SortDirection,
     },
 };
 
@@ -17,7 +19,7 @@ use crate::{
 };
 
 use super::{
-    channels::{ChannelCreateArgs, ChannelEditArgs},
+    channels::{ChannelCreateArgs, ChannelEditArgs, PostListArgs},
     context::CliContext,
     input::{
         is_non_interactive, missing_argument, read_input, unwrap_or_prompt,
@@ -78,9 +80,68 @@ pub async fn joined_text_channels(
     ))
 }
 
+/// Every thread beneath a channel, including archived ones, or with
+/// `only_joined` those the user is in, latest activity first.
+pub async fn fetch_channel_threads(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    channel: &ServerChannel,
+    only_joined: bool,
+) -> Result<Vec<ServerThread>, CliError> {
+    let mut threads = Vec::new();
+    // Oldest first, so that activity meanwhile doesn't move threads between
+    // pages
+    let mut query = ServerThreadPageQuery {
+        sort: ServerThreadSort::Created,
+        direction: SortDirection::Ascending,
+        joined: only_joined.then_some(true),
+        ..Default::default()
+    };
+    loop {
+        let page = requests::threads::fetch_by_channel(
+            client,
+            api_url,
+            access_token,
+            &channel.to_ref(),
+            &query,
+        )
+        .await?;
+        threads.extend(page.threads);
+        let order = |cursor: ServerThreadPageCursor| {
+            (cursor.after_time, cursor.after_id.as_uuid())
+        };
+        match page.next {
+            // Pages oldest first only move forward
+            Some(cursor)
+                if query.cursor().ok().flatten().is_some_and(|previous| {
+                    order(cursor) <= order(previous)
+                }) =>
+            {
+                return Err(CliError::InvalidArgument(format!(
+                    "{} gave a page of threads out of order.",
+                    channel.host
+                )));
+            }
+            Some(cursor) => query = query.after(cursor),
+            None => break,
+        }
+    }
+    // As hosts list them by default
+    threads.sort_by_key(|thread| {
+        std::cmp::Reverse((
+            thread
+                .latest_message
+                .map_or(thread.created_at, |message| message.created_at),
+            thread.id.as_uuid(),
+        ))
+    });
+    Ok(threads)
+}
+
 /// The threads to show beneath `channels`: the active ones whose text
 /// channels are in `joined`, or with `None`, all of them, including archived
-/// ones.
+/// ones. Posts are listed with `channel posts` instead.
 pub async fn fetch_threads(
     ctx: &mut CliContext<'_>,
     channels: &[ServerChannel],
@@ -92,11 +153,12 @@ pub async fn fetch_threads(
     let Some(joined) = joined else {
         for channel in channels.iter().filter(|channel| channel.is_text()) {
             threads.extend(
-                requests::threads::fetch_by_channel(
+                fetch_channel_threads(
                     ctx.client,
                     &api_url,
                     &access_token,
-                    &channel.to_ref(),
+                    channel,
+                    false,
                 )
                 .await?,
             );
@@ -153,6 +215,9 @@ pub async fn create(
             "Threads start from messages in channels.".into(),
         ));
     };
+    if channel.is_forum() {
+        return create_post(ctx, args, &channel).await;
+    }
     let starter_message_id = unwrap_or_prompt(
         args.message_id,
         "ID of the message to start from",
@@ -161,7 +226,6 @@ pub async fn create(
     let body = match (&args.body, args.no_body) {
         (Some(body), _) => Some(body.clone()),
         (None, true) => None,
-        // A thread without messages can't be joined until it has one
         (None, false) if is_non_interactive() => {
             return Err(missing_argument("--body or --no-body"));
         }
@@ -177,6 +241,7 @@ pub async fn create(
     }
     let new_thread = NewServerThread {
         starter_message_id: Some(starter_message_id),
+        starter_message: None,
         title: args.title.clone(),
         metadata: args.metadata.value()?,
         first_message: body.map(|body| NewMessage {
@@ -206,6 +271,154 @@ pub async fn create(
             let label =
                 list_label("Sent message", ctx.show_ids.own(message.id));
             println!("{label}: {}", message.content.body().unwrap_or_default());
+        }
+    })
+}
+
+/// Start a post in a forum, with its title and body.
+async fn create_post(
+    ctx: &mut CliContext<'_>,
+    args: &ChannelCreateArgs,
+    channel: &ServerChannel,
+) -> Result<(), CliError> {
+    let account = ctx.account.ok_or(CliError::MissingAccount)?;
+    if args.message_id.is_some() || args.no_body {
+        return Err(CliError::InvalidArgument(
+            "Posts start with a new message, from --body.".into(),
+        ));
+    }
+    let title = unwrap_or_prompt(args.title.clone(), "Title", "--title")?;
+    let body = unwrap_or_prompt(args.body.clone(), "Body", "--body")?;
+    let new_thread = NewServerThread {
+        starter_message_id: None,
+        starter_message: Some(NewMessage {
+            author: account.user_ref.clone(),
+            body,
+            reply_to: None,
+            metadata: None,
+            idempotency_key: args.idempotency_key,
+        }),
+        title: Some(title),
+        metadata: args.metadata.value()?,
+        first_message: None,
+    };
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    let created = requests::threads::create(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &channel.to_ref(),
+        &new_thread,
+    )
+    .await?;
+    ctx.output(&created, || {
+        println!(
+            "Started post: {}",
+            post_label(&created.thread, ctx.show_ids)
+        );
+    })
+}
+
+/// Format a post for lists and confirmations, which shows whether it is
+/// closed.
+fn post_label(thread: &ServerThread, show_ids: ShowIds) -> String {
+    let title = match thread.is_archived() {
+        true => format!("{thread} (closed)"),
+        false => thread.to_string(),
+    };
+    list_label(
+        title,
+        show_ids.pick(thread.id, Some(thread.text_channel_id)),
+    )
+}
+
+/// List a page of a forum's posts, sorted and filtered as `args` says.
+pub async fn list_posts(
+    ctx: &mut CliContext<'_>,
+    args: &PostListArgs,
+) -> Result<(), CliError> {
+    ctx.account.ok_or(CliError::MissingAccount)?;
+    let Selection::Channel(channel) = get_channel_selection_with_inputs(
+        ctx,
+        args.channel_id,
+        None,
+        args.server_id,
+        args.host.as_deref(),
+        Choices::Forums,
+        "--channel-id",
+    )
+    .await?
+    else {
+        return Err(CliError::InvalidArgument(
+            "Posts are listed by their forum.".into(),
+        ));
+    };
+    if !channel.is_forum() {
+        return Err(CliError::InvalidArgument("That isn't a forum.".into()));
+    }
+    for (flag, text) in [("--title", &args.title), ("--creator", &args.creator)]
+    {
+        if text.as_deref().is_some_and(|text| text.trim().is_empty()) {
+            return Err(CliError::InvalidArgument(format!(
+                "{flag} needs text to search for."
+            )));
+        }
+    }
+    let query = ServerThreadPageQuery {
+        sort: match args.created {
+            true => ServerThreadSort::Created,
+            false => ServerThreadSort::LatestActivity,
+        },
+        direction: match args.ascending {
+            true => SortDirection::Ascending,
+            false => SortDirection::Descending,
+        },
+        archived: match (args.closed, args.all) {
+            (true, _) => Some(true),
+            (_, true) => None,
+            _ => Some(false),
+        },
+        joined: match (args.joined, args.not_joined) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
+        title: args.title.clone(),
+        creator: args.creator.clone(),
+        creator_exact: args.creator_exact,
+        after_time: args.after_time,
+        after_id: args.after_id,
+        limit: args.limit,
+    };
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    let page = requests::threads::fetch_by_channel(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &channel.to_ref(),
+        &query,
+    )
+    .await?;
+    ctx.output(&page, || {
+        if page.threads.is_empty() {
+            println!("No posts.");
+        }
+        for thread in &page.threads {
+            println!("{}", post_label(thread, ctx.show_ids));
+        }
+        if let Some(ServerThreadPageCursor {
+            after_time,
+            after_id,
+        }) = page.next
+        {
+            let after_time = after_time
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default();
+            println!(
+                "More with: --after-time {after_time} --after-id {after_id}"
+            );
         }
     })
 }

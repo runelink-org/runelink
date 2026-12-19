@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Json, Path, State},
+    extract::{Json, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
@@ -7,7 +7,10 @@ use log::debug;
 use runelink_types::{
     channel::ServerChannelRef,
     server::ServerRef,
-    thread::{NewServerThread, ServerThreadRef, ServerThreadUpdate},
+    thread::{
+        NewServerThread, ServerThreadPageQuery, ServerThreadRef,
+        ServerThreadUpdate,
+    },
 };
 
 use crate::{
@@ -45,6 +48,7 @@ pub async fn get_by_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(channel_ref): Path<ServerChannelRef>,
+    Query(page): Query<ServerThreadPageQuery>,
 ) -> ApiResult<impl IntoResponse> {
     debug!(
         "GET /channels/{}/{}/threads",
@@ -56,9 +60,15 @@ pub async fn get_by_channel(
         ops::channels::auth::get_by_id(&state, &channel_ref).await?,
     )
     .await?;
-    let threads =
-        ops::threads::get_by_channel(&state, &session, &channel_ref).await?;
-    Ok((StatusCode::OK, Json(threads)))
+    let page = ops::threads::get_by_channel(
+        &state,
+        &session,
+        &channel_ref,
+        &page,
+        None,
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(page)))
 }
 
 /// GET /servers/{host}/{id}/threads

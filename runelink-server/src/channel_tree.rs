@@ -132,6 +132,9 @@ mod tests {
                 ServerChannelKind::Text => ServerChannelContent::Text {
                     text_channel_id: Uuid::from_u128(1000 + n).into(),
                 },
+                ServerChannelKind::Forum => ServerChannelContent::Forum {
+                    text_channel_id: Uuid::from_u128(1000 + n).into(),
+                },
                 ServerChannelKind::Category => ServerChannelContent::Category,
             },
             title: format!("channel-{n}"),

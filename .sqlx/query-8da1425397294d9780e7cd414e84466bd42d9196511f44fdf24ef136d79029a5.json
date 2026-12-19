@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                t.id AS \"id!\",\n                t.server_id AS \"server_id!\",\n                t.parent_channel_id AS \"parent_channel_id!\",\n                t.text_channel_id AS \"text_channel_id!\",\n                t.starter_message_id,\n                t.title,\n                t.metadata,\n                t.archived_at,\n                t.created_at AS \"created_at!\",\n                t.updated_at AS \"updated_at!\",\n                to_jsonb(c) AS \"creator: Json<User>\",\n                to_jsonb(sa) AS \"starter_author: Json<User>\",\n                s.body AS \"starter_body?\",\n                s.deleted_at AS \"starter_deleted_at?\",\n                (\n                    SELECT count(*)\n                    FROM messages m\n                    WHERE m.text_channel_id = t.text_channel_id\n                        AND m.deleted_at IS NULL\n                ) AS \"message_count!\",\n                latest.id AS \"latest_message_id?\",\n                latest.created_at AS \"latest_message_created_at?\"\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN users sa\n                ON sa.name = s.author_name AND sa.host = s.author_host\n            LEFT JOIN LATERAL (\n                SELECT id, created_at\n                FROM messages\n                WHERE text_channel_id = t.text_channel_id\n                ORDER BY created_at DESC, id DESC\n                LIMIT 1\n            ) latest ON TRUE\n            \n        WHERE t.server_id = $1 AND t.archived_at IS NULL\n        ORDER BY COALESCE(latest.created_at, t.created_at) DESC, t.id DESC\n        ",
+  "query": "\n            SELECT\n                t.id AS \"id!\",\n                t.server_id AS \"server_id!\",\n                t.parent_channel_id AS \"parent_channel_id!\",\n                t.text_channel_id AS \"text_channel_id!\",\n                t.starter_message_id,\n                t.title,\n                t.metadata,\n                t.archived_at,\n                t.created_at AS \"created_at!\",\n                t.updated_at AS \"updated_at!\",\n                to_jsonb(c) AS \"creator: Json<User>\",\n                to_jsonb(sa) AS \"starter_author: Json<User>\",\n                s.created_at AS \"starter_created_at?\",\n                s.body AS \"starter_body?\",\n                s.deleted_at AS \"starter_deleted_at?\",\n                (\n                    SELECT count(*)\n                    FROM messages m\n                    WHERE m.text_channel_id = t.text_channel_id\n                        AND m.deleted_at IS NULL\n                ) AS \"message_count!\",\n                latest.id AS \"latest_message_id?\",\n                latest.created_at AS \"latest_message_created_at?\"\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN users sa\n                ON sa.name = s.author_name AND sa.host = s.author_host\n            LEFT JOIN LATERAL (\n                SELECT id, created_at\n                FROM messages\n                WHERE text_channel_id = t.text_channel_id\n                ORDER BY created_at DESC, id DESC\n                LIMIT 1\n            ) latest ON TRUE\n            WHERE t.id = $1",
   "describe": {
     "columns": [
       {
@@ -127,6 +127,17 @@
       },
       {
         "ordinal": 12,
+        "name": "starter_created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "starter_body?",
         "type_info": "Text",
         "origin": {
@@ -137,7 +148,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "starter_deleted_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -148,13 +159,13 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "message_count!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "latest_message_id?",
         "type_info": "Uuid",
         "origin": {
@@ -165,7 +176,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "latest_message_created_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -196,10 +207,11 @@
       null,
       true,
       true,
+      true,
       null,
-      false,
-      false
+      true,
+      true
     ]
   },
-  "hash": "d197bbe51548649da107efb90c26cab9772a8abe7a2a42ad0f4bdf33ba9b996c"
+  "hash": "8da1425397294d9780e7cd414e84466bd42d9196511f44fdf24ef136d79029a5"
 }

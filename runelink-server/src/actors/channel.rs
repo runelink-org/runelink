@@ -139,6 +139,12 @@ async fn execute(
     auth: Authorization,
 ) -> ApiResult<(Message, Vec<Update>)> {
     let mut tx = begin_checked(ctx, owner, state, &auth).await?;
+    let is_forum = state.forum_text_channels.contains(&text_channel_id);
+    if is_forum && matches!(op, ChannelOp::Create(_)) {
+        return Err(ApiError::BadRequest(
+            "Messages can't be sent in a forum, so start a post instead".into(),
+        ));
+    }
     let host = ctx.config.public_host();
     let mut updates = Vec::new();
     // A new message reopens its archived thread, which clients hear about
@@ -151,6 +157,10 @@ async fn execute(
         let thread =
             queries::threads::get_by_id(&mut *tx, host, thread_id).await?;
         updates.push(thread_upserted(thread));
+    }
+    // The server actor also writes the messages of forums
+    if is_forum {
+        clock.last = None;
     }
     let now = clock.next(&mut tx, text_channel_id).await?;
     let is_delete = matches!(op, ChannelOp::Delete(_));
@@ -251,26 +261,35 @@ struct Clock {
 }
 
 impl Clock {
-    /// A time later than any already stored on the channel's messages, at the
-    /// database's microsecond precision so that the actor knows the stored
-    /// value without reading it back.
+    /// A time later than any already stored on the channel's messages, which
+    /// the actor remembers instead of reading again.
     async fn next(
         &mut self,
         conn: &mut PgConnection,
         text_channel_id: TextChannelId,
     ) -> ApiResult<OffsetDateTime> {
-        let last = match self.last {
-            Some(last) => Some(last),
-            None => {
-                queries::messages::latest_time(conn, text_channel_id).await?
-            }
-        };
-        let now = crate::db::now();
-        let next = match last {
-            Some(last) => now.max(last + Duration::microseconds(1)),
-            None => now,
-        };
+        let next = next_time(conn, text_channel_id, self.last).await?;
         self.last = Some(next);
         Ok(next)
     }
+}
+
+/// A time later than any already stored on a text channel's messages, or
+/// than `last`, if the caller knows the latest, at the database's
+/// microsecond precision so that the caller knows the stored value without
+/// reading it back.
+pub(super) async fn next_time(
+    conn: &mut PgConnection,
+    text_channel_id: TextChannelId,
+    last: Option<OffsetDateTime>,
+) -> ApiResult<OffsetDateTime> {
+    let last = match last {
+        Some(last) => Some(last),
+        None => queries::messages::latest_time(conn, text_channel_id).await?,
+    };
+    let now = crate::db::now();
+    Ok(match last {
+        Some(last) => now.max(last + Duration::microseconds(1)),
+        None => now,
+    })
 }

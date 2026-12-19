@@ -5,8 +5,8 @@ use runelink_types::{
     channel::ServerChannelRef,
     server::ServerRef,
     thread::{
-        CreatedServerThread, NewServerThread, ServerThread, ServerThreadRef,
-        ServerThreadUpdate,
+        CreatedServerThread, NewServerThread, ServerThread, ServerThreadPage,
+        ServerThreadPageQuery, ServerThreadRef, ServerThreadUpdate,
     },
 };
 
@@ -17,7 +17,8 @@ use super::{
     post_json_authed,
 };
 
-/// Start a thread beneath a channel, with its first message if there is one.
+/// Start a thread beneath a channel, with its first message if there is one,
+/// or a post with its starter message.
 pub async fn create(
     client: &Client,
     api_url: &str,
@@ -40,7 +41,8 @@ pub async fn create(
     .await
 }
 
-/// A server's threads that aren't archived.
+/// A server's threads that aren't archived, leaving out posts, which
+/// [`fetch_by_channel`] lists.
 pub async fn fetch_by_server(
     client: &Client,
     api_url: &str,
@@ -55,15 +57,18 @@ pub async fn fetch_by_server(
     fetch_json_authed(client, &url, access_token, Capability::ThreadsRead).await
 }
 
-/// All of a channel's threads, including archived ones.
+/// A page of a channel's threads, sorted and filtered as `page` says.
 pub async fn fetch_by_channel(
     client: &Client,
     api_url: &str,
     access_token: &str,
     channel_ref: &ServerChannelRef,
-) -> Result<Vec<ServerThread>> {
+    page: &ServerThreadPageQuery,
+) -> Result<ServerThreadPage> {
+    let query = serde_urlencoded::to_string(page)
+        .expect("thread page queries serialize to a query string");
     let url = format!(
-        "{api_url}/channels/{}/{}/threads",
+        "{api_url}/channels/{}/{}/threads?{query}",
         channel_ref.host, channel_ref.id
     );
     info!("fetching threads by channel: {url}");

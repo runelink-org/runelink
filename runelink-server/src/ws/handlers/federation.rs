@@ -1143,7 +1143,11 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::ThreadsGetByServer(threads))
         }
 
-        FederationWsRequest::ThreadsGetByChannel { channel_id } => {
+        FederationWsRequest::ThreadsGetByChannel {
+            channel_id,
+            page,
+            joined_thread_ids,
+        } => {
             let requirement =
                 ops::channels::auth::federated::get_by_id(state, channel_id)
                     .await?;
@@ -1154,13 +1158,15 @@ pub(super) async fn handle_federation_request(
                 requirement,
             )
             .await?;
-            let threads = ops::threads::get_by_channel(
+            let page = ops::threads::get_by_channel(
                 state,
                 &session,
                 &state.config.local_ref(channel_id),
+                &page,
+                joined_thread_ids,
             )
             .await?;
-            Ok(FederationWsReply::ThreadsGetByChannel(threads))
+            Ok(FederationWsReply::ThreadsGetByChannel(page))
         }
 
         FederationWsRequest::ThreadsGetById { thread_id } => {
