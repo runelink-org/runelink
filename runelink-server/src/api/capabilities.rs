@@ -211,7 +211,8 @@ fn required_capability(
                 read_positions::READ_VERSIONS,
             )
         }
-        (&Method::POST, "/messages/{host}/{id}/read") => required(
+        (&Method::POST, "/messages/{host}/{id}/read")
+        | (&Method::POST, "/messages/{host}/{id}/read_mark") => required(
             Capability::ReadPositionsWrite,
             read_positions::WRITE_VERSIONS,
         ),

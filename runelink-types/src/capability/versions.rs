@@ -143,11 +143,11 @@ pub mod read_positions {
     use crate::capability::CapabilityVersion;
 
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 19);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 19);
     pub const WRITE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 19);
 
     pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
     pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
@@ -185,7 +185,7 @@ pub mod threads {
     pub const EVENTS_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 18);
     pub const MEMBERSHIPS_WRITE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 19);
     pub const READ_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 18);
     pub const UPDATE_VERSION: CapabilityVersion =

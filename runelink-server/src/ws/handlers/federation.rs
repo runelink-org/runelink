@@ -1262,12 +1262,15 @@ pub(super) async fn handle_federation_request(
                         .into(),
                 )
             })?;
+            // Only the positions' times are read, not their marks'
             if !read_positions.iter().all(|position| {
-                ops::read_positions::is_storable(position.message.created_at)
+                position.message.is_none_or(|message| {
+                    ops::read_positions::is_storable(message.created_at)
+                })
             }) {
                 return Err(ApiError::BadRequest(
-                    "Read position times must be within years -9999 to 9999 \
-                    in UTC"
+                    "Read position times must be to the microsecond, within \
+                    years 0 to 9999 in UTC"
                         .into(),
                 ));
             }
@@ -1298,7 +1301,7 @@ pub(super) async fn handle_federation_request(
             })?;
             if !ops::read_positions::is_storable(before) {
                 return Err(ApiError::BadRequest(
-                    "`before` must be within years -9999 to 9999 in UTC".into(),
+                    "`before` must be to the microsecond, within years 0 to 9999 in UTC".into(),
                 ));
             }
             let positions = queries::read_positions::latest_by_member(

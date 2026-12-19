@@ -30,19 +30,16 @@ fn user(session: &Session) -> ApiResult<&UserRef> {
         .ok_or_else(|| ApiError::AuthError("Threads need a user".into()))
 }
 
-/// A member's read position in a thread, at one of its messages.
+/// A member's read position in a thread, at one of its messages, or at none.
 fn thread_position(
     thread: &ServerThread,
-    message: MessagePosition,
+    message: Option<MessagePosition>,
 ) -> OwnedReadPosition {
     OwnedReadPosition {
         owner: TextChannelOwner::Server(thread.server_id),
         channel_id: Some(thread.parent_channel_id),
         thread_id: Some(thread.id),
-        read_position: ReadPosition {
-            text_channel_ref: thread.text_channel_ref(),
-            message,
-        },
+        read_position: ReadPosition::new(thread.text_channel_ref(), message),
     }
 }
 
@@ -64,10 +61,10 @@ pub async fn create(
     {
         let position = thread_position(
             &created.thread,
-            MessagePosition {
+            Some(MessagePosition {
                 id: message.id,
                 created_at: message.created_at,
-            },
+            }),
         );
         read_positions::join(state, session, &position).await?;
     }
@@ -197,7 +194,15 @@ pub async fn get_by_id(
                 thread_id: thread_ref.id,
             },
             FederationWsReply::ThreadsGetById(thread) => thread
-        ),
+        )
+        .and_then(|thread| {
+            if thread.id != thread_ref.id {
+                return Err(ApiError::Internal(format!(
+                    "{host} sent the wrong thread"
+                )));
+            }
+            Ok(thread)
+        }),
     }
 }
 
@@ -266,23 +271,18 @@ pub async fn delete(
     }
 }
 
-/// Join the session user to a thread at its latest message. Threads without
-/// messages have nowhere to start a read position yet.
+/// Join the session user to a thread at its latest message, or at no message
+/// in a thread without any.
 pub async fn join(
     state: &AppState,
     session: &Session,
     thread_ref: &ServerThreadRef,
 ) -> ApiResult<()> {
     let thread = get_by_id(state, session, thread_ref).await?;
-    let Some(latest_message) = thread.latest_message else {
-        return Err(ApiError::BadRequest(
-            "Threads without messages can't be joined yet".into(),
-        ));
-    };
     read_positions::join(
         state,
         session,
-        &thread_position(&thread, latest_message),
+        &thread_position(&thread, thread.latest_message),
     )
     .await
 }

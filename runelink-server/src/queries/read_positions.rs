@@ -1,7 +1,10 @@
 //! Read positions: the latest message each home user has read in a text
-//! channel, whether it is on this host or another. Positions only move
-//! forward, which is what keeps concurrent writes for one user safe without
-//! an actor.
+//! channel, on this host or another, with marks for messages after it that
+//! they read on their own. Positions only move forward and marks are only
+//! added after them, which keeps concurrent writes for one user safe without
+//! an actor. Reads leave out marks that a move passed.
+
+use std::collections::HashMap;
 
 use runelink_types::{
     channel::{
@@ -53,16 +56,13 @@ pub async fn locate(
         owner: channels::owner(row.server_id, row.dm_channel_id)?,
         channel_id: row.channel_id.map(Into::into),
         thread_id: row.thread_id.map(Into::into),
-        read_position: ReadPosition {
-            text_channel_ref: TextChannelRef::new(
-                host.clone(),
-                row.text_channel_id.into(),
-            ),
-            message: MessagePosition {
+        read_position: ReadPosition::new(
+            TextChannelRef::new(host.clone(), row.text_channel_id.into()),
+            Some(MessagePosition {
                 id: message_id,
                 created_at: row.created_at,
-            },
-        },
+            }),
+        ),
     })
 }
 
@@ -108,16 +108,13 @@ pub async fn latest(
             owner,
             channel_id: row.channel_id.map(Into::into),
             thread_id: None,
-            read_position: ReadPosition {
-                text_channel_ref: TextChannelRef::new(
-                    host.clone(),
-                    row.text_channel_id.into(),
-                ),
-                message: MessagePosition {
+            read_position: ReadPosition::new(
+                TextChannelRef::new(host.clone(), row.text_channel_id.into()),
+                Some(MessagePosition {
                     id: row.id.into(),
                     created_at: row.created_at,
-                },
-            },
+                }),
+            ),
         })
         .collect())
 }
@@ -170,19 +167,51 @@ pub async fn latest_by_member(
                 owner: channels::owner(row.server_id, row.dm_channel_id)?,
                 channel_id: row.channel_id.map(Into::into),
                 thread_id: None,
-                read_position: ReadPosition {
-                    text_channel_ref: TextChannelRef::new(
+                read_position: ReadPosition::new(
+                    TextChannelRef::new(
                         host.clone(),
                         row.text_channel_id.into(),
                     ),
-                    message: MessagePosition {
+                    Some(MessagePosition {
                         id: row.id.into(),
                         created_at: row.created_at,
-                    },
-                },
+                    }),
+                ),
             })
         })
         .collect()
+}
+
+/// The threads on another host that a home user is in, by their text
+/// channels, with their parent channels.
+pub async fn get_remote_threads(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    host: &Host,
+) -> ApiResult<HashMap<TextChannelId, (ServerChannelId, ServerThreadId)>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT text_channel_id, channel_id AS "channel_id!",
+            thread_id AS "thread_id!"
+        FROM remote_read_positions
+        WHERE user_name = $1 AND user_host = $2 AND text_channel_host = $3
+            AND thread_id IS NOT NULL AND channel_id IS NOT NULL
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.text_channel_id.into(),
+                (row.channel_id.into(), row.thread_id.into()),
+            )
+        })
+        .collect())
 }
 
 /// Hosts that a home user was in servers or DM channels of when this host
@@ -256,7 +285,8 @@ impl PositionWrite {
 
 /// Write a home user's read position in a text channel on this host at
 /// `position`, which `locate` or `latest` found here, as `write` allows.
-/// Returns the new position, or `None` if it didn't change.
+/// Returns the new position, without marks, or `None` if it didn't change. A
+/// position at no message only starts one.
 pub async fn upsert_local(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
@@ -266,6 +296,7 @@ pub async fn upsert_local(
     let (server_id, dm_channel_id) = owner_ids(position.owner);
     let read_position = &position.read_position;
     let (start, advance) = write.allows(position);
+    let (message_id, message_created_at) = message_parts(read_position);
     let result = if start {
         sqlx::query!(
             r#"
@@ -277,39 +308,44 @@ pub async fn upsert_local(
             ON CONFLICT (user_name, user_host, text_channel_id) DO UPDATE
                 SET message_id = EXCLUDED.message_id,
                     message_created_at = EXCLUDED.message_created_at
-                WHERE $8 AND (
-                    read_positions.message_created_at,
-                    read_positions.message_id
-                ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                WHERE $8 AND EXCLUDED.message_id IS NOT NULL AND (
+                    read_positions.message_id IS NULL
+                    OR (
+                        read_positions.message_created_at,
+                        read_positions.message_id
+                    ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                )
             "#,
             user_ref.name,
             user_ref.host.as_str(),
             read_position.text_channel_ref.id.as_uuid(),
             server_id,
             dm_channel_id,
-            read_position.message.id.as_uuid(),
-            read_position.message.created_at,
+            message_id,
+            message_created_at,
             advance,
         )
         .execute(executor)
         .await
         .map_err(missing_membership)?
-    } else if advance {
+    } else if advance && let Some(message) = read_position.message {
         // Only an update, so that a position that was just dropped, such as
         // by leaving a thread, stays dropped.
         sqlx::query!(
             r#"
-                UPDATE read_positions
-                SET message_id = $4, message_created_at = $5
-                WHERE user_name = $1 AND user_host = $2
-                    AND text_channel_id = $3
-                    AND (message_created_at, message_id) < ($5, $4)
-                "#,
+            UPDATE read_positions
+            SET message_id = $4, message_created_at = $5
+            WHERE user_name = $1 AND user_host = $2 AND text_channel_id = $3
+                AND (
+                    message_id IS NULL
+                    OR (message_created_at, message_id) < ($5, $4)
+                )
+            "#,
             user_ref.name,
             user_ref.host.as_str(),
             read_position.text_channel_ref.id.as_uuid(),
-            read_position.message.id.as_uuid(),
-            read_position.message.created_at,
+            message.id.as_uuid(),
+            message.created_at,
         )
         .execute(executor)
         .await?
@@ -320,8 +356,7 @@ pub async fn upsert_local(
 }
 
 /// Write a home user's read position in a text channel on another host at
-/// `position`, which that host gave, as `write` allows. Returns the new
-/// position, or `None` if it didn't change.
+/// `position`, which that host gave, as for [`upsert_local`].
 pub async fn upsert_remote(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
@@ -331,6 +366,7 @@ pub async fn upsert_remote(
     let (server_id, dm_channel_id) = owner_ids(position.owner);
     let read_position = &position.read_position;
     let (start, advance) = write.allows(position);
+    let (message_id, message_created_at) = message_parts(read_position);
     let result = if start {
         sqlx::query!(
             r#"
@@ -345,10 +381,13 @@ pub async fn upsert_remote(
             ) DO UPDATE
                 SET message_id = EXCLUDED.message_id,
                     message_created_at = EXCLUDED.message_created_at
-                WHERE $11 AND (
-                    remote_read_positions.message_created_at,
-                    remote_read_positions.message_id
-                ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                WHERE $11 AND EXCLUDED.message_id IS NOT NULL AND (
+                    remote_read_positions.message_id IS NULL
+                    OR (
+                        remote_read_positions.message_created_at,
+                        remote_read_positions.message_id
+                    ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                )
             "#,
             user_ref.name,
             user_ref.host.as_str(),
@@ -358,29 +397,32 @@ pub async fn upsert_remote(
             position.channel_id.map(|id| id.as_uuid()),
             position.thread_id.map(|id| id.as_uuid()),
             dm_channel_id,
-            read_position.message.id.as_uuid(),
-            read_position.message.created_at,
+            message_id,
+            message_created_at,
             advance,
         )
         .execute(executor)
         .await
         .map_err(missing_membership)?
-    } else if advance {
+    } else if advance && let Some(message) = read_position.message {
         // Only an update, as for local positions
         sqlx::query!(
             r#"
-                UPDATE remote_read_positions
-                SET message_id = $5, message_created_at = $6
-                WHERE user_name = $1 AND user_host = $2
-                    AND text_channel_host = $3 AND text_channel_id = $4
-                    AND (message_created_at, message_id) < ($6, $5)
-                "#,
+            UPDATE remote_read_positions
+            SET message_id = $5, message_created_at = $6
+            WHERE user_name = $1 AND user_host = $2
+                AND text_channel_host = $3 AND text_channel_id = $4
+                AND (
+                    message_id IS NULL
+                    OR (message_created_at, message_id) < ($6, $5)
+                )
+            "#,
             user_ref.name,
             user_ref.host.as_str(),
             read_position.text_channel_ref.host.as_str(),
             read_position.text_channel_ref.id.as_uuid(),
-            read_position.message.id.as_uuid(),
-            read_position.message.created_at,
+            message.id.as_uuid(),
+            message.created_at,
         )
         .execute(executor)
         .await?
@@ -388,6 +430,138 @@ pub async fn upsert_remote(
         return Ok(None);
     };
     Ok((result.rows_affected() > 0).then(|| read_position.clone()))
+}
+
+fn message_parts(
+    read_position: &ReadPosition,
+) -> (Option<Uuid>, Option<OffsetDateTime>) {
+    read_position
+        .message
+        .map(|message| (message.id.as_uuid(), message.created_at))
+        .unzip()
+}
+
+/// Mark a message read on its own for a home user, if it is after their read
+/// position in its text channel, on this host or another. Only positions that
+/// exist get marks. Returns whether the position exists, which is locked
+/// until the transaction ends so that the mark can be read back with it.
+pub async fn insert_mark(
+    executor: impl PgExecutor<'_>,
+    local_host: &Host,
+    user_ref: &UserRef,
+    text_channel_ref: &TextChannelRef,
+    message: MessagePosition,
+) -> ApiResult<bool> {
+    let exists = if text_channel_ref.host == *local_host {
+        sqlx::query!(
+            r#"
+            WITH position AS (
+                SELECT message_id, message_created_at
+                FROM read_positions
+                WHERE user_name = $1 AND user_host = $2
+                    AND text_channel_id = $3
+                FOR UPDATE
+            ), marked AS (
+                INSERT INTO read_marks (
+                    user_name, user_host, text_channel_id, message_id,
+                    message_created_at
+                )
+                SELECT $1, $2, $3, $4, $5
+                FROM position
+                WHERE message_id IS NULL
+                    OR (message_created_at, message_id) < ($5, $4)
+                ON CONFLICT DO NOTHING
+            )
+            SELECT EXISTS (SELECT FROM position) AS "exists!"
+            "#,
+            user_ref.name,
+            user_ref.host.as_str(),
+            text_channel_ref.id.as_uuid(),
+            message.id.as_uuid(),
+            message.created_at,
+        )
+        .fetch_one(executor)
+        .await
+        .map_err(missing_membership)?
+        .exists
+    } else {
+        sqlx::query!(
+            r#"
+            WITH position AS (
+                SELECT message_id, message_created_at
+                FROM remote_read_positions
+                WHERE user_name = $1 AND user_host = $2
+                    AND text_channel_host = $3 AND text_channel_id = $4
+                FOR UPDATE
+            ), marked AS (
+                INSERT INTO remote_read_marks (
+                    user_name, user_host, text_channel_host, text_channel_id,
+                    message_id, message_created_at
+                )
+                SELECT $1, $2, $3, $4, $5, $6
+                FROM position
+                WHERE message_id IS NULL
+                    OR (message_created_at, message_id) < ($6, $5)
+                ON CONFLICT DO NOTHING
+            )
+            SELECT EXISTS (SELECT FROM position) AS "exists!"
+            "#,
+            user_ref.name,
+            user_ref.host.as_str(),
+            text_channel_ref.host.as_str(),
+            text_channel_ref.id.as_uuid(),
+            message.id.as_uuid(),
+            message.created_at,
+        )
+        .fetch_one(executor)
+        .await
+        .map_err(missing_membership)?
+        .exists
+    };
+    Ok(exists)
+}
+
+/// Drop a home user's marks that their position in a text channel, on this
+/// host or another, has moved past. Marks are compared with the position as
+/// it is now, so that a late call can't drop those of a position started
+/// again since.
+pub async fn delete_passed_marks(
+    executor: impl PgExecutor<'_>,
+    local_host: &Host,
+    user_ref: &UserRef,
+    text_channel_ref: &TextChannelRef,
+) -> ApiResult<()> {
+    let host = (text_channel_ref.host != *local_host)
+        .then_some(text_channel_ref.host.as_str());
+    sqlx::query!(
+        r#"
+        WITH local AS (
+            DELETE FROM read_marks k
+            USING read_positions p
+            WHERE $3::TEXT IS NULL AND k.user_name = $1 AND k.user_host = $2
+                AND k.text_channel_id = $4
+                AND p.user_name = $1 AND p.user_host = $2
+                AND p.text_channel_id = $4
+                AND (k.message_created_at, k.message_id)
+                    <= (p.message_created_at, p.message_id)
+        )
+        DELETE FROM remote_read_marks k
+        USING remote_read_positions p
+        WHERE k.user_name = $1 AND k.user_host = $2
+            AND k.text_channel_host = $3 AND k.text_channel_id = $4
+            AND p.user_name = $1 AND p.user_host = $2
+            AND p.text_channel_host = $3 AND p.text_channel_id = $4
+            AND (k.message_created_at, k.message_id)
+                <= (p.message_created_at, p.message_id)
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        host,
+        text_channel_ref.id.as_uuid(),
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 fn owner_ids(owner: TextChannelOwner) -> (Option<Uuid>, Option<Uuid>) {
@@ -414,66 +588,84 @@ fn missing_membership(error: sqlx::Error) -> ApiError {
     }
 }
 
-/// A home user's read position in a text channel, on this host or another.
+/// A home user's read position in a text channel, on this host or another,
+/// with its marks.
 pub async fn get(
     executor: impl PgExecutor<'_>,
     local_host: &Host,
     user_ref: &UserRef,
     text_channel_ref: &TextChannelRef,
 ) -> ApiResult<Option<ReadPosition>> {
-    let host = (text_channel_ref.host != *local_host)
-        .then_some(text_channel_ref.host.as_str());
-    let message = sqlx::query!(
-        r#"
-        SELECT message_id AS "message_id!",
-            message_created_at AS "message_created_at!"
-        FROM read_positions
-        WHERE user_name = $1 AND user_host = $2 AND text_channel_id = $4
-            AND $3::TEXT IS NULL
-        UNION ALL
-        SELECT message_id, message_created_at
-        FROM remote_read_positions
-        WHERE user_name = $1 AND user_host = $2 AND text_channel_host = $3
-            AND text_channel_id = $4
-        "#,
-        user_ref.name,
-        user_ref.host.as_str(),
-        host,
-        text_channel_ref.id.as_uuid(),
-    )
-    .fetch_optional(executor)
-    .await?;
-    Ok(message.map(|row| ReadPosition {
-        text_channel_ref: text_channel_ref.clone(),
-        message: MessagePosition {
-            id: row.message_id.into(),
-            created_at: row.message_created_at,
-        },
-    }))
+    let positions =
+        get_by_user(executor, local_host, user_ref, Some(text_channel_ref))
+            .await?;
+    Ok(positions.into_iter().next())
 }
 
-/// All of a home user's read positions, on this host and others.
+/// All of a home user's read positions, on this host and others, or only the
+/// one in `text_channel_ref`, with their marks. Marks that aren't after their
+/// position, which a race can leave, are left out.
 pub async fn get_by_user(
     executor: impl PgExecutor<'_>,
     local_host: &Host,
     user_ref: &UserRef,
+    text_channel_ref: Option<&TextChannelRef>,
 ) -> ApiResult<Vec<ReadPosition>> {
+    // Text channels on this host have no host here
+    let only_host = text_channel_ref
+        .map(|text_channel_ref| text_channel_ref.host.as_str())
+        .filter(|host| *host != local_host.as_str());
     let rows = sqlx::query!(
         r#"
-        SELECT NULL::TEXT AS "host?: Host",
-            text_channel_id AS "text_channel_id!",
-            message_id AS "message_id!",
-            message_created_at AS "message_created_at!"
-        FROM read_positions
-        WHERE user_name = $1 AND user_host = $2
-        UNION ALL
-        SELECT text_channel_host, text_channel_id, message_id,
-            message_created_at
-        FROM remote_read_positions
-        WHERE user_name = $1 AND user_host = $2
+        WITH positions AS (
+            SELECT NULL::TEXT AS host, text_channel_id, message_id,
+                message_created_at
+            FROM read_positions
+            WHERE user_name = $1 AND user_host = $2
+            UNION ALL
+            SELECT text_channel_host, text_channel_id, message_id,
+                message_created_at
+            FROM remote_read_positions
+            WHERE user_name = $1 AND user_host = $2
+        ), marks AS (
+            SELECT NULL::TEXT AS host, text_channel_id, message_id,
+                message_created_at
+            FROM read_marks
+            WHERE user_name = $1 AND user_host = $2
+            UNION ALL
+            SELECT text_channel_host, text_channel_id, message_id,
+                message_created_at
+            FROM remote_read_marks
+            WHERE user_name = $1 AND user_host = $2
+        )
+        SELECT p.host AS "host?: Host",
+            p.text_channel_id AS "text_channel_id!",
+            p.message_id, p.message_created_at,
+            COALESCE(k.ids, '{}') AS "mark_ids!",
+            COALESCE(k.times, '{}') AS "mark_times!"
+        FROM positions p
+        LEFT JOIN LATERAL (
+            SELECT
+                array_agg(m.message_id
+                    ORDER BY m.message_created_at, m.message_id) AS ids,
+                array_agg(m.message_created_at
+                    ORDER BY m.message_created_at, m.message_id) AS times
+            FROM marks m
+            WHERE m.host IS NOT DISTINCT FROM p.host
+                AND m.text_channel_id = p.text_channel_id
+                AND (
+                    p.message_id IS NULL
+                    OR (m.message_created_at, m.message_id)
+                        > (p.message_created_at, p.message_id)
+                )
+        ) k ON TRUE
+        WHERE $3::UUID IS NULL
+            OR (p.text_channel_id = $3 AND p.host IS NOT DISTINCT FROM $4)
         "#,
         user_ref.name,
         user_ref.host.as_str(),
+        text_channel_ref.map(|text_channel_ref| text_channel_ref.id.as_uuid()),
+        only_host,
     )
     .fetch_all(executor)
     .await?;
@@ -484,20 +676,28 @@ pub async fn get_by_user(
                 row.host.unwrap_or_else(|| local_host.clone()),
                 row.text_channel_id.into(),
             ),
-            message: MessagePosition {
-                id: row.message_id.into(),
-                created_at: row.message_created_at,
-            },
+            message: position(row.message_id, row.message_created_at),
+            marks: marks(row.mark_ids, row.mark_times),
         })
         .collect())
 }
 
+fn marks(ids: Vec<Uuid>, times: Vec<OffsetDateTime>) -> Vec<MessagePosition> {
+    ids.into_iter()
+        .zip(times)
+        .map(|(id, created_at)| MessagePosition {
+            id: id.into(),
+            created_at,
+        })
+        .collect()
+}
+
 /// Summaries of a user's read positions in the text channels of the servers
 /// and DM channels on this host that they are in, or only in
-/// `text_channel_id`. `read_positions` gives their positions, which their
-/// home host keeps, and those in other text channels are ignored. Threads are
-/// only summarized where the user has a position, since that is their
-/// membership.
+/// `text_channel_id`. `read_positions` gives their positions and marks,
+/// which their home host keeps, and those in other text channels are ignored.
+/// Threads are only summarized where the user has a position, since that is
+/// their membership.
 pub async fn get_summaries(
     executor: impl PgExecutor<'_>,
     host: &Host,
@@ -505,42 +705,53 @@ pub async fn get_summaries(
     read_positions: &[ReadPosition],
     text_channel_id: Option<TextChannelId>,
 ) -> ApiResult<Vec<ReadPositionSummary>> {
-    let (channel_ids, (message_ids, message_times)): (
-        Vec<Uuid>,
-        (Vec<Uuid>, Vec<OffsetDateTime>),
-    ) = read_positions
+    let read_positions = read_positions
         .iter()
         .filter(|position| position.text_channel_ref.host == *host)
+        .map(|position| (position.text_channel_ref.id, position))
+        .collect::<HashMap<_, _>>();
+    let (channel_ids, (message_ids, message_times)): (
+        Vec<_>,
+        (Vec<_>, Vec<_>),
+    ) = read_positions
+        .values()
         .map(|position| {
             (
                 position.text_channel_ref.id.as_uuid(),
-                (position.message.id.as_uuid(), position.message.created_at),
+                message_parts(position),
             )
         })
         .unzip();
+    let mark_ids = read_positions
+        .values()
+        .flat_map(|position| {
+            position.marks.iter().map(|mark| mark.id.as_uuid())
+        })
+        .collect::<Vec<_>>();
     let rows = sqlx::query!(
         r#"
         WITH channels AS (
-            SELECT c.text_channel_id AS id
+            SELECT c.text_channel_id AS id, c.id AS channel_id,
+                NULL::UUID AS thread_id
             FROM server_users u
             JOIN server_channels c ON c.server_id = u.server_id
             WHERE u.user_name = $1 AND u.user_host = $2
                 AND c.text_channel_id IS NOT NULL
             UNION ALL
-            SELECT t.text_channel_id
+            SELECT t.text_channel_id, t.parent_channel_id, t.id
             FROM server_users u
             JOIN server_threads t ON t.server_id = u.server_id
             WHERE u.user_name = $1 AND u.user_host = $2
                 AND t.text_channel_id = ANY($3)
             UNION ALL
-            SELECT d.text_channel_id
+            SELECT d.text_channel_id, NULL, NULL
             FROM dm_channel_members u
             JOIN dm_channels d ON d.id = u.dm_channel_id
             WHERE u.user_name = $1 AND u.user_host = $2
         )
         SELECT c.id AS "text_channel_id!",
-            p.message_id AS "read_message_id?",
-            p.message_created_at AS "read_message_created_at?",
+            c.channel_id AS "channel_id?",
+            c.thread_id AS "thread_id?",
             latest.id AS "latest_message_id?",
             latest.created_at AS "latest_message_created_at?",
             (
@@ -557,6 +768,7 @@ pub async fn get_summaries(
                             COALESCE(p.message_created_at, '-infinity'),
                             COALESCE(p.message_id, '00000000-0000-0000-0000-000000000000')
                         )
+                        AND m.id <> ALL($8::UUID[])
                     LIMIT $6
                 ) unread
             ) AS "unread_count!"
@@ -576,30 +788,38 @@ pub async fn get_summaries(
         user_ref.name,
         user_ref.host.as_str(),
         &channel_ids,
-        &message_ids,
-        &message_times,
+        &message_ids as &[Option<Uuid>],
+        &message_times as &[Option<OffsetDateTime>],
         i64::from(UNREAD_COUNT_LIMIT),
         text_channel_id.map(|id| id.as_uuid()),
+        &mark_ids,
     )
     .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|row| ReadPositionSummary {
-            text_channel_ref: TextChannelRef::new(
-                host.clone(),
-                row.text_channel_id.into(),
-            ),
-            read_message: position(
-                row.read_message_id,
-                row.read_message_created_at,
-            ),
-            latest_message: position(
-                row.latest_message_id,
-                row.latest_message_created_at,
-            ),
-            unread_count: u32::try_from(row.unread_count)
-                .unwrap_or(UNREAD_COUNT_LIMIT),
+        .map(|row| {
+            let text_channel_id = TextChannelId::from(row.text_channel_id);
+            let read_position = read_positions.get(&text_channel_id);
+            ReadPositionSummary {
+                text_channel_ref: TextChannelRef::new(
+                    host.clone(),
+                    text_channel_id,
+                ),
+                channel_id: row.channel_id.map(Into::into),
+                thread_id: row.thread_id.map(Into::into),
+                read_message: read_position
+                    .and_then(|position| position.message),
+                read_marks: read_position
+                    .map(|position| position.marks.clone())
+                    .unwrap_or_default(),
+                latest_message: position(
+                    row.latest_message_id,
+                    row.latest_message_created_at,
+                ),
+                unread_count: u32::try_from(row.unread_count)
+                    .unwrap_or(UNREAD_COUNT_LIMIT),
+            }
         })
         .collect())
 }
@@ -807,7 +1027,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(latest.len(), 1);
-        assert_eq!(latest[0].read_position.message.id, last);
+        assert_eq!(latest[0].read_position.message.unwrap().id, last);
         // A member's latest messages can stop at a time, one second into 2026.
         let before =
             OffsetDateTime::from_unix_timestamp(1_767_225_601).unwrap();
@@ -816,7 +1036,7 @@ mod tests {
             .unwrap();
         assert_eq!(as_of.len(), 1);
         assert!(as_of[0].is_consistent());
-        assert_eq!(as_of[0].read_position.message.id, second);
+        assert_eq!(as_of[0].read_position.message.unwrap().id, second);
 
         let at_second = locate(&pool, host, second).await.unwrap();
         assert!(at_second.is_consistent());
@@ -855,7 +1075,7 @@ mod tests {
             .await
             .unwrap();
 
-        let positions = get_by_user(&pool, host, &reader).await.unwrap();
+        let positions = get_by_user(&pool, host, &reader, None).await.unwrap();
         let mut summaries =
             get_summaries(&pool, host, &reader, &positions, None)
                 .await
@@ -863,10 +1083,9 @@ mod tests {
         summaries
             .sort_by_key(|summary| summary.text_channel_ref.id != read.into());
         assert_eq!(summaries.len(), 2);
-        assert_eq!(
-            summaries[0].read_message,
-            Some(at_second.read_position.message)
-        );
+        assert_eq!(summaries[0].read_message, at_second.read_position.message);
+        assert!(summaries[0].channel_id.is_some());
+        assert_eq!(summaries[0].thread_id, None);
         assert_eq!(
             summaries[0].latest_message.map(|message| message.id),
             Some(last)
@@ -875,6 +1094,65 @@ mod tests {
         assert_eq!(summaries[1].read_message, None);
         assert_eq!(summaries[1].latest_message, None);
         assert_eq!(summaries[1].unread_count, 0);
+
+        // Marks are only kept after the position, and go once the position
+        // passes them.
+        let last_position = locate(&pool, host, last).await.unwrap();
+        let last_message = last_position.read_position.message.unwrap();
+        assert!(
+            insert_mark(&pool, host, &reader, text_channel_ref, last_message)
+                .await
+                .unwrap()
+        );
+        assert!(
+            insert_mark(
+                &pool,
+                host,
+                &reader,
+                text_channel_ref,
+                at_first.read_position.message.unwrap()
+            )
+            .await
+            .unwrap()
+        );
+        let marked = get(&pool, host, &reader, text_channel_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(marked.marks, vec![last_message]);
+        let summary = get_summaries(
+            &pool,
+            host,
+            &reader,
+            std::slice::from_ref(&marked),
+            Some(read.into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary[0].read_marks, vec![last_message]);
+        assert_eq!(summary[0].unread_count, 0);
+        // Marks that a move passed are left out until they are dropped.
+        upsert_local(&pool, &reader, &last_position, PositionWrite::Advance)
+            .await
+            .unwrap();
+        let passed = get(&pool, host, &reader, text_channel_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(passed.message, Some(last_message));
+        assert!(passed.marks.is_empty());
+        delete_passed_marks(&pool, host, &reader, text_channel_ref)
+            .await
+            .unwrap();
+        let (left,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM read_marks WHERE user_name = $1 AND user_host = $2",
+        )
+        .bind(&reader.name)
+        .bind(reader.host.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
 
         // Counts stop at the limit.
         sqlx::query("INSERT INTO messages (text_channel_id, author_name, author_host, body) SELECT $1, $2, $3, 'text' FROM generate_series(1, $4)")
@@ -897,12 +1175,61 @@ mod tests {
         assert_eq!(unread.len(), 1);
         assert_eq!(unread[0].unread_count, UNREAD_COUNT_LIMIT);
 
+        // A position can start at no message with a mark, and moving it up
+        // to a message before the mark keeps the mark.
+        let (first_id, second_id): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT (array_agg(id ORDER BY created_at, id))[1], (array_agg(id ORDER BY created_at, id))[2] FROM messages WHERE text_channel_id = $1",
+        )
+        .bind(channels[1])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let at_older = locate(&pool, host, first_id.into()).await.unwrap();
+        let newer = locate(&pool, host, second_id.into())
+            .await
+            .unwrap()
+            .read_position
+            .message
+            .unwrap();
+        let mut at_none = at_older.clone();
+        at_none.read_position.message = None;
+        let unread_ref = &at_none.read_position.text_channel_ref.clone();
+        assert!(
+            upsert_local(&pool, &reader, &at_none, PositionWrite::Advance)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            insert_mark(&pool, host, &reader, unread_ref, newer)
+                .await
+                .unwrap()
+        );
+        assert!(
+            upsert_local(&pool, &reader, &at_older, PositionWrite::Advance)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        delete_passed_marks(&pool, host, &reader, unread_ref)
+            .await
+            .unwrap();
+        let partial = get(&pool, host, &reader, unread_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(partial.message, at_older.read_position.message);
+        assert_eq!(partial.marks, vec![newer]);
+
         sqlx::query("DELETE FROM server_users WHERE server_id = $1")
             .bind(server)
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(get_by_user(&pool, host, &reader).await.unwrap(), vec![]);
+        assert_eq!(
+            get_by_user(&pool, host, &reader, None).await.unwrap(),
+            vec![]
+        );
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 
@@ -988,7 +1315,7 @@ mod tests {
                 .unwrap(),
             None
         );
-        let positions = get_by_user(&pool, host, &reader).await.unwrap();
+        let positions = get_by_user(&pool, host, &reader, None).await.unwrap();
         assert!(
             positions.iter().all(|position| position.text_channel_ref.id
                 != text_channels[1].into())
@@ -1012,7 +1339,7 @@ mod tests {
                 .unwrap(),
             None
         );
-        let positions = get_by_user(&pool, host, &reader).await.unwrap();
+        let positions = get_by_user(&pool, host, &reader, None).await.unwrap();
         let summaries = get_summaries(&pool, host, &reader, &positions, None)
             .await
             .unwrap();
@@ -1053,6 +1380,45 @@ mod tests {
                 .unwrap(),
             None
         );
+        // Marks need a position, which joining at no message starts.
+        let second_message = at_second.read_position.message.unwrap();
+        let thread_text_channel_ref = &at_second.read_position.text_channel_ref;
+        assert!(
+            !insert_mark(
+                &pool,
+                host,
+                &reader,
+                thread_text_channel_ref,
+                second_message
+            )
+            .await
+            .unwrap()
+        );
+        let mut at_none = at_second.clone();
+        at_none.read_position.message = None;
+        assert!(
+            upsert_local(&pool, &reader, &at_none, PositionWrite::Join)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            insert_mark(
+                &pool,
+                host,
+                &reader,
+                thread_text_channel_ref,
+                second_message
+            )
+            .await
+            .unwrap()
+        );
+        let marked = get(&pool, host, &reader, thread_text_channel_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(marked.message, None);
+        assert_eq!(marked.marks, vec![second_message]);
         // Joining only starts positions in threads.
         let in_parent = latest[0].clone();
         sqlx::query("DELETE FROM read_positions WHERE user_name = $1")

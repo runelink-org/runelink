@@ -55,6 +55,8 @@ pub async fn get_by_text_channel(
 }
 
 /// POST /messages/{host}/{id}/read
+///
+/// The reply leaves out the marks after the position if it moved.
 pub async fn set(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -72,5 +74,26 @@ pub async fn set(
     .await?;
     let position =
         ops::read_positions::set(&state, &session, &message_ref).await?;
+    Ok((StatusCode::OK, Json(position)))
+}
+
+/// POST /messages/{host}/{id}/read_mark
+pub async fn mark(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_ref): Path<MessageRef>,
+) -> ApiResult<impl IntoResponse> {
+    debug!(
+        "POST /messages/{}/{}/read_mark",
+        message_ref.host, message_ref.id
+    );
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::read_positions::auth::set(&state, &message_ref).await?,
+    )
+    .await?;
+    let position =
+        ops::read_positions::mark(&state, &session, &message_ref).await?;
     Ok((StatusCode::OK, Json(position)))
 }

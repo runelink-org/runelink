@@ -228,15 +228,16 @@ pub async fn mark_read(
     )
     .await?;
     ctx.output(&position, || {
-        let status = if position.message.id == message_ref.id {
+        // The position ends up at a message, the one given or a later one
+        let Some(message) = position.message else {
+            return;
+        };
+        let status = if message.id == message_ref.id {
             "Marked read up to message"
         } else {
             "Already read up to a later message"
         };
-        println!(
-            "{}",
-            list_label(status, ctx.show_ids.own(position.message.id))
-        );
+        println!("{}", list_label(status, ctx.show_ids.own(message.id)));
     })?;
     Ok(())
 }
