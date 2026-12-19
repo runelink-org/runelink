@@ -796,7 +796,7 @@ pub struct ChannelEditArgs {
     /// Remove the description
     #[clap(long, conflicts_with = "thread_id")]
     pub clear_description: bool,
-    /// Archive a thread, which then takes no new messages
+    /// Archive a thread, until it is reopened or gets a new message
     #[clap(long, conflicts_with_all = ["reopen", "channel_id"])]
     pub archive: bool,
     /// Reopen an archived thread

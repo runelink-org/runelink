@@ -133,6 +133,13 @@ fn message_upserted(owner: TextChannelOwner, message: Message) -> Update {
     }
 }
 
+fn thread_upserted(thread: ServerThread) -> Update {
+    Update {
+        client: ClientWsUpdate::ThreadUpserted(thread.clone()),
+        federation: FederationWsUpdate::ThreadUpserted(thread),
+    }
+}
+
 /// The recipients of an owner's updates.
 #[derive(Debug, Default)]
 struct Targets {
@@ -160,15 +167,13 @@ struct OwnerState {
     stopped: bool,
     members: HashMap<UserRef, Role>,
     text_channels: HashSet<TextChannelId>,
-    /// The text channels of archived threads, which take no new messages.
-    archived_text_channels: HashSet<TextChannelId>,
 }
 
 impl OwnerState {
     /// Load an owner's state. Fails with `NotFound` for unknown owners.
     async fn load(ctx: &ActorCtx, owner: TextChannelOwner) -> ApiResult<Self> {
         let mut tx = db::begin_snapshot(&ctx.db_pool).await?;
-        let (members, text_channels, archived_text_channels) = match owner {
+        let (members, text_channels) = match owner {
             TextChannelOwner::Server(server_id) => {
                 queries::servers::get_by_id(&mut *tx, &ctx.config, server_id)
                     .await?;
@@ -182,11 +187,7 @@ impl OwnerState {
                     &mut *tx, server_id,
                 )
                 .await?;
-                let archived = queries::threads::get_archived_text_channel_ids(
-                    &mut *tx, server_id,
-                )
-                .await?;
-                (members, text_channels, archived)
+                (members, text_channels)
             }
             TextChannelOwner::DmChannel(dm_channel_id) => {
                 let dm_channel = queries::dm_channels::get_by_id(
@@ -201,7 +202,7 @@ impl OwnerState {
                         .into_iter()
                         .map(|(user, role)| (user, role.into()))
                         .collect();
-                (members, vec![dm_channel.text_channel_id], Vec::new())
+                (members, vec![dm_channel.text_channel_id])
             }
         };
         tx.commit().await?;
@@ -209,9 +210,6 @@ impl OwnerState {
             stopped: false,
             members,
             text_channels: text_channels.into_iter().collect(),
-            archived_text_channels: archived_text_channels
-                .into_iter()
-                .collect(),
         })
     }
 
@@ -270,8 +268,6 @@ enum Change {
     RemoveMember(UserRef),
     AddTextChannel(TextChannelId),
     RemoveTextChannel(TextChannelId),
-    /// Archives or reopens a thread's text channel.
-    ArchiveTextChannel(TextChannelId, bool),
     Delete,
 }
 
@@ -471,14 +467,7 @@ async fn run_owner<A: OwnerActor>(
                         }
                         Change::RemoveTextChannel(id) => {
                             state.text_channels.remove(&id);
-                            state.archived_text_channels.remove(&id);
                             removed_channels.push(id);
-                        }
-                        Change::ArchiveTextChannel(id, true) => {
-                            state.archived_text_channels.insert(id);
-                        }
-                        Change::ArchiveTextChannel(id, false) => {
-                            state.archived_text_channels.remove(&id);
                         }
                         Change::Delete => stop = true,
                     }
@@ -1210,6 +1199,7 @@ mod tests {
             Capability::DmChannelsEvents,
             Capability::DmMembershipsEvents,
             Capability::ReadPositionsEvents,
+            Capability::ThreadsEvents,
         ]
         .into_iter()
         .map(|capability| {
@@ -2116,6 +2106,105 @@ mod tests {
         for user_ref in [&ben, &cat, &dan] {
             f.cleanup_user(user_ref).await;
         }
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn new_messages_reopen_archived_threads() {
+        let mut f = fixture().await;
+        let server = f
+            .actors
+            .create_server(
+                NewServer {
+                    title: "actors test".into(),
+                    description: None,
+                    default_channels: false,
+                },
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let (channel_id, text_channel_id) =
+            f.text_channel(server.id, "parent").await;
+        let starter = f
+            .actors
+            .create_message(
+                text_channel_id,
+                f.message("starter".into()),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let created = f
+            .actors
+            .create_thread(
+                server.id,
+                channel_id,
+                NewServerThread {
+                    starter_message_id: Some(starter.id),
+                    title: None,
+                    metadata: None,
+                    first_message: None,
+                },
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let archived = f
+            .actors
+            .update_thread(
+                server.id,
+                created.thread.id,
+                ServerThreadUpdate {
+                    expected_updated_at: created.thread.updated_at,
+                    title: None,
+                    metadata: None,
+                    archived: Some(true),
+                },
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        assert!(archived.is_archived());
+        f.received();
+
+        // Clients hear that it reopened before they get the message, and
+        // only once.
+        let thread_text = created.thread.text_channel_id;
+        for body in ["reopens", "follows"] {
+            f.actors
+                .create_message(
+                    thread_text,
+                    f.message(body.into()),
+                    Authorization::host(),
+                )
+                .await
+                .unwrap();
+        }
+        let received = f.received();
+        let [
+            ClientWsUpdate::ThreadUpserted(reopened),
+            ClientWsUpdate::MessageUpserted(first),
+            ClientWsUpdate::MessageUpserted(second),
+        ] = received.as_slice()
+        else {
+            panic!("unexpected updates: {received:?}");
+        };
+        assert!(!reopened.is_archived());
+        assert!(reopened.updated_at > archived.updated_at);
+        assert_eq!(reopened.message_count, 0);
+        assert_eq!(
+            (first.text_channel_id, second.text_channel_id),
+            (thread_text, thread_text)
+        );
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
         f.cleanup().await;
     }
 }

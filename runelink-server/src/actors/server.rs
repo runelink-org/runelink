@@ -22,7 +22,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{
     ActorCtx, Change, Outcome, OwnerActor, OwnerMailbox, OwnerSender,
-    OwnerState, Role, Update, begin_checked, message_upserted,
+    OwnerState, Role, Update, begin_checked, message_upserted, thread_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -334,15 +334,10 @@ async fn apply(
                 conn, host, server_id, thread_id, &update,
             )
             .await?;
-            let archive = Change::ArchiveTextChannel(
-                thread.text_channel_id,
-                thread.is_archived(),
-            );
             Ok(Outcome::new(
                 ServerOutput::Thread(Box::new(thread.clone())),
                 thread_upserted(thread),
-            )
-            .with_change(archive))
+            ))
         }
 
         ServerOp::DeleteThread(thread_id) => {
@@ -595,13 +590,6 @@ fn channel_upserted(channel: ServerChannel) -> Update {
     Update {
         client: ClientWsUpdate::ChannelUpserted(channel.clone()),
         federation: FederationWsUpdate::ChannelUpserted(channel),
-    }
-}
-
-fn thread_upserted(thread: ServerThread) -> Update {
-    Update {
-        client: ClientWsUpdate::ThreadUpserted(thread.clone()),
-        federation: FederationWsUpdate::ThreadUpserted(thread),
     }
 }
 

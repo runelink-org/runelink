@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT text_channel_id FROM server_threads\n        WHERE server_id = $1 AND archived_at IS NOT NULL;\n        ",
+  "query": "\n        UPDATE server_threads SET archived_at = NULL\n        WHERE text_channel_id = $1 AND archived_at IS NOT NULL\n        RETURNING id;\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "text_channel_id",
+        "name": "id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
             "table": "server_threads",
-            "name": "text_channel_id"
+            "name": "id"
           }
         }
       }
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "a5969cca889a51ab783d44854ab7d7a594b25b11327c90bcf63a6d66e18d2386"
+  "hash": "7fee70096da39cbf7ce2c79a50dd18c7f60f06550cb6308fdd1d9da52d28d693"
 }
