@@ -36,7 +36,8 @@ use crate::{
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
-        ServerThreadRef, ServerThreadUpdate,
+        ServerThreadPage, ServerThreadPageQuery, ServerThreadRef,
+        ServerThreadUpdate,
     },
     user::{NewUser, User, UserRef, UserUpdate},
 };
@@ -237,19 +238,24 @@ pub enum ClientWsRequest {
         message_ref: MessageRef,
     },
     /// Starts a thread beneath a server channel, joined by the
-    /// authenticated user once it has a message.
+    /// authenticated user.
     ThreadsCreate {
         channel_ref: ServerChannelRef,
-        new_thread: NewServerThread,
+        new_thread: Box<NewServerThread>,
     },
-    /// The threads in a server that aren't archived.
+    /// The threads in a server that aren't archived, leaving out those in
+    /// forums, which are listed by channel. `ThreadUpserted` is still sent for
+    /// those, so clients that keep a server's threads from updates check the
+    /// parent channel's kind.
     ThreadsGetByServer {
         server_ref: ServerRef,
     },
-    /// Every thread beneath a server channel, archived ones included, latest
-    /// activity first.
+    /// A page of the threads beneath a server channel, sorted and filtered
+    /// as `page` says.
     ThreadsGetByChannel {
         channel_ref: ServerChannelRef,
+        #[serde(flatten)]
+        page: ServerThreadPageQuery,
     },
     ThreadsGetById {
         thread_ref: ServerThreadRef,
@@ -258,6 +264,8 @@ pub enum ClientWsRequest {
         thread_ref: ServerThreadRef,
         thread_update: ServerThreadUpdate,
     },
+    /// Deletes a thread and its messages. A post's starter message goes with
+    /// it, and its creator can delete it too.
     ThreadsDelete {
         thread_ref: ServerThreadRef,
     },
@@ -574,7 +582,7 @@ pub enum ClientWsReply {
     ReadPositionsMark(ReadPosition),
     ThreadsCreate(Box<CreatedServerThread>),
     ThreadsGetByServer(Vec<ServerThread>),
-    ThreadsGetByChannel(Vec<ServerThread>),
+    ThreadsGetByChannel(ServerThreadPage),
     ThreadsGetById(ServerThread),
     ThreadsUpdate(ServerThread),
     ThreadsDelete,
@@ -719,13 +727,21 @@ pub enum FederationWsRequest {
     /// delegated user.
     ThreadsCreate {
         channel_id: ServerChannelId,
-        new_thread: NewServerThread,
+        new_thread: Box<NewServerThread>,
     },
     ThreadsGetByServer {
         server_id: ServerId,
     },
+    /// A page of the threads beneath a server channel on this host. A page
+    /// filtered by whether the delegated user joined its threads gives the
+    /// threads there they are in, which their home host keeps, so filtering
+    /// tells this host which they joined.
     ThreadsGetByChannel {
         channel_id: ServerChannelId,
+        #[serde(flatten)]
+        page: ServerThreadPageQuery,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined_thread_ids: Option<Vec<ServerThreadId>>,
     },
     ThreadsGetById {
         thread_id: ServerThreadId,
@@ -856,7 +872,7 @@ pub enum FederationWsReply {
     ReadPositionsGetLatest(Vec<OwnedReadPosition>),
     ThreadsCreate(Box<CreatedServerThread>),
     ThreadsGetByServer(Vec<ServerThread>),
-    ThreadsGetByChannel(Vec<ServerThread>),
+    ThreadsGetByChannel(ServerThreadPage),
     ThreadsGetById(ServerThread),
     ThreadsUpdate(ServerThread),
     ThreadsDelete,
@@ -921,9 +937,14 @@ impl FederationWsReply {
             Self::ThreadsCreate(created) => {
                 let CreatedServerThread {
                     thread,
+                    starter_message,
                     first_message,
                 } = &**created;
                 thread.host == *host
+                    && starter_message.as_ref().is_none_or(|message| {
+                        message.host == *host
+                            && Some(message.id) == thread.starter_message_id
+                    })
                     && first_message.as_ref().is_none_or(|message| {
                         message.host == *host
                             && message.text_channel_id == thread.text_channel_id
@@ -932,8 +953,8 @@ impl FederationWsReply {
             Self::ThreadsGetById(thread) | Self::ThreadsUpdate(thread) => {
                 thread.host == *host
             }
-            Self::ThreadsGetByServer(list)
-            | Self::ThreadsGetByChannel(list) => threads(list),
+            Self::ThreadsGetByServer(list) => threads(list),
+            Self::ThreadsGetByChannel(page) => threads(&page.threads),
             // Peers answer for their own users only.
             Self::UsersGetByRef(user) => user.host == *host,
             // Peers answer for their own users and channels.
@@ -1460,6 +1481,53 @@ mod tests {
             .owner(),
             Some(&b)
         );
+    }
+
+    #[test]
+    fn thread_pages_flatten_their_query() {
+        let channel_id = ServerChannelId::new();
+        let after_id = ServerThreadId::new();
+        let page = ServerThreadPageQuery {
+            sort: crate::thread::ServerThreadSort::Created,
+            archived: Some(false),
+            title: Some("export".into()),
+            creator: Some("alice".into()),
+            creator_exact: true,
+            after_time: Some(OffsetDateTime::UNIX_EPOCH),
+            after_id: Some(after_id),
+            limit: Some(10),
+            ..Default::default()
+        };
+        let request = FederationWsRequest::ThreadsGetByChannel {
+            channel_id,
+            page: page.clone(),
+            joined_thread_ids: None,
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "threads_get_by_channel",
+                "data": {
+                    "channel_id": channel_id,
+                    "sort": "created",
+                    "direction": "descending",
+                    "archived": false,
+                    "title": "export",
+                    "creator": "alice",
+                    "creator_exact": true,
+                    "after_time": "1970-01-01T00:00:00Z",
+                    "after_id": after_id,
+                    "limit": 10,
+                },
+            })
+        );
+        let FederationWsRequest::ThreadsGetByChannel { page: parsed, .. } =
+            serde_json::from_value(value).unwrap()
+        else {
+            panic!("parsed another request");
+        };
+        assert_eq!(parsed, page);
     }
 
     #[test]

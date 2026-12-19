@@ -699,14 +699,19 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ThreadsGetByServer(threads))
         }
 
-        ClientWsRequest::ThreadsGetByChannel { channel_ref } => {
+        ClientWsRequest::ThreadsGetByChannel { channel_ref, page } => {
             let requirement =
                 ops::channels::auth::get_by_id(state, &channel_ref).await?;
             let session = authorize_client(state, conn_id, requirement).await?;
-            let threads =
-                ops::threads::get_by_channel(state, &session, &channel_ref)
-                    .await?;
-            Ok(ClientWsReply::ThreadsGetByChannel(threads))
+            let page = ops::threads::get_by_channel(
+                state,
+                &session,
+                &channel_ref,
+                &page,
+                None,
+            )
+            .await?;
+            Ok(ClientWsReply::ThreadsGetByChannel(page))
         }
 
         ClientWsRequest::ThreadsGetById { thread_ref } => {

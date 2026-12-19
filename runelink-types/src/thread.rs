@@ -21,8 +21,9 @@ const UNTITLED_THREAD_TITLE_LENGTH: usize = 100;
 /// A thread: a conversation beneath a parent server channel, kept out of the
 /// category tree, with its own text channel on the same host. Its text channel
 /// belongs to its server, as its parent's does, so access follows the server.
-/// Threads in text channels start from a message in the parent's text channel,
-/// which stays there.
+/// Threads start from a message in the parent's text channel, which stays
+/// there. In a forum, threads are posts, whose starter message is sent along
+/// with the thread.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerThread {
     pub id: ServerThreadId,
@@ -34,6 +35,14 @@ pub struct ServerThread {
     pub text_channel_id: TextChannelId,
     /// The message in the parent's text channel that it started from, if any.
     pub starter_message_id: Option<MessageId>,
+    /// When the starter message was sent, which places it in the parent's
+    /// text channel along with its ID.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starter_created_at: Option<OffsetDateTime>,
     /// The starter message as it is now, while it exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starter_preview: Option<MessageReplyPreview>,
@@ -111,30 +120,156 @@ impl fmt::Display for ServerThread {
     }
 }
 
-/// A new thread beneath a parent server channel, started by the requesting
-/// user. Each kind of parent decides which fields it needs: threads in text
-/// channels need a starter message in the parent's text channel, which can
-/// start only one thread.
+/// A new thread beneath a parent server channel, started and joined by the
+/// requesting user. Each kind of parent decides which fields it needs:
+/// threads in text channels need a `starter_message_id` in the parent's text
+/// channel, which can start only one thread, and posts in forums need a
+/// `title` and a `starter_message`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewServerThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starter_message_id: Option<MessageId>,
+    /// A starter message to send in the parent's text channel along with the
+    /// thread, by its creator. Its idempotency key keeps retries from
+    /// starting the thread twice. As with their other messages, it counts as
+    /// read for its creator without a mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter_message: Option<NewMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
-    /// The thread's first message, sent along with it by its creator.
+    /// The thread's first message, sent along with it by its creator. Only
+    /// threads in text channels take one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_message: Option<NewMessage>,
 }
 
-/// A thread that was just created, with its first message if it was sent
-/// along with it.
+/// A thread that was just created, with the messages sent along with it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreatedServerThread {
     pub thread: ServerThread,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter_message: Option<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_message: Option<Message>,
+}
+
+/// What a page of threads is sorted by.
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerThreadSort {
+    /// When its latest message was sent, or it was created, if it has none.
+    #[default]
+    LatestActivity,
+    /// When it was created.
+    Created,
+}
+
+/// Which way a page is sorted.
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    /// Newest first.
+    #[default]
+    Descending,
+    Ascending,
+}
+
+/// Which page of the threads beneath a server channel to get, and how they
+/// are sorted and filtered. Pages continue after the `next` cursor of the
+/// page before them, with the same sorting and filters.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerThreadPageQuery {
+    #[serde(default)]
+    pub sort: ServerThreadSort,
+    #[serde(default)]
+    pub direction: SortDirection,
+    /// Only archived threads, or only those that aren't. Without it, both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    /// Only threads the requesting user is in, or only those they aren't.
+    /// Without it, both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined: Option<bool>,
+    /// Only threads with this text in their title, ignoring case. Blank text
+    /// filters nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Only threads started by users with this text in their username or
+    /// display name, ignoring case. If it has an `@`, usernames are searched
+    /// as `name@host`. Blank text filters nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+    /// Whether `creator` is a whole display name, username, `@host`, or
+    /// `name@host`, rather than part of one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub creator_exact: bool,
+    /// The cursor to continue after, which is both fields or neither, as a
+    /// page's `next` gives them. Times are compared to the microsecond, so
+    /// clients send `after_time` back unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub after_time: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<ServerThreadId>,
+    /// At most this many threads, which must be at least 1. Without it, the
+    /// channel's host picks a default, and it lowers limits above its
+    /// maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+impl ServerThreadPageQuery {
+    /// Where the page continues after, from both cursor fields, or `None`
+    /// from neither.
+    pub fn cursor(
+        &self,
+    ) -> Result<Option<ServerThreadPageCursor>, &'static str> {
+        match (self.after_time, self.after_id) {
+            (Some(after_time), Some(after_id)) => {
+                Ok(Some(ServerThreadPageCursor {
+                    after_time,
+                    after_id,
+                }))
+            }
+            (None, None) => Ok(None),
+            _ => Err("A thread page cursor needs both after_time and after_id"),
+        }
+    }
+
+    /// The query for the page after a cursor.
+    pub fn after(&self, cursor: ServerThreadPageCursor) -> Self {
+        Self {
+            after_time: Some(cursor.after_time),
+            after_id: Some(cursor.after_id),
+            ..self.clone()
+        }
+    }
+}
+
+/// Where a page of threads ends: the sorted time and ID of its last thread.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerThreadPageCursor {
+    #[serde(with = "time::serde::rfc3339")]
+    pub after_time: OffsetDateTime,
+    pub after_id: ServerThreadId,
+}
+
+/// A page of threads beneath a server channel.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerThreadPage {
+    pub threads: Vec<ServerThread>,
+    /// Where the next page starts, unless this is the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<ServerThreadPageCursor>,
 }
 
 /// Changes to a thread, with optimistic concurrency. Omitted fields are
@@ -174,6 +309,7 @@ mod tests {
             parent_channel_id: ServerChannelId::new(),
             text_channel_id: TextChannelId::new(),
             starter_message_id: Some(MessageId::new()),
+            starter_created_at: None,
             starter_preview: starter.map(|body| MessageReplyPreview {
                 author: None,
                 content: MessageContent::Active {

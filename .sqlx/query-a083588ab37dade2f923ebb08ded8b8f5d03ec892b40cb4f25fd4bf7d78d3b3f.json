@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT server_id, creator_name, creator_host AS \"creator_host: Host\"\n        FROM server_threads\n        WHERE id = $1\n        ",
+  "query": "\n        SELECT t.server_id, t.creator_name,\n            t.creator_host AS \"creator_host: Host\",\n            p.kind = 'forum' AS \"is_post!\"\n        FROM server_threads t\n        JOIN server_channels p ON p.id = t.parent_channel_id\n        WHERE t.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,12 @@
             "name": "creator_host"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_post!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -45,8 +51,9 @@
     "nullable": [
       false,
       true,
-      true
+      true,
+      null
     ]
   },
-  "hash": "17b5e351934417032e4c1a04a774793d7714b79a3f83764786c1d1d4ae4fc00e"
+  "hash": "a083588ab37dade2f923ebb08ded8b8f5d03ec892b40cb4f25fd4bf7d78d3b3f"
 }

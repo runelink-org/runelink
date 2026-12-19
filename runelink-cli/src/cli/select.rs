@@ -366,14 +366,15 @@ pub enum Choices {
     Channels,
     /// Text channels and threads, which hold messages
     Text,
-    /// Text channels, which threads start from
+    /// Text channels and forums, which threads start in
     Parents,
+    Forums,
     Threads,
 }
 
 impl Choices {
     fn shows_threads(self) -> bool {
-        !matches!(self, Self::Channels | Self::Parents)
+        !matches!(self, Self::Channels | Self::Parents | Self::Forums)
     }
 
     fn selectable(self, item: TreeItem<'_>) -> bool {
@@ -381,9 +382,11 @@ impl Choices {
             (Self::Any, _)
             | (Self::Text | Self::Threads, TreeItem::Thread(_)) => true,
             (Self::Channels, TreeItem::Channel(_)) => true,
-            (Self::Text | Self::Parents, TreeItem::Channel(channel)) => {
-                channel.is_text()
+            (Self::Text, TreeItem::Channel(channel)) => channel.is_text(),
+            (Self::Parents, TreeItem::Channel(channel)) => {
+                channel.is_text() || channel.is_forum()
             }
+            (Self::Forums, TreeItem::Channel(channel)) => channel.is_forum(),
             _ => false,
         }
     }
@@ -394,6 +397,7 @@ impl Choices {
             Self::Channels => "Select channel or category",
             Self::Text => "Select channel or thread",
             Self::Parents => "Select channel",
+            Self::Forums => "Select forum",
             Self::Threads => "Select thread",
         }
     }

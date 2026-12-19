@@ -60,7 +60,7 @@ pub struct Cli {
     #[clap(long, global = true)]
     pub hide_ids: bool,
     /// Show all threads in lists and prompts, including archived ones and
-    /// those you aren't in
+    /// those you aren't in, except posts, which `channel posts` lists
     #[clap(long, global = true)]
     pub all_threads: bool,
     /// Print returned data as JSON instead of human-readable text

@@ -2,11 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use runelink_client::requests;
 use runelink_types::{
-    channel::TextChannelRef,
+    channel::{ServerChannelRef, TextChannelRef},
     dm_channel::DmChannelContent,
     message::{MessageId, MessageRef},
     read_position::{MessagePosition, ReadPositionSummary, UNREAD_COUNT_LIMIT},
     server::{ServerId, ServerRef},
+    thread::{ServerThreadId, ServerThreadRef},
 };
 
 use crate::{
@@ -33,6 +34,18 @@ pub enum ReadStateCommands {
     /// Mark a message and everything before it read (also `message
     /// mark-read`)
     Set(MarkReadArgs),
+    /// Mark a post read, without the posts before it
+    MarkPost(PostReadArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PostReadArgs {
+    /// The ID of the post, which is its thread's ID
+    #[clap(long)]
+    pub thread_id: ServerThreadId,
+    /// The host of the post
+    #[clap(long)]
+    pub host: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -102,7 +115,9 @@ pub async fn handle_read_state_commands(
             } else {
                 None
             };
-            let server_text_channels = match list_args.server_id {
+            // The server's host and channels, which threads' summaries name
+            // as their parents
+            let server_channels = match list_args.server_id {
                 Some(server_id) => {
                     let server_ref = match list_args.host.as_deref() {
                         Some(host) => ServerRef::new(
@@ -132,21 +147,14 @@ pub async fn handle_read_state_commands(
                         &server_ref,
                     )
                     .await?;
-                    let threads =
-                        threads::fetch_threads(ctx, &server.channels, None)
-                            .await?;
-                    Some(
+                    Some((
+                        server_ref.host,
                         server
                             .channels
                             .iter()
-                            .filter_map(|channel| channel.text_channel_ref())
-                            .chain(
-                                threads
-                                    .iter()
-                                    .map(|thread| thread.text_channel_ref()),
-                            )
+                            .map(|channel| channel.id)
                             .collect::<HashSet<_>>(),
-                    )
+                    ))
                 }
                 None => None,
             };
@@ -161,8 +169,11 @@ pub async fn handle_read_state_commands(
                     && dm_text_channels.as_ref().is_none_or(|dms| {
                         dms.contains(text_channel_ref) == list_args.dm
                     })
-                    && server_text_channels.as_ref().is_none_or(|channels| {
-                        channels.contains(text_channel_ref)
+                    && server_channels.as_ref().is_none_or(|(host, ids)| {
+                        text_channel_ref.host == *host
+                            && summary
+                                .channel_id
+                                .is_some_and(|id| ids.contains(&id))
                     })
             });
             let groups = if ctx.json || summaries.is_empty() {
@@ -203,8 +214,51 @@ pub async fn handle_read_state_commands(
         ReadStateCommands::Set(mark_args) => {
             mark_read(ctx, mark_args).await?;
         }
+        ReadStateCommands::MarkPost(post_args) => {
+            mark_post_read(ctx, post_args).await?;
+        }
     }
     Ok(())
+}
+
+/// Mark a post's starter message read on its own.
+async fn mark_post_read(
+    ctx: &mut CliContext<'_>,
+    args: &PostReadArgs,
+) -> Result<(), CliError> {
+    ctx.account.ok_or(CliError::MissingAccount)?;
+    let thread_ref = ServerThreadRef::new(
+        ctx.resource_host(args.host.as_deref())?,
+        args.thread_id,
+    );
+    let thread = threads::fetch_thread(ctx, &thread_ref).await?;
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    let parent = requests::channels::fetch_by_id(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &ServerChannelRef::new(thread.host.clone(), thread.parent_channel_id),
+    )
+    .await?;
+    let starter_message_id = thread
+        .starter_message_id
+        .filter(|_| parent.is_forum())
+        .ok_or_else(|| {
+            CliError::InvalidArgument(
+                "That thread isn't a post with a message to read.".into(),
+            )
+        })?;
+    let position = requests::read_positions::mark(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &MessageRef::new(thread.host.clone(), starter_message_id),
+    )
+    .await?;
+    ctx.output(&position, || {
+        println!("Marked read: {thread}");
+    })
 }
 
 /// Mark a message and everything before it read, for `read-state set` and
@@ -338,9 +392,24 @@ async fn list_groups(
             continue;
         };
         // Archived ones too, since positions in them are kept
-        let threads = threads::fetch_threads(ctx, &server.channels, None)
-            .await
-            .unwrap_or_default();
+        let mut threads = Vec::new();
+        for channel in &server.channels {
+            // Of posts, only those the user is in have positions
+            let is_forum = channel.is_forum();
+            if channel.is_text() || is_forum {
+                threads.extend(
+                    threads::fetch_channel_threads(
+                        ctx.client,
+                        &api_url,
+                        &access_token,
+                        channel,
+                        is_forum,
+                    )
+                    .await
+                    .unwrap_or_default(),
+                );
+            }
+        }
         let entries = channel_tree(&server.channels, &threads)
             .into_iter()
             .map(|(depth, item)| ListEntry {

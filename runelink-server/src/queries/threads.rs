@@ -7,7 +7,9 @@ use runelink_types::{
     read_position::MessagePosition,
     server::ServerId,
     thread::{
-        NewServerThread, ServerThread, ServerThreadId, ServerThreadUpdate,
+        NewServerThread, ServerThread, ServerThreadId, ServerThreadPage,
+        ServerThreadPageCursor, ServerThreadPageQuery, ServerThreadSort,
+        ServerThreadUpdate, SortDirection,
     },
     user::{User, UserRef},
 };
@@ -25,6 +27,7 @@ struct ThreadRow {
     parent_channel_id: Uuid,
     text_channel_id: Uuid,
     starter_message_id: Option<Uuid>,
+    starter_created_at: Option<OffsetDateTime>,
     title: Option<String>,
     metadata: Option<serde_json::Value>,
     archived_at: Option<OffsetDateTime>,
@@ -64,6 +67,7 @@ impl ThreadRow {
             parent_channel_id: self.parent_channel_id.into(),
             text_channel_id: self.text_channel_id.into(),
             starter_message_id: self.starter_message_id.map(Into::into),
+            starter_created_at: self.starter_created_at,
             starter_preview,
             title: self.title,
             creator: self.creator.map(|json_user| json_user.0),
@@ -107,6 +111,7 @@ macro_rules! query_threads {
                 t.updated_at AS "updated_at!",
                 to_jsonb(c) AS "creator: Json<User>",
                 to_jsonb(sa) AS "starter_author: Json<User>",
+                s.created_at AS "starter_created_at?",
                 s.body AS "starter_body?",
                 s.deleted_at AS "starter_deleted_at?",
                 (
@@ -205,7 +210,8 @@ pub async fn get_by_id(
         .into_thread(host)
 }
 
-/// The threads in a server that aren't archived, latest activity first.
+/// The threads in a server that aren't archived, latest activity first,
+/// leaving out those in forums, which are listed by channel.
 pub async fn list_active_by_server(
     executor: impl PgExecutor<'_>,
     host: &Host,
@@ -213,7 +219,9 @@ pub async fn list_active_by_server(
 ) -> ApiResult<Vec<ServerThread>> {
     query_threads!(
         r#"
+        JOIN server_channels p ON p.id = t.parent_channel_id
         WHERE t.server_id = $1 AND t.archived_at IS NULL
+            AND p.kind <> 'forum'
         ORDER BY COALESCE(latest.created_at, t.created_at) DESC, t.id DESC
         "#,
         server_id.as_uuid(),
@@ -225,36 +233,141 @@ pub async fn list_active_by_server(
     .collect()
 }
 
-/// Every thread beneath a server channel, latest activity first.
-pub async fn list_by_channel(
+/// The most joined threads a page can be filtered by.
+const MAX_JOINED_THREAD_IDS: usize = 10_000;
+
+/// A page of the threads beneath a server channel, of at most `limit`, as
+/// `query` sorts and filters them. `joined_thread_ids` gives the threads the
+/// requesting user is in, which a filter by them needs.
+pub async fn list_page(
     executor: impl PgExecutor<'_>,
     host: &Host,
     channel_id: ServerChannelId,
-) -> ApiResult<Vec<ServerThread>> {
-    query_threads!(
+    query: &ServerThreadPageQuery,
+    joined_thread_ids: Option<&[ServerThreadId]>,
+    limit: u32,
+) -> ApiResult<ServerThreadPage> {
+    let cursor = query
+        .cursor()
+        .map_err(|error| ApiError::BadRequest(error.into()))?;
+    let [title, creator] = [&query.title, &query.creator].map(|text| {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    });
+    let joined_thread_ids = match (query.joined, joined_thread_ids) {
+        (None, _) => None,
+        (Some(_), Some(ids)) if ids.len() > MAX_JOINED_THREAD_IDS => {
+            return Err(ApiError::BadRequest(
+                "Too many joined threads to filter by".into(),
+            ));
+        }
+        (Some(_), Some(ids)) => {
+            Some(ids.iter().map(|id| id.as_uuid()).collect::<Vec<_>>())
+        }
+        (Some(_), None) => {
+            return Err(ApiError::BadRequest(
+                "Filtering by joined threads needs the threads joined".into(),
+            ));
+        }
+    };
+    // One more than the limit tells whether another page follows
+    let mut rows = query_threads!(
         r#"
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN $2 THEN t.created_at
+                ELSE COALESCE(latest.created_at, t.created_at)
+            END AS time
+        ) sort
         WHERE t.parent_channel_id = $1
-        ORDER BY COALESCE(latest.created_at, t.created_at) DESC, t.id DESC
+            AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)
+            AND ($5::BOOL IS NULL OR (t.id = ANY($6)) = $5)
+            AND (
+                $7::TEXT IS NULL
+                OR ($11 AND lower($7) IN (
+                    lower(c.display_name),
+                    t.creator_name,
+                    '@' || t.creator_host,
+                    t.creator_name || '@' || t.creator_host
+                ))
+                OR (NOT $11 AND (
+                    strpos(lower(c.display_name), lower($7)) > 0
+                    OR strpos(
+                        CASE WHEN strpos($7, '@') > 0
+                            THEN t.creator_name || '@' || t.creator_host
+                            ELSE t.creator_name
+                        END,
+                        lower($7)
+                    ) > 0
+                ))
+            )
+            AND ($12::TEXT IS NULL OR strpos(lower(t.title), lower($12)) > 0)
+            AND (
+                $8::TIMESTAMPTZ IS NULL
+                OR ($3 AND (sort.time, t.id) < ($8, $9))
+                OR (NOT $3 AND (sort.time, t.id) > ($8, $9))
+            )
+        ORDER BY
+            CASE WHEN $3 THEN sort.time END DESC,
+            CASE WHEN $3 THEN t.id END DESC,
+            sort.time ASC, t.id ASC
+        LIMIT $10
         "#,
         channel_id.as_uuid(),
+        query.sort == ServerThreadSort::Created,
+        query.direction == SortDirection::Descending,
+        query.archived,
+        query.joined,
+        joined_thread_ids.as_deref() as Option<&[Uuid]>,
+        creator,
+        cursor.map(|cursor| cursor.after_time),
+        cursor.map(|cursor| cursor.after_id.as_uuid()),
+        i64::from(limit) + 1,
+        query.creator_exact,
+        title,
     )
     .fetch_all(executor)
-    .await?
-    .into_iter()
-    .map(|row| row.into_thread(host))
-    .collect()
+    .await?;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let threads = rows
+        .into_iter()
+        .map(|row| row.into_thread(host))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let next = threads.last().filter(|_| has_more).map(|thread| {
+        ServerThreadPageCursor {
+            after_time: match query.sort {
+                ServerThreadSort::Created => thread.created_at,
+                ServerThreadSort::LatestActivity => thread
+                    .latest_message
+                    .map_or(thread.created_at, |message| message.created_at),
+            },
+            after_id: thread.id,
+        }
+    });
+    Ok(ServerThreadPage { threads, next })
 }
 
-/// A thread's server and creator, which its permissions depend on.
+/// What a thread's permissions depend on.
+pub struct ThreadAccess {
+    pub server_id: ServerId,
+    pub creator: Option<UserRef>,
+    /// Whether its parent is a forum.
+    pub is_post: bool,
+}
+
 pub async fn get_access(
     executor: impl PgExecutor<'_>,
     thread_id: ServerThreadId,
-) -> ApiResult<(ServerId, Option<UserRef>)> {
+) -> ApiResult<ThreadAccess> {
     let row = sqlx::query!(
         r#"
-        SELECT server_id, creator_name, creator_host AS "creator_host: Host"
-        FROM server_threads
-        WHERE id = $1
+        SELECT t.server_id, t.creator_name,
+            t.creator_host AS "creator_host: Host",
+            p.kind = 'forum' AS "is_post!"
+        FROM server_threads t
+        JOIN server_channels p ON p.id = t.parent_channel_id
+        WHERE t.id = $1
         "#,
         thread_id.as_uuid(),
     )
@@ -264,7 +377,11 @@ pub async fn get_access(
         (Some(name), Some(host)) => Some(UserRef::new(name, host)),
         _ => None,
     };
-    Ok((row.server_id.into(), creator))
+    Ok(ThreadAccess {
+        server_id: row.server_id.into(),
+        creator,
+        is_post: row.is_post,
+    })
 }
 
 /// Change a thread's title, metadata, or archival, if it hasn't changed
@@ -367,6 +484,57 @@ pub async fn find_retried(
     .fetch_optional(executor)
     .await?;
     Ok(row.map(|row| (row.thread_id.into(), row.message_id.into())))
+}
+
+/// The post and starter message that a creator already started in a forum's
+/// text channel with the same idempotency key, if they did, so that a retry
+/// gets them again.
+pub async fn find_retried_post(
+    executor: impl PgExecutor<'_>,
+    parent_text_channel_id: TextChannelId,
+    starter_message: &NewMessage,
+) -> ApiResult<Option<(ServerThreadId, MessageId)>> {
+    let Some(key) = starter_message.idempotency_key else {
+        return Ok(None);
+    };
+    let row = sqlx::query!(
+        r#"
+        SELECT t.id AS thread_id, m.id AS message_id
+        FROM messages m
+        JOIN server_threads t ON t.starter_message_id = m.id
+        WHERE m.idempotency_key = $1
+            AND m.author_name = $2 AND m.author_host = $3
+            AND m.text_channel_id = $4
+        "#,
+        key.as_uuid(),
+        starter_message.author.name,
+        starter_message.author.host.as_str(),
+        parent_text_channel_id.as_uuid(),
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|row| (row.thread_id.into(), row.message_id.into())))
+}
+
+/// The forum's text channel and starter message of a thread that is a post,
+/// unless the starter was deleted.
+pub async fn get_post_starter(
+    executor: impl PgExecutor<'_>,
+    thread_id: ServerThreadId,
+) -> ApiResult<Option<(TextChannelId, MessageId)>> {
+    let row = sqlx::query!(
+        r#"
+        SELECT p.text_channel_id AS "text_channel_id!", m.id AS message_id
+        FROM server_threads t
+        JOIN server_channels p ON p.id = t.parent_channel_id
+        JOIN messages m ON m.id = t.starter_message_id
+        WHERE t.id = $1 AND p.kind = 'forum' AND m.deleted_at IS NULL
+        "#,
+        thread_id.as_uuid(),
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|row| (row.text_channel_id.into(), row.message_id.into())))
 }
 
 /// Delete a thread, returning its parent and the text channel it owned. The
@@ -545,6 +713,7 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         let new_thread = NewServerThread {
             starter_message_id: Some(starter.into()),
+            starter_message: None,
             title: None,
             metadata: None,
             first_message: None,
@@ -701,13 +870,17 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(
-            list_by_channel(&pool, host, parent.into())
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        let page = list_page(
+            &pool,
+            host,
+            parent.into(),
+            &ServerThreadPageQuery::default(),
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.threads.len(), 1);
         assert_eq!(
             get_archived_text_channel_ids(&pool, server.into())
                 .await
@@ -746,6 +919,209 @@ mod tests {
         .await
         .unwrap();
         assert!(!text_channel_left);
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn thread_pages_sort_filter_and_continue() {
+        let pool = test_pool().await;
+        let host = &Host::parse("localhost").unwrap();
+        let other_host = Host::parse("peer.example").unwrap();
+        let ana = UserRef::new("threads-page-ana".into(), host.clone());
+        let bo = UserRef::new("threads-page-bo".into(), other_host.clone());
+        for user in [&ana, &bo] {
+            sqlx::query(
+                "INSERT INTO users (name, host, role) VALUES ($1, $2, 'user')",
+            )
+            .bind(&user.name)
+            .bind(user.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let server: Uuid = sqlx::query_scalar(
+            "INSERT INTO servers (title) VALUES ('test') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let parent: Uuid = sqlx::query_scalar("WITH t AS (INSERT INTO text_channels DEFAULT VALUES RETURNING id) INSERT INTO server_channels (server_id, title, kind, text_channel_id, position) SELECT $1, 'f', 'forum', id, 0 FROM t RETURNING id")
+            .bind(server)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // Created a, b, c in order, with a reply in a, the latest activity,
+        // and b closed
+        let mut threads = Vec::new();
+        for (title, creator) in [("a", &ana), ("b", &bo), ("c", &ana)] {
+            let mut conn = pool.acquire().await.unwrap();
+            let new_thread = NewServerThread {
+                starter_message_id: None,
+                starter_message: None,
+                title: Some(title.into()),
+                metadata: None,
+                first_message: None,
+            };
+            let (id, text_channel_id) = insert(
+                &mut conn,
+                server.into(),
+                parent.into(),
+                &new_thread,
+                creator,
+            )
+            .await
+            .unwrap();
+            drop(conn);
+            sqlx::query("UPDATE server_threads SET created_at = clock_timestamp() WHERE id = $1")
+                .bind(id.as_uuid())
+                .execute(&pool)
+                .await
+                .unwrap();
+            threads.push((id, text_channel_id));
+        }
+        message(&pool, threads[0].1.as_uuid(), &ana, false).await;
+        sqlx::query(
+            "UPDATE server_threads SET archived_at = now() WHERE id = $1",
+        )
+        .bind(threads[1].0.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let titles =
+            |query: ServerThreadPageQuery,
+             joined: Option<Vec<ServerThreadId>>| {
+                let pool = pool.clone();
+                async move {
+                    let page = list_page(
+                        &pool,
+                        host,
+                        parent.into(),
+                        &query,
+                        joined.as_deref(),
+                        10,
+                    )
+                    .await
+                    .unwrap();
+                    page.threads
+                        .into_iter()
+                        .map(|thread| thread.title.unwrap())
+                        .collect::<Vec<_>>()
+                }
+            };
+        let created = ServerThreadPageQuery {
+            sort: ServerThreadSort::Created,
+            ..Default::default()
+        };
+        assert_eq!(titles(created.clone(), None).await, ["c", "b", "a"]);
+        assert_eq!(
+            titles(ServerThreadPageQuery::default(), None).await,
+            ["a", "c", "b"]
+        );
+        // Pages of one continue in order, ascending too, and the last has no
+        // next cursor.
+        let mut query = ServerThreadPageQuery {
+            direction: SortDirection::Ascending,
+            ..created.clone()
+        };
+        let mut paged = Vec::new();
+        loop {
+            let page = list_page(&pool, host, parent.into(), &query, None, 1)
+                .await
+                .unwrap();
+            paged.extend(page.threads.into_iter().map(|thread| thread.title));
+            match page.next {
+                Some(cursor) => query = query.after(cursor),
+                None => break,
+            }
+        }
+        assert_eq!(
+            paged,
+            [Some("a".into()), Some("b".into()), Some("c".into())]
+        );
+        assert_eq!(
+            titles(
+                ServerThreadPageQuery {
+                    archived: Some(true),
+                    ..created.clone()
+                },
+                None
+            )
+            .await,
+            ["b"]
+        );
+        let joined = Some(vec![threads[2].0]);
+        assert_eq!(
+            titles(
+                ServerThreadPageQuery {
+                    joined: Some(true),
+                    ..created.clone()
+                },
+                joined.clone()
+            )
+            .await,
+            ["c"]
+        );
+        assert_eq!(
+            titles(
+                ServerThreadPageQuery {
+                    joined: Some(false),
+                    ..created.clone()
+                },
+                joined
+            )
+            .await,
+            ["b", "a"]
+        );
+        for (title, expected) in
+            [(" B", &["b"][..]), ("%", &[]), (" ", &["c", "b", "a"])]
+        {
+            let query = ServerThreadPageQuery {
+                title: Some(title.into()),
+                ..created.clone()
+            };
+            assert_eq!(titles(query, None).await, expected, "{title}");
+        }
+        // Any part of a creator's names matches, along with their host if the
+        // filter has an `@`, or only the whole of one if it is exact.
+        sqlx::query(
+            "UPDATE users SET display_name = 'Bo the Élan'
+            WHERE name = 'threads-page-bo'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let bo = format!("Threads-Page-Bo@{other_host}");
+        let wrong_host = format!("threads-page-bo@{host}");
+        for (creator, matches, matches_exactly) in [
+            ("Page-Bo", true, false),
+            ("threads-page-bo", true, true),
+            (" THE Élan", true, false),
+            ("bo the Élan", true, true),
+            ("bo%", false, false),
+            ("bo@peer", true, false),
+            (&bo, true, true),
+            (&wrong_host, false, false),
+            ("@peer", true, false),
+            ("@peer.example", true, true),
+            ("peer.example", false, false),
+        ] {
+            for (creator_exact, expected) in
+                [(false, matches), (true, matches_exactly)]
+            {
+                let query = ServerThreadPageQuery {
+                    creator: Some(creator.into()),
+                    creator_exact,
+                    ..created.clone()
+                };
+                let expected: &[&str] = if expected { &["b"] } else { &[] };
+                assert_eq!(
+                    titles(query, None).await,
+                    expected,
+                    "{creator}, exact: {creator_exact}"
+                );
+            }
+        }
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 }

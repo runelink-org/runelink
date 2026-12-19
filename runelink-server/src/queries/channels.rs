@@ -37,6 +37,9 @@ impl ServerChannelRow {
                 text_channel_id: id.into(),
             },
             ("category", None) => ServerChannelContent::Category,
+            ("forum", Some(id)) => ServerChannelContent::Forum {
+                text_channel_id: id.into(),
+            },
             _ => {
                 return Err(ApiError::Internal(format!(
                     "Invalid channel content for {}",
@@ -69,7 +72,7 @@ impl ServerChannelRow {
 }
 
 /// Insert a server channel after its siblings, along with the text channel
-/// it owns if it is a text channel.
+/// it owns unless it is a category.
 pub async fn insert(
     conn: &mut PgConnection,
     host: &Host,
@@ -81,7 +84,7 @@ pub async fn insert(
             .map_err(ApiError::BadRequest)?;
     }
     let text_channel_id = match new_channel.kind {
-        ServerChannelKind::Text => Some(
+        ServerChannelKind::Text | ServerChannelKind::Forum => Some(
             sqlx::query_scalar!(
                 "INSERT INTO text_channels DEFAULT VALUES RETURNING id;"
             )
@@ -337,6 +340,23 @@ pub async fn get_text_channel_ids(
         WHERE server_id = $1 AND text_channel_id IS NOT NULL
         UNION ALL
         SELECT text_channel_id FROM server_threads WHERE server_id = $1;
+        "#,
+        server_id.as_uuid(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(ids.into_iter().map(Into::into).collect())
+}
+
+/// The text channels of a server's forums.
+pub async fn get_forum_text_channel_ids(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+) -> ApiResult<Vec<TextChannelId>> {
+    let ids = sqlx::query_scalar!(
+        r#"
+        SELECT text_channel_id AS "text_channel_id!" FROM server_channels
+        WHERE server_id = $1 AND kind = 'forum'
         "#,
         server_id.as_uuid(),
     )

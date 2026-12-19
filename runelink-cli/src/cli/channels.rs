@@ -9,6 +9,7 @@ use runelink_types::{
     thread::{ServerThread, ServerThreadId, ServerThreadRef},
 };
 use serde::Serialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     cli::select::{
@@ -32,6 +33,7 @@ use super::{
 fn label(kind: ServerChannelKind) -> &'static str {
     match kind {
         ServerChannelKind::Text => "Channel",
+        ServerChannelKind::Forum => "Forum",
         ServerChannelKind::Category => "Category",
     }
 }
@@ -100,14 +102,18 @@ pub enum ChannelCommands {
     List(ChannelListArgs),
     /// Get a channel, category, or thread
     Get(ChannelGetArgs),
-    /// Create a channel or category, or start a thread from a message
+    /// Create a channel or category, start a thread from a message, or start
+    /// a post in a forum
     Create(ChannelCreateArgs),
+    /// List a forum's open posts, latest activity first, or others with flags
+    Posts(PostListArgs),
     /// Delete a channel, an empty category, or a thread and its messages
     Delete(ChannelDeleteArgs),
     /// Move a channel or category within its server
     Move(ChannelMoveArgs),
-    /// Join a thread, which adds it to your channel lists and read states.
-    /// Sending a message in a thread also joins it.
+    /// Join a thread, which adds it to your channel lists and read states, or
+    /// a post, which adds it to your read states. Sending a message in a
+    /// thread also joins it.
     Join(ThreadSelectArgs),
     /// Leave a thread
     Leave(ThreadSelectArgs),
@@ -153,7 +159,7 @@ pub struct ChannelCreateArgs {
     #[clap(flatten)]
     pub metadata: super::metadata::MetadataArgs,
     /// The title of the channel, category, or thread. Without one, a thread
-    /// is shown by the start of its message.
+    /// is shown by the start of its message. A post needs one.
     #[clap(long)]
     pub title: Option<String>,
     /// The description of the channel or category
@@ -163,12 +169,15 @@ pub struct ChannelCreateArgs {
     #[clap(long, conflicts_with = "thread")]
     pub no_description: bool,
     /// Create a text channel
-    #[clap(long, conflicts_with_all = ["category", "thread"])]
+    #[clap(long, conflicts_with_all = ["category", "forum", "thread"])]
     pub text: bool,
     /// Create a category
-    #[clap(long, conflicts_with = "thread")]
+    #[clap(long, conflicts_with_all = ["forum", "thread"])]
     pub category: bool,
-    /// Start a thread from a message
+    /// Create a forum, where each post is a thread with a title
+    #[clap(long, conflicts_with = "thread")]
+    pub forum: bool,
+    /// Start a thread from a message, or a post in a forum
     #[clap(long)]
     pub thread: bool,
     /// The parent category ID
@@ -183,14 +192,13 @@ pub struct ChannelCreateArgs {
     /// The ID of the message to start the thread from
     #[clap(long, requires = "thread")]
     pub message_id: Option<MessageId>,
-    /// The body of the thread's first message
+    /// The body of the thread's first message, or of the post
     #[clap(long, requires = "thread", conflicts_with = "no_body")]
     pub body: Option<String>,
     /// Start the thread without a first message
     #[clap(long, requires = "thread")]
     pub no_body: bool,
-    /// A UUID that keeps retries from starting the thread twice, along with
-    /// its first message
+    /// A UUID that keeps retries from starting the thread or post twice
     #[clap(long, requires = "thread", conflicts_with = "no_body")]
     pub idempotency_key: Option<MessageIdempotencyKey>,
     /// The server ID
@@ -199,6 +207,63 @@ pub struct ChannelCreateArgs {
     /// The host of the server
     #[clap(long)]
     pub host: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PostListArgs {
+    /// The server to select a forum from
+    #[clap(long, conflicts_with = "channel_id")]
+    pub server_id: Option<ServerId>,
+    /// The ID of the forum
+    #[clap(long)]
+    pub channel_id: Option<ServerChannelId>,
+    /// The host of the server
+    #[clap(long)]
+    pub host: Option<String>,
+    /// Sort by when posts were created, instead of their latest activity
+    #[clap(long)]
+    pub created: bool,
+    /// Oldest first
+    #[clap(long)]
+    pub ascending: bool,
+    /// Only closed posts
+    #[clap(long, conflicts_with = "all")]
+    pub closed: bool,
+    /// Open and closed posts
+    #[clap(long)]
+    pub all: bool,
+    /// Only posts you've joined
+    #[clap(long, conflicts_with = "not_joined")]
+    pub joined: bool,
+    /// Only posts you haven't joined
+    #[clap(long)]
+    pub not_joined: bool,
+    /// Only posts whose title contains this, ignoring case
+    #[clap(long)]
+    pub title: Option<String>,
+    /// Only posts from users whose username or display name contains
+    /// this, ignoring case. With an @, it searches name@host instead of the
+    /// username, so @host finds a host's users.
+    #[clap(long)]
+    pub creator: Option<String>,
+    /// Match --creator only as a whole username, display name, @host, or
+    /// name@host
+    #[clap(long, requires = "creator")]
+    pub creator_exact: bool,
+    /// At most this many posts
+    #[clap(long)]
+    pub limit: Option<u32>,
+    /// Continue after a previous page, from its next cursor's time
+    #[clap(long, requires = "after_id", value_parser = parse_time)]
+    pub after_time: Option<OffsetDateTime>,
+    /// Continue after a previous page, from its next cursor's ID
+    #[clap(long, requires = "after_time")]
+    pub after_id: Option<ServerThreadId>,
+}
+
+fn parse_time(input: &str) -> Result<OffsetDateTime, String> {
+    OffsetDateTime::parse(input, &Rfc3339)
+        .map_err(|error| format!("Invalid RFC 3339 time {input:?}: {error}"))
 }
 
 #[derive(clap::Args, Debug)]
@@ -473,13 +538,12 @@ pub async fn handle_channel_commands(
                 }
                 let kind = match channel.content {
                     ServerChannelContent::Text { .. } => "text",
+                    ServerChannelContent::Forum { .. } => "forum",
                     ServerChannelContent::Category => "category",
                 };
                 println!("Kind: {kind}");
                 println!("ID: {}", channel.id);
-                if let ServerChannelContent::Text { text_channel_id } =
-                    channel.content
-                {
+                if let Some(text_channel_id) = channel.text_channel_id() {
                     println!("Text channel ID: {text_channel_id}");
                 }
                 match channel.parent_channel_id {
@@ -519,9 +583,14 @@ pub async fn handle_channel_commands(
                 .await?
                 .to_ref(),
             };
-            let kind = match (create_args.text, create_args.category) {
-                (true, _) => ServerChannelKind::Text,
-                (_, true) => ServerChannelKind::Category,
+            let kind = match (
+                create_args.text,
+                create_args.category,
+                create_args.forum,
+            ) {
+                (true, _, _) => ServerChannelKind::Text,
+                (_, true, _) => ServerChannelKind::Category,
+                (_, _, true) => ServerChannelKind::Forum,
                 _ => {
                     // Flags for channels and categories rule out threads
                     let is_channel = create_args.description.is_some()
@@ -529,20 +598,21 @@ pub async fn handle_channel_commands(
                         || create_args.parent_id.is_some()
                         || create_args.root;
                     let kinds: &[&str] = if is_channel {
-                        &["Text", "Category"]
+                        &["Text", "Forum", "Category"]
                     } else {
-                        &["Text", "Category", "Thread"]
+                        &["Text", "Forum", "Category", "Thread"]
                     };
                     let kind = *select_inline(
                         kinds,
                         "Select type",
-                        "--text, --category, or --thread",
+                        "--text, --forum, --category, or --thread",
                         |kind| (*kind).to_string(),
                     )?
                     .ok_or(CliError::Cancellation)?;
                     eprintln!();
                     match kind {
                         "Text" => ServerChannelKind::Text,
+                        "Forum" => ServerChannelKind::Forum,
                         "Category" => ServerChannelKind::Category,
                         _ => {
                             return threads::create(
@@ -607,6 +677,10 @@ pub async fn handle_channel_commands(
                     channel_label(&channel, ctx.show_ids)
                 )
             })?;
+        }
+
+        ChannelCommands::Posts(list_args) => {
+            threads::list_posts(ctx, list_args).await?;
         }
 
         ChannelCommands::Delete(delete_args) => {
@@ -796,10 +870,11 @@ pub struct ChannelEditArgs {
     /// Remove the description
     #[clap(long, conflicts_with = "thread_id")]
     pub clear_description: bool,
-    /// Archive a thread, until it is reopened or gets a new message
+    /// Archive a thread, or close a post, until it is reopened or gets a new
+    /// message
     #[clap(long, conflicts_with_all = ["reopen", "channel_id"])]
     pub archive: bool,
-    /// Reopen an archived thread
+    /// Reopen an archived thread or closed post
     #[clap(long, conflicts_with = "channel_id")]
     pub reopen: bool,
 }

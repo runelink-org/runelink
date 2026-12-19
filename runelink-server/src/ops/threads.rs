@@ -7,7 +7,8 @@ use runelink_types::{
     server::ServerRef,
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
-        ServerThreadRef, ServerThreadUpdate,
+        ServerThreadPage, ServerThreadPageQuery, ServerThreadRef,
+        ServerThreadUpdate,
     },
     user::UserRef,
     ws::{FederationWsReply, FederationWsRequest},
@@ -44,10 +45,11 @@ fn thread_position(
 }
 
 /// Start a thread beneath a server channel. The creator's home host joins
-/// them to it with their first message, if they sent one, before this
-/// returns. Failing to join fails the request, though the thread was created,
-/// so that a retry with the first message's idempotency key gets the thread
-/// and joins it.
+/// them to it, at its first message, if they sent one, before this returns.
+/// Failing to join fails the request, though the thread was created, so that
+/// a retry with the idempotency key of a message sent with it gets the thread
+/// and joins it. Without such a key, a retry can't get the thread, so the
+/// failure is only logged. A retry also joins a creator who left meanwhile.
 pub async fn create(
     state: &AppState,
     session: &Session,
@@ -55,18 +57,28 @@ pub async fn create(
     new_thread: &NewServerThread,
 ) -> ApiResult<CreatedServerThread> {
     let created = start(state, session, channel_ref, new_thread).await?;
-    let is_home_user = state.config.locality(&user(session)?.host).is_local();
-    if let Some(message) =
-        created.first_message.as_ref().filter(|_| is_home_user)
-    {
-        let position = thread_position(
-            &created.thread,
-            Some(MessagePosition {
-                id: message.id,
-                created_at: message.created_at,
-            }),
-        );
-        read_positions::join(state, session, &position).await?;
+    if state.config.locality(&user(session)?.host).is_local() {
+        let message =
+            created
+                .first_message
+                .as_ref()
+                .map(|message| MessagePosition {
+                    id: message.id,
+                    created_at: message.created_at,
+                });
+        let position = thread_position(&created.thread, message);
+        let retryable = new_thread
+            .first_message
+            .iter()
+            .chain(&new_thread.starter_message)
+            .any(|message| message.idempotency_key.is_some());
+        match read_positions::join(state, session, &position).await {
+            Err(error) if !retryable => log::warn!(
+                "Failed to join the creator to thread {}: {error}",
+                created.thread.id
+            ),
+            result => result?,
+        }
     }
     Ok(created)
 }
@@ -103,7 +115,7 @@ async fn start(
                 Some(session),
                 FederationWsRequest::ThreadsCreate {
                     channel_id: channel_ref.id,
-                    new_thread: new_thread.clone(),
+                    new_thread: Box::new(new_thread.clone()),
                 },
                 FederationWsReply::ThreadsCreate(created) => *created
             )?;
@@ -145,18 +157,57 @@ pub async fn get_by_server(
     }
 }
 
-/// Every thread beneath a server channel.
+/// The most threads a page holds, and how many it holds by default.
+const MAX_PAGE_LIMIT: u32 = 100;
+const DEFAULT_PAGE_LIMIT: u32 = 50;
+
+/// A page of the threads beneath a server channel. A page filtered by
+/// whether the session user joined its threads needs the threads they are
+/// in, which their home host gives, as `joined_thread_ids` does for a peer's
+/// user.
 pub async fn get_by_channel(
     state: &AppState,
     session: &Session,
     channel_ref: &ServerChannelRef,
-) -> ApiResult<Vec<ServerThread>> {
+    query: &ServerThreadPageQuery,
+    joined_thread_ids: Option<Vec<ServerThreadId>>,
+) -> ApiResult<ServerThreadPage> {
+    let joined_thread_ids = match (query.joined, joined_thread_ids) {
+        (Some(_), None) => match &session.user_ref {
+            Some(user_ref)
+                if state.config.locality(&user_ref.host).is_local() =>
+            {
+                Some(
+                    queries::read_positions::get_joined_thread_ids(
+                        &*state.db_pool,
+                        state.config.public_host(),
+                        user_ref,
+                        channel_ref,
+                    )
+                    .await?,
+                )
+            }
+            _ => None,
+        },
+        (_, ids) => ids,
+    };
     match state.config.locality(&channel_ref.host) {
         Locality::Local => {
-            queries::threads::list_by_channel(
+            let limit = match query.limit.unwrap_or(DEFAULT_PAGE_LIMIT) {
+                0 => {
+                    return Err(ApiError::BadRequest(
+                        "The thread page limit must be at least 1".into(),
+                    ));
+                }
+                limit => limit.min(MAX_PAGE_LIMIT),
+            };
+            queries::threads::list_page(
                 &*state.db_pool,
                 &channel_ref.host,
                 channel_ref.id,
+                query,
+                joined_thread_ids.as_deref(),
+                limit,
             )
             .await
         }
@@ -166,8 +217,10 @@ pub async fn get_by_channel(
             Some(session),
             FederationWsRequest::ThreadsGetByChannel {
                 channel_id: channel_ref.id,
+                page: query.clone(),
+                joined_thread_ids,
             },
-            FederationWsReply::ThreadsGetByChannel(threads) => threads
+            FederationWsReply::ThreadsGetByChannel(page) => page
         ),
     }
 }
@@ -214,9 +267,10 @@ pub async fn update(
 ) -> ApiResult<ServerThread> {
     match state.config.locality(&thread_ref.host) {
         Locality::Local => {
-            let (server_id, _) =
+            let server_id =
                 queries::threads::get_access(&*state.db_pool, thread_ref.id)
-                    .await?;
+                    .await?
+                    .server_id;
             state
                 .actors
                 .update_thread(
@@ -247,9 +301,10 @@ pub async fn delete(
 ) -> ApiResult<()> {
     match state.config.locality(&thread_ref.host) {
         Locality::Local => {
-            let (server_id, _) =
+            let server_id =
                 queries::threads::get_access(&*state.db_pool, thread_ref.id)
-                    .await?;
+                    .await?
+                    .server_id;
             state
                 .actors
                 .delete_thread(
@@ -319,14 +374,28 @@ pub mod auth {
         }
     }
 
-    /// The server and creator of a local thread.
+    /// The server of a local thread, and what else its permissions depend
+    /// on.
     async fn access(
         state: &AppState,
         thread_id: ServerThreadId,
-    ) -> ApiResult<(ServerRef, Option<UserRef>)> {
-        let (server_id, creator) =
+    ) -> ApiResult<(ServerRef, queries::threads::ThreadAccess)> {
+        let access =
             queries::threads::get_access(&*state.db_pool, thread_id).await?;
-        Ok((state.config.local_ref(server_id), creator))
+        Ok((state.config.local_ref(access.server_id), access))
+    }
+
+    /// Those who can edit the parent channel, and for posts, those who can
+    /// update them too.
+    fn delete_base(
+        server_ref: ServerRef,
+        access: queries::threads::ThreadAccess,
+    ) -> Req {
+        if access.is_post {
+            update_base(server_ref, access.creator)
+        } else {
+            Req::ServerAdmin(server_ref)
+        }
     }
 
     /// Members start threads, as themselves.
@@ -366,8 +435,10 @@ pub mod auth {
         if state.config.locality(&thread_ref.host).is_remote() {
             return Ok(Req::Client);
         }
-        let (server_ref, creator) = access(state, thread_ref.id).await?;
-        Ok(update_base(server_ref, creator).or_admin().client_only())
+        let (server_ref, access) = access(state, thread_ref.id).await?;
+        Ok(update_base(server_ref, access.creator)
+            .or_admin()
+            .client_only())
     }
 
     pub async fn delete(
@@ -377,8 +448,8 @@ pub mod auth {
         if state.config.locality(&thread_ref.host).is_remote() {
             return Ok(Req::Client);
         }
-        let (server_ref, _) = access(state, thread_ref.id).await?;
-        Ok(Req::ServerAdmin(server_ref).or_admin().client_only())
+        let (server_ref, access) = access(state, thread_ref.id).await?;
+        Ok(delete_base(server_ref, access).or_admin().client_only())
     }
 
     /// Those who can read a thread join it.
@@ -425,16 +496,16 @@ pub mod auth {
             state: &AppState,
             thread_id: ServerThreadId,
         ) -> ApiResult<Req> {
-            let (server_ref, creator) = access(state, thread_id).await?;
-            Ok(update_base(server_ref, creator).federated_only())
+            let (server_ref, access) = access(state, thread_id).await?;
+            Ok(update_base(server_ref, access.creator).federated_only())
         }
 
         pub async fn delete(
             state: &AppState,
             thread_id: ServerThreadId,
         ) -> ApiResult<Req> {
-            let (server_ref, _) = access(state, thread_id).await?;
-            Ok(Req::ServerAdmin(server_ref).federated_only())
+            let (server_ref, access) = access(state, thread_id).await?;
+            Ok(delete_base(server_ref, access).federated_only())
         }
     }
 }
