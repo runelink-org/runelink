@@ -9,6 +9,7 @@ use runelink_types::{
     auth::{AuthTokenPasswordRequest, AuthTokenRefreshRequest},
 };
 use time::{Duration, OffsetDateTime};
+use tokio::sync::Semaphore;
 
 use crate::{
     auth::Authorization,
@@ -100,6 +101,23 @@ pub async fn authenticate_connection(
     Ok(())
 }
 
+/// Hashes or checks a password off the async workers, a few at a time, since
+/// each is slow and takes 19 MiB on purpose.
+async fn run_password_work<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> ApiResult<T> {
+    static PERMITS: Semaphore = Semaphore::const_new(4);
+    let permit = PERMITS
+        .acquire()
+        .await
+        .expect("the semaphore is never closed");
+    Ok(tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await?)
+}
+
 pub async fn signup(
     state: &AppState,
     request: SignupRequest,
@@ -111,9 +129,8 @@ pub async fn signup(
         host: state.config.public_host().clone(),
         role: UserRole::User,
     };
-    // Hashing is slow on purpose, so it runs off the async workers.
     let password = request.password;
-    let password_hash = tokio::task::spawn_blocking(move || {
+    let password_hash = run_password_work(move || {
         Argon2::default()
             .hash_password(password.as_bytes())
             .map(|hash| hash.to_string())
@@ -146,11 +163,14 @@ pub async fn issue_password_token(
     let account =
         queries::accounts::get_by_user(&state.db_pool, user_ref.clone())
             .await?;
-    let parsed_hash = PasswordHash::new(&account.password_hash)
-        .map_err(|_| ApiError::AuthError("invalid password hash".into()))?;
-    Argon2::default()
-        .verify_password(request.password.as_bytes(), &parsed_hash)
-        .map_err(|_| ApiError::AuthError("invalid credentials".into()))?;
+    run_password_work(move || {
+        let parsed_hash = PasswordHash::new(&account.password_hash)
+            .map_err(|_| ApiError::AuthError("invalid password hash".into()))?;
+        Argon2::default()
+            .verify_password(request.password.as_bytes(), &parsed_hash)
+            .map_err(|_| ApiError::AuthError("invalid credentials".into()))
+    })
+    .await??;
 
     issue_client_token_response(state, user_ref, client_id, scope).await
 }
