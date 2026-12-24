@@ -21,7 +21,7 @@ pub async fn begin_snapshot(
 
 pub async fn get_pool(config: &HostConfig) -> sqlx::Result<DbPool> {
     PgPoolOptions::new()
-        .max_connections(50)
+        .max_connections(16)
         // Includes checking idle connections and reconnecting. Allow time for
         // a suspended database to wake up before failing the request.
         .acquire_timeout(Duration::from_secs(15))
