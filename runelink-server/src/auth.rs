@@ -13,6 +13,7 @@ use crate::{
     bearer_auth::{ClientAuth, FederationAuth},
     config::HostConfig,
     error::{ApiError, ApiResult},
+    ops::messages::auth::owner_reader,
     queries,
     state::AppState,
 };
@@ -77,6 +78,9 @@ pub enum Requirement {
     DmChannelMember(DmChannelRef),
     /// Must be an admin of the referenced group DM channel.
     DmChannelAdmin(DmChannelRef),
+    /// Must be this user, and a reader of the server or DM channel whose actor
+    /// checks this. Never satisfied elsewhere.
+    Poster(UserRef),
     /// A requirement that will always be satisfied.
     Always,
     /// A requirement that will never be satisfied.
@@ -197,6 +201,17 @@ impl Requirement {
                     .await;
             }
 
+            Requirement::Poster(author) => {
+                let Some(owner) = facts.owner() else {
+                    return Ok(Some("Not in a server or DM channel".into()));
+                };
+                if auth.user_ref.as_ref() != Some(author) {
+                    return Ok(Some("Invalid user".into()));
+                }
+                let reader = owner_reader(config.public_host(), owner);
+                return Box::pin(reader.check(auth, config, facts)).await;
+            }
+
             Requirement::Always => {
                 return Ok(None);
             }
@@ -244,8 +259,14 @@ impl Requirement {
 /// The state that requirements are checked against. Requests are checked once
 /// against the database before they are queued, and mutations again inside
 /// their actor against its current state, so that a permission revoked
-/// meanwhile is always respected.
+/// meanwhile is always respected. Whether a user may post is only checked by
+/// the actor.
 pub trait Facts: Send {
+    /// The server or DM channel whose actor checks this, if one does.
+    fn owner(&self) -> Option<TextChannelOwner> {
+        None
+    }
+
     /// The user, if they exist on this host.
     fn user(
         &mut self,
@@ -433,7 +454,8 @@ impl Facts for DbFacts<'_> {
 
 /// Session represents the authenticated context for a request.
 ///
-/// For client auth, the user is always local and exists in the DB.
+/// For client auth, the user is always local, but can have been deleted since
+/// they signed in.
 /// For federation auth, the user reference may or may not exist locally.
 #[derive(Clone, Debug)]
 pub struct Session {

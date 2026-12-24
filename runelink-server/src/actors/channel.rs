@@ -13,7 +13,8 @@ use tokio::sync::{Mutex, RwLockReadGuard, RwLockWriteGuard, mpsc};
 
 use super::{
     ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
-    SharedState, Update, begin_checked, message_upserted, thread_upserted,
+    SharedState, Update, begin_checked, check_auth, message_upserted,
+    thread_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -52,6 +53,16 @@ pub(super) fn spawn(
             let reopens = matches!(op, ChannelOp::Create(_))
                 && state.archived_text_channels.contains(&text_channel_id);
             if reopens {
+                // Refused before taking the write lock, which holds up the
+                // owner's other channels
+                let checked = async {
+                    let mut conn = ctx.db_pool.acquire().await?;
+                    check_auth(&ctx, owner, &state, &auth, &mut conn).await
+                };
+                if let Err(error) = checked.await {
+                    let _ = reply.send(Err(error));
+                    continue;
+                }
                 drop(state);
                 state = Guard::Write(shared.write().await);
             }
@@ -127,8 +138,8 @@ impl Deref for Guard<'_> {
     }
 }
 
-/// Run one operation in its own transaction, returning the message and the
-/// updates that tell clients what changed.
+/// Run one operation, returning the message and the updates that tell clients
+/// what changed.
 async fn execute(
     ctx: &ActorCtx,
     owner: TextChannelOwner,
@@ -138,19 +149,30 @@ async fn execute(
     op: ChannelOp,
     auth: Authorization,
 ) -> ApiResult<(Message, Vec<Update>)> {
-    let mut tx = begin_checked(ctx, owner, state, &auth).await?;
-    let is_forum = state.forum_text_channels.contains(&text_channel_id);
-    if is_forum && matches!(op, ChannelOp::Create(_)) {
-        return Err(ApiError::BadRequest(
-            "Messages can't be sent in a forum, so start a post instead".into(),
-        ));
-    }
     let host = ctx.config.public_host();
+    let is_forum = state.forum_text_channels.contains(&text_channel_id);
+    let reopens = matches!(op, ChannelOp::Create(_))
+        && state.archived_text_channels.contains(&text_channel_id);
+    // The most common operation, with a single write, needs no transaction
+    if matches!(op, ChannelOp::Create(_)) && !reopens {
+        let mut conn = ctx.db_pool.acquire().await?;
+        check_auth(ctx, owner, state, &auth, &mut conn).await?;
+        if is_forum {
+            return Err(ApiError::BadRequest(
+                "Messages can't be sent in a forum, so start a post instead"
+                    .into(),
+            ));
+        }
+        let now = clock.next(&mut conn, text_channel_id).await?;
+        let message = apply(&mut conn, host, text_channel_id, op, now).await?;
+        let update = message_upserted(owner, message.clone());
+        return Ok((message, vec![update]));
+    }
+    let mut tx = begin_checked(ctx, owner, state, &auth).await?;
     let mut updates = Vec::new();
     // A new message reopens its archived thread, which clients hear about
     // first.
-    if matches!(op, ChannelOp::Create(_))
-        && state.archived_text_channels.contains(&text_channel_id)
+    if reopens
         && let Some(thread_id) =
             queries::threads::reopen(&mut *tx, text_channel_id).await?
     {

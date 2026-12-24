@@ -13,7 +13,7 @@ use runelink_types::{
 
 use super::federation;
 use crate::{
-    auth::Session,
+    auth::{Requirement, Session},
     config::Locality,
     db,
     error::{ApiError, ApiResult},
@@ -30,12 +30,13 @@ pub async fn create(
 ) -> ApiResult<Message> {
     match state.config.locality(&text_channel_ref.host) {
         Locality::Local => {
+            let author = Requirement::Poster(new_message.author.clone());
             state
                 .actors
                 .create_message(
                     text_channel_ref.id,
                     new_message.clone(),
-                    session.authorization(),
+                    session.authorization().and(author),
                 )
                 .await
         }
@@ -227,7 +228,7 @@ pub mod auth {
     }
 
     /// Members read messages, and so do host admins, except in DM channels.
-    fn owner_reader(host: &Host, owner: TextChannelOwner) -> Req {
+    pub(crate) fn owner_reader(host: &Host, owner: TextChannelOwner) -> Req {
         let member = owner_member(host, owner);
         match owner {
             TextChannelOwner::Server(_) => member.or_admin(),
@@ -297,14 +298,18 @@ pub mod auth {
             MessageTarget::Remote(_) => Req::Client,
         }
     }
-    /// Members post as themselves only.
-    pub async fn create(
+    /// For a remote channel, that users post as themselves. The rest is
+    /// checked by the channel's actor.
+    pub fn create(
         state: &AppState,
         text_channel_ref: &TextChannelRef,
         author: &UserRef,
-    ) -> ApiResult<Req> {
-        let base = get_by_text_channel(state, text_channel_ref).await?;
-        Ok(crate::and!(Req::User(author.clone()), base))
+    ) -> Req {
+        if state.config.locality(&text_channel_ref.host).is_remote() {
+            // Their host may not know yet that the user was deleted
+            return Req::User(author.clone()).client_only();
+        }
+        Req::Client
     }
 
     pub async fn get_by_text_channel(
@@ -361,16 +366,6 @@ pub mod auth {
         pub fn update(location: &MessageLocation) -> Req {
             update_base(location).federated_only()
         }
-        /// Members post as themselves only.
-        pub async fn create(
-            state: &AppState,
-            text_channel_id: TextChannelId,
-            author: &UserRef,
-        ) -> ApiResult<Req> {
-            let base = get_by_text_channel(state, text_channel_id).await?;
-            Ok(crate::and!(Req::User(author.clone()), base))
-        }
-
         pub async fn get_by_text_channel(
             state: &AppState,
             text_channel_id: TextChannelId,
