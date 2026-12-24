@@ -48,3 +48,5 @@ Presence data (presence statuses and typing indicators) is ephemeral, best effor
 ### Tests
 
 Add unit tests where code defines a contract, such as parsing and canonicalization, wire shapes, ownership and security rules, or a public guarantee. Don't add tests that only restate a simple rule or helper, mirror constants, or cover one-off migrations of stored data.
+
+End-to-end tests (`runelink-server/tests/e2e/`) run real hosts on new databases and drive them with the client SDK. Add one only for behavior that needs whole hosts, such as federation, live updates, or recovery after a crash.

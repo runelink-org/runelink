@@ -1,4 +1,4 @@
-.PHONY: migrate help fmt sqlx-prepare check build test perf-build perf perf-serve verify update lint dev dev-server
+.PHONY: migrate help fmt sqlx-prepare check build test test-e2e perf-build perf perf-serve verify update lint dev dev-server
 
 # Ensure commands work even when rustup has no default toolchain set.
 # Users can override, e.g. `make check-server TOOLCHAIN=nightly`.
@@ -12,6 +12,7 @@ help:
 	@echo "  check        - Run cargo check on all crates"
 	@echo "  build        - Build all crates"
 	@echo "  test         - Run tests"
+	@echo "  test-e2e     - Run end-to-end tests on new databases"
 	@echo "  perf         - Compare the host's performance to BASE's"
 	@echo "  perf-serve   - Run seeded hosts to measure the web client with"
 	@echo "  update       - Update the dependency lockfile"
@@ -35,6 +36,11 @@ build:
 test:
 	$(CARGO) +$(TOOLCHAIN) test $(TEST_ARGS)
 
+# Needs the Postgres server at DATABASE_URL, as sqlx-prepare does, with a role
+# that can create databases.
+test-e2e:
+	$(CARGO) +$(TOOLCHAIN) test --test e2e -- --include-ignored
+
 perf-build:
 	SQLX_OFFLINE=true $(CARGO) +$(TOOLCHAIN) build --release -p runelink-server -p runelink-perf
 
@@ -53,7 +59,7 @@ perf: perf-build
 perf-serve: perf-build
 	target/release/runelink-perf target/release/runelink-server --serve
 
-verify: fmt sqlx-prepare lint build test
+verify: fmt sqlx-prepare lint build test test-e2e
 
 # Apply schema changes before SQLx checks against a development database.
 migrate:
