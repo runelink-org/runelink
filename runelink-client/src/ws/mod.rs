@@ -44,9 +44,11 @@
 //! Requests whose capability was not negotiated fail with
 //! [`Error::UnsupportedCapability`] without closing the connection.
 //!
-//! Requests have no built-in timeout, and nothing detects a connection that
-//! silently stopped delivering, such as after a laptop sleeps, so wrap
-//! requests in [`tokio::time::timeout`] where that matters.
+//! Hosts ping their sockets every 5 seconds, so a socket that receives nothing
+//! for 10 seconds, such as after a laptop sleeps, counts as closed.
+//!
+//! Requests have no built-in timeout, so wrap them in
+//! [`tokio::time::timeout`] where that matters.
 
 mod error;
 mod issues;
@@ -106,6 +108,9 @@ const DEFAULT_RECONNECT_JITTER_RATIO: f64 = 0.2;
 // How long to wait for a socket to open, including TLS and the HTTP upgrade
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
+// How long a socket may receive nothing, not even one of the pings hosts send
+// every 5 seconds, before it counts as closed
+const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
 // How long to wait for the host's close reply after closing a socket
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 // Close code the host sends when capability negotiation fails
@@ -1283,7 +1288,10 @@ async fn close(
 /// socket ended.
 async fn next_data(stream: &mut Stream) -> Result<Message, SocketEnd> {
     loop {
-        match stream.next().await {
+        let received = time::timeout(RECEIVE_TIMEOUT, stream.next())
+            .await
+            .map_err(|elapsed| SocketEnd::Failed(Some(Arc::new(elapsed))))?;
+        match received {
             Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
                 return Ok(message);
             }
