@@ -13,6 +13,11 @@ use crate::{
     state::AppState,
 };
 
+const CACHE_TTL: Duration = Duration::minutes(10);
+// The issuer is unverified, so what it can make this host store is limited.
+const MAX_CACHED_ISSUERS: usize = 1024;
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct CachedJwks {
     fetched_at: OffsetDateTime,
@@ -60,7 +65,7 @@ async fn fetch_jwks(state: &AppState, issuer: &Host) -> ApiResult<CachedJwks> {
     if !state.peer_policy.allows_literal(issuer) {
         return Err(failed("the peer policy refuses its address".into()));
     }
-    let response = state
+    let mut response = state
         .http_client
         .get(url)
         .send()
@@ -70,8 +75,17 @@ async fn fetch_jwks(state: &AppState, issuer: &Host) -> ApiResult<CachedJwks> {
     if !status.is_success() {
         return Err(failed(status.to_string()));
     }
+    let mut body = Vec::new();
+    while let Some(chunk) =
+        response.chunk().await.map_err(|e| failed(e.to_string()))?
+    {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(failed("the response is too large".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
     let jwks: JwksResponse =
-        response.json().await.map_err(|e| failed(e.to_string()))?;
+        serde_json::from_slice(&body).map_err(|e| failed(e.to_string()))?;
 
     let mut keys_by_kid = HashMap::new();
     for key in jwks.keys {
@@ -95,11 +109,13 @@ async fn get_cached_jwks(
 ) -> ApiResult<CachedJwks> {
     // Simple time-based cache. This will be expanded later with better
     // negative caching and rotation support.
-    let ttl = Duration::minutes(10);
+    let is_fresh = |entry: &CachedJwks| {
+        entry.fetched_at + CACHE_TTL > OffsetDateTime::now_utc()
+    };
     {
         let cache = state.jwks_cache.read().await;
         if let Some(entry) = cache.get(issuer)
-            && entry.fetched_at + ttl > OffsetDateTime::now_utc()
+            && is_fresh(entry)
         {
             return Ok(entry.clone());
         }
@@ -108,7 +124,10 @@ async fn get_cached_jwks(
     let fetched = fetch_jwks(state, issuer).await?;
     {
         let mut cache = state.jwks_cache.write().await;
-        cache.insert(issuer.clone(), fetched.clone());
+        cache.retain(|_, entry| is_fresh(entry));
+        if cache.len() < MAX_CACHED_ISSUERS {
+            cache.insert(issuer.clone(), fetched.clone());
+        }
     }
     Ok(fetched)
 }
