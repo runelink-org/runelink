@@ -21,6 +21,10 @@ pub enum UserRole {
 pub struct User {
     pub name: String,
     pub host: Host,
+    /// What the user is called, or `None` to go by their name. Not unique, and
+    /// never shown with a host, which only follows names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub role: UserRole,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -42,6 +46,19 @@ pub struct NewUser {
     pub name: String,
     pub host: Host,
     pub role: UserRole,
+}
+
+/// Changes to a user. An omitted display name is unchanged, and an explicit
+/// null clears it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UserUpdate {
+    #[serde(
+        default,
+        deserialize_with = "crate::edit::nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_name: Option<Option<String>>,
 }
 
 impl User {

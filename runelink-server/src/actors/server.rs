@@ -499,18 +499,8 @@ async fn create(
     new_server: NewServer,
     creator: UserRef,
 ) -> ApiResult<Outcome<ServerOutput>> {
-    if ctx.config.locality(&creator.host).is_local() {
-        // Never recreate a home user deleted while this request waited
-        queries::users::get_by_ref(&mut *conn, creator.clone()).await?;
-    } else {
-        // Creates the record for federated users from other hosts
-        queries::users::ensure_exists(
-            &mut *conn,
-            creator.clone(),
-            NAME_REUSE_DELAY,
-        )
-        .await?;
-    }
+    // Refuses a user deleted while this request waited
+    queries::users::get_by_ref(&mut *conn, creator.clone()).await?;
     let server = queries::servers::insert(
         &mut *conn,
         &ctx.config,

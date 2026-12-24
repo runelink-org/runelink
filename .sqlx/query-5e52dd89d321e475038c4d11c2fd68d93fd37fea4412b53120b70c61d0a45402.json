@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO users (name, host, role)\n        VALUES ($1, $2, 'user')\n        ON CONFLICT (name, host) DO UPDATE SET updated_at = NOW()\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
+  "query": "\n        INSERT INTO users (\n            name, host, display_name, role, created_at, updated_at, synced_at\n        )\n        VALUES ($1, $2, $3, 'user', $4, $5, NOW())\n        ON CONFLICT (name, host) DO UPDATE SET\n            display_name = EXCLUDED.display_name,\n            role = EXCLUDED.role,\n            updated_at = EXCLUDED.updated_at,\n            synced_at = EXCLUDED.synced_at\n        WHERE users.updated_at <= EXCLUDED.updated_at\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "role: UserRole",
         "type_info": {
           "Custom": {
@@ -47,7 +58,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -58,7 +69,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -69,7 +80,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "synced_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -83,17 +94,21 @@
     "parameters": {
       "Left": [
         "Text",
-        "Text"
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
       ]
     },
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
       false,
       true
     ]
   },
-  "hash": "4d609a1845e2eb3ad15110bedf44b17e7828841d3e0eed719bd94801e32fbc04"
+  "hash": "5e52dd89d321e475038c4d11c2fd68d93fd37fea4412b53120b70c61d0a45402"
 }

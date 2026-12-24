@@ -62,7 +62,7 @@
     "nullable": [
       null,
       true,
-      true,
+      false,
       true,
       true
     ]

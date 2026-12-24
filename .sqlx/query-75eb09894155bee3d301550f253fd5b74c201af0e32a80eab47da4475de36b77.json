@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            name,\n            host AS \"host: Host\",\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at\n        FROM users\n        WHERE name = $1 AND host = $2;\n        ",
+  "query": "\n        INSERT INTO users (name, host, role)\n        VALUES ($1, $2, $3)\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "role: UserRole",
         "type_info": {
           "Custom": {
@@ -47,7 +58,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -58,7 +69,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -69,7 +80,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "synced_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -83,17 +94,29 @@
     "parameters": {
       "Left": [
         "Text",
-        "Text"
+        "Text",
+        {
+          "Custom": {
+            "name": "user_role",
+            "kind": {
+              "Enum": [
+                "user",
+                "admin"
+              ]
+            }
+          }
+        }
       ]
     },
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
       false,
       true
     ]
   },
-  "hash": "abce5e112b38c1e3bc879a81e2958e8d6d156c4b3e9afda7475d6d46616d24cb"
+  "hash": "75eb09894155bee3d301550f253fd5b74c201af0e32a80eab47da4475de36b77"
 }

@@ -2399,6 +2399,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml",
  "tower-http 0.7.1",
+ "unicode-properties",
  "uuid",
 ]
 

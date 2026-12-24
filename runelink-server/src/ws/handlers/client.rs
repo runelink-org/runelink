@@ -159,6 +159,22 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::UsersGetAssociatedHosts(hosts))
         }
 
+        ClientWsRequest::UsersUpdate {
+            user_ref,
+            user_update,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::users::auth::update(user_ref.clone()),
+            )
+            .await?;
+            let user =
+                ops::users::update(state, &session, user_ref, user_update)
+                    .await?;
+            Ok(ClientWsReply::UsersUpdate(user))
+        }
+
         ClientWsRequest::UsersDelete { user_ref } => {
             let session = authorize_client(
                 state,

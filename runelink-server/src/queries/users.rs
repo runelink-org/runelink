@@ -1,6 +1,11 @@
-use runelink_types::{Host, NewUser, User, UserRef, UserRole};
+use runelink_types::{
+    Host, NewUser, User, UserRef, UserRole, user::UserUpdate,
+};
 use sqlx::{PgConnection, PgExecutor};
-use time::{Duration, OffsetDateTime};
+use time::Duration;
+use unicode_properties::{
+    GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory,
+};
 
 use crate::{
     db::DbPool,
@@ -28,6 +33,7 @@ pub async fn insert(
         RETURNING
             name,
             host AS "host: Host",
+            display_name,
             role AS "role: UserRole",
             created_at,
             updated_at,
@@ -87,13 +93,15 @@ async fn lock_user_name(
     Ok(())
 }
 
-/// Store a remote user's record, unless it was deleted less than
-/// `reuse_delay` ago, so that a request still in flight cannot recreate it.
+/// Store a remote user's record, unless a newer one is stored or it was
+/// deleted less than `reuse_delay` ago, so that a request still in flight
+/// cannot bring back what it fetched before that. Returns the record if it
+/// was stored, without a display name this host would refuse.
 pub async fn upsert_remote(
     conn: &mut PgConnection,
     remote_user: &User,
     reuse_delay: Duration,
-) -> ApiResult<User> {
+) -> ApiResult<Option<User>> {
     lock_unless_recently_deleted(
         conn,
         &remote_user.name,
@@ -101,18 +109,27 @@ pub async fn upsert_remote(
         reuse_delay,
     )
     .await?;
+    let display_name = remote_user
+        .display_name
+        .as_deref()
+        .and_then(|name| normalize_display_name(name).ok());
     let user = sqlx::query_as!(
         User,
         r#"
-        INSERT INTO users (name, host, role, created_at, updated_at, synced_at)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO users (
+            name, host, display_name, role, created_at, updated_at, synced_at
+        )
+        VALUES ($1, $2, $3, 'user', $4, $5, NOW())
         ON CONFLICT (name, host) DO UPDATE SET
+            display_name = EXCLUDED.display_name,
             role = EXCLUDED.role,
             updated_at = EXCLUDED.updated_at,
             synced_at = EXCLUDED.synced_at
+        WHERE users.updated_at <= EXCLUDED.updated_at
         RETURNING
             name,
             host AS "host: Host",
+            display_name,
             role AS "role: UserRole",
             created_at,
             updated_at,
@@ -120,12 +137,106 @@ pub async fn upsert_remote(
         "#,
         remote_user.name,
         remote_user.host.as_str(),
-        UserRole::User as UserRole,
+        display_name,
         remote_user.created_at,
         remote_user.updated_at,
-        OffsetDateTime::now_utc(),
     )
-    .fetch_one(conn)
+    .fetch_optional(conn)
+    .await?;
+    Ok(user)
+}
+
+/// The most characters a display name can have.
+const MAX_DISPLAY_NAME_CHARS: usize = 64;
+
+/// A display name, trimmed. Refuses names without a visible character, and
+/// line breaks and invisible characters other than those that emoji and some
+/// scripts join characters with.
+fn normalize_display_name(name: &str) -> ApiResult<String> {
+    let name = name.trim();
+    // Letters, marks, and symbols that show nothing
+    let is_blank = |c| {
+        matches!(
+            c,
+            '\u{34f}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+        )
+    };
+    let is_joiner =
+        |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{e0020}'..='\u{e007f}');
+    let error = if name.chars().any(|c| {
+        is_blank(c)
+            || !is_joiner(c)
+                && matches!(
+                    c.general_category(),
+                    GeneralCategory::Control
+                        | GeneralCategory::Format
+                        | GeneralCategory::LineSeparator
+                        | GeneralCategory::ParagraphSeparator
+                        | GeneralCategory::Unassigned
+                )
+    }) {
+        "Display name cannot have line breaks or invisible characters".into()
+    } else if name.chars().all(|c| {
+        is_joiner(c)
+            || matches!(
+                c.general_category_group(),
+                GeneralCategoryGroup::Mark | GeneralCategoryGroup::Separator
+            )
+    }) {
+        "Display name cannot be empty".into()
+    } else if name.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        format!(
+            "Display name cannot be longer than {MAX_DISPLAY_NAME_CHARS} characters"
+        )
+    } else {
+        return Ok(name.into());
+    };
+    Err(ApiError::BadRequest(error))
+}
+
+/// Change a home user.
+pub async fn update(
+    pool: &DbPool,
+    user_ref: &UserRef,
+    update: UserUpdate,
+) -> ApiResult<User> {
+    let Some(display_name) = update.display_name else {
+        return get_by_ref(pool, user_ref.clone()).await;
+    };
+    let display_name = display_name
+        .as_deref()
+        .map(normalize_display_name)
+        .transpose()?;
+    // Later than before even if the clock went back, so that peers keep it.
+    let user = sqlx::query_as!(
+        User,
+        r#"
+        UPDATE users
+        SET display_name = $3,
+            updated_at =
+                GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')
+        WHERE name = $1 AND host = $2
+        RETURNING
+            name,
+            host AS "host: Host",
+            display_name,
+            role AS "role: UserRole",
+            created_at,
+            updated_at,
+            synced_at;
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        display_name,
+    )
+    .fetch_one(pool)
     .await?;
     Ok(user)
 }
@@ -137,6 +248,7 @@ pub async fn get_all(pool: &DbPool) -> ApiResult<Vec<User>> {
         SELECT
             name,
             host AS "host: Host",
+            display_name,
             role AS "role: UserRole",
             created_at,
             updated_at,
@@ -147,41 +259,6 @@ pub async fn get_all(pool: &DbPool) -> ApiResult<Vec<User>> {
     .fetch_all(pool)
     .await?;
     Ok(users)
-}
-
-/// Store a record for a remote user, like [`upsert_remote`].
-pub async fn ensure_exists(
-    conn: &mut PgConnection,
-    user_ref: UserRef,
-    reuse_delay: Duration,
-) -> ApiResult<User> {
-    lock_unless_recently_deleted(
-        conn,
-        &user_ref.name,
-        &user_ref.host,
-        reuse_delay,
-    )
-    .await?;
-    let user = sqlx::query_as!(
-        User,
-        r#"
-        INSERT INTO users (name, host, role)
-        VALUES ($1, $2, 'user')
-        ON CONFLICT (name, host) DO UPDATE SET updated_at = NOW()
-        RETURNING
-            name,
-            host AS "host: Host",
-            role AS "role: UserRole",
-            created_at,
-            updated_at,
-            synced_at;
-        "#,
-        user_ref.name,
-        user_ref.host.as_str(),
-    )
-    .fetch_one(conn)
-    .await?;
-    Ok(user)
 }
 
 /// Like [`get_by_ref`], with `None` for an unknown user.
@@ -206,6 +283,7 @@ pub async fn get_by_ref(
         SELECT
             name,
             host AS "host: Host",
+            display_name,
             role AS "role: UserRole",
             created_at,
             updated_at,
@@ -261,7 +339,7 @@ pub async fn delete(
 }
 
 /// Record a user as deleted without deleting their record yet, so that
-/// [`upsert_remote`] and [`ensure_exists`] refuse it from now on.
+/// [`upsert_remote`] refuses it from now on.
 pub async fn mark_deleted(pool: &DbPool, user_ref: &UserRef) -> ApiResult<()> {
     let mut tx = pool.begin().await?;
     lock_user_name(&mut tx, &user_ref.name, &user_ref.host).await?;
@@ -304,4 +382,42 @@ pub async fn get_associated_hosts(
     .fetch_all(pool)
     .await?;
     Ok(hosts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_names_are_one_visible_line() {
+        for name in [
+            "Alice K",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{645}\u{6cc}\u{200c}\u{62e}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{2764}\u{fe0f}",
+            &"\u{1f600}".repeat(64),
+        ] {
+            let padded = format!("  {name}\n");
+            assert_eq!(normalize_display_name(&padded).unwrap(), name);
+        }
+        for name in [
+            "",
+            " \u{a0}",
+            "\u{200d}\u{fe0f}",
+            "a\nb",
+            "a\tb",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "\u{3164}",
+            "a\u{34f}b",
+            "a\u{17b5}b",
+            "\u{2065}",
+            "\u{301}",
+            "a\u{fff9}b",
+            &"a".repeat(65),
+        ] {
+            assert!(normalize_display_name(name).is_err(), "{name:?}");
+        }
+    }
 }

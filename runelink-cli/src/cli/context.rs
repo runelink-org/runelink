@@ -10,8 +10,7 @@ use crate::cli::input::{can_prompt, read_password};
 use crate::error::CliError;
 use crate::storage::{AccountConfig, AppConfig, TryGetHost, resolve_api_url};
 use crate::storage_auth::{AccountAuth, AuthCache};
-use crate::util::ShowIds;
-use crate::util::parse_optional_host_input;
+use crate::util::{ShowIds, UserNames, parse_optional_host_input};
 
 const MAX_PASSWORD_ATTEMPTS: u32 = 3;
 
@@ -23,8 +22,10 @@ pub struct CliContext<'a> {
     /// The account named with `--account`, which may not be saved yet
     pub requested_account: Option<UserRef>,
     pub strict_input: bool,
-    /// Show hosts of servers, DMs, and users in lists, prompts, and confirmations
+    /// Show hosts of servers, DMs, and usernames in lists, prompts, and confirmations
     pub show_hosts: bool,
+    /// Show usernames instead of display names
+    pub show_usernames: bool,
     /// Which IDs to show in lists, prompts, and other output
     pub show_ids: ShowIds,
     /// Show all threads in lists and prompts, not only the active ones the
@@ -35,6 +36,13 @@ pub struct CliContext<'a> {
 }
 
 impl<'a> CliContext<'a> {
+    pub fn user_names(&self) -> UserNames {
+        UserNames {
+            show_usernames: self.show_usernames,
+            show_hosts: self.show_hosts,
+        }
+    }
+
     /// Prints `value` as JSON with `--json`, or otherwise runs `human` to
     /// print it as text.
     pub fn output(

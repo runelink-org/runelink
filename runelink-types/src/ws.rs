@@ -38,7 +38,7 @@ use crate::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
         ServerThreadRef, ServerThreadUpdate,
     },
-    user::{NewUser, User, UserRef},
+    user::{NewUser, User, UserRef, UserUpdate},
 };
 
 use crate::capability::{Capability, CapabilityHello, CapabilityWelcome};
@@ -107,6 +107,10 @@ pub enum ClientWsRequest {
     UsersGetAssociatedHosts {
         user_ref: UserRef,
         target_host: Option<Host>,
+    },
+    UsersUpdate {
+        user_ref: UserRef,
+        user_update: UserUpdate,
     },
     UsersDelete {
         user_ref: UserRef,
@@ -295,6 +299,7 @@ impl ClientWsRequest {
             Self::UsersGetAll { .. }
             | Self::UsersGetByRef { .. }
             | Self::UsersGetAssociatedHosts { .. } => Capability::UsersRead,
+            Self::UsersUpdate { .. } => Capability::UsersUpdate,
             Self::UsersDelete { .. } => Capability::UsersDelete,
             Self::MembershipsGetByUser { .. }
             | Self::MembershipsGetMembersByServer { .. }
@@ -377,6 +382,7 @@ impl ClientWsRequest {
             Self::UsersGetAssociatedHosts { .. } => {
                 matches!(reply, Reply::UsersGetAssociatedHosts(_))
             }
+            Self::UsersUpdate { .. } => matches!(reply, Reply::UsersUpdate(_)),
             Self::UsersDelete { .. } => matches!(reply, Reply::UsersDelete),
             Self::MembershipsGetByUser { .. } => {
                 matches!(reply, Reply::MembershipsGetByUser(_))
@@ -521,6 +527,7 @@ pub enum ClientWsReply {
     UsersGetAll(Vec<User>),
     UsersGetByRef(User),
     UsersGetAssociatedHosts(Vec<Host>),
+    UsersUpdate(User),
     UsersDelete,
     MembershipsGetByUser(Vec<ServerMembership>),
     MembershipsGetMembersByServer(Vec<ServerMember>),
@@ -1085,6 +1092,8 @@ pub enum FederationWsUpdate {
         dm_channel_ref: DmChannelRef,
         user_ref: UserRef,
     },
+    /// A user of the sending host was changed.
+    RemoteUserUpserted(User),
     RemoteUserDeleted {
         user_ref: UserRef,
     },
@@ -1142,6 +1151,7 @@ impl FederationWsUpdate {
             Self::DmMembershipUpserted(membership) => {
                 &membership.dm_channel.host
             }
+            Self::RemoteUserUpserted(user) => &user.host,
             Self::RemoteUserDeleted { user_ref }
             | Self::PresenceStatusUpdated(UserPresenceStatus {
                 user_ref,
@@ -1162,7 +1172,9 @@ impl FederationWsUpdate {
 
     pub fn capability(&self) -> Capability {
         match self {
-            Self::RemoteUserDeleted { .. } => Capability::UsersEvents,
+            Self::RemoteUserUpserted(_) | Self::RemoteUserDeleted { .. } => {
+                Capability::UsersEvents
+            }
             Self::MembershipUpserted(_) | Self::MembershipDeleted { .. } => {
                 Capability::MembershipsEvents
             }
@@ -1321,6 +1333,7 @@ mod tests {
 
     fn user(host: &Host) -> User {
         User {
+            display_name: None,
             name: "alice".into(),
             host: host.clone(),
             role: crate::user::UserRole::User,
@@ -1405,7 +1418,12 @@ mod tests {
         ] {
             assert_eq!(update.owner(), Some(&a), "{update:?}");
         }
-        // A user's deletion and presence status belong to their home host.
+        // A user's changes, deletion, and presence status belong to their home
+        // host.
+        assert_eq!(
+            FederationWsUpdate::RemoteUserUpserted(user(&b)).owner(),
+            Some(&b)
+        );
         assert_eq!(
             FederationWsUpdate::RemoteUserDeleted {
                 user_ref: user_ref.clone()

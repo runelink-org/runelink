@@ -123,6 +123,9 @@ fn required_capability(
         (&Method::POST, "/users") => {
             required(Capability::UsersCreate, users::CREATE_VERSIONS)
         }
+        (&Method::PATCH, "/users/{host}/{name}") => {
+            required(Capability::UsersUpdate, users::UPDATE_VERSIONS)
+        }
         (&Method::DELETE, "/users/{host}/{name}") => {
             required(Capability::UsersDelete, users::DELETE_VERSIONS)
         }

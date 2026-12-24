@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::{
     error::CliError,
     util::{
-        format_timestamp, hosted_label, parse_optional_host_input,
+        UserNames, format_timestamp, hosted_label, parse_optional_host_input,
         parse_optional_user_ref_input, parse_user_ref_arg,
     },
 };
@@ -155,15 +155,6 @@ struct MemberOutput<'a> {
     member: &'a DmChannelMember,
 }
 
-/// A user in a DM channel's name: their name, or `name@host` with hosts shown.
-fn user_name(user_ref: &UserRef, show_hosts: bool) -> String {
-    if show_hosts {
-        user_ref.to_string()
-    } else {
-        user_ref.name.clone()
-    }
-}
-
 /// A group's title, if it has one that isn't blank.
 fn group_title(dm_channel: &DmChannel) -> Option<&str> {
     dm_channel
@@ -189,22 +180,32 @@ fn dm_channel_name(
     dm_channel: &DmChannel,
     me: &UserRef,
     members: &[DmChannelMember],
-    show_hosts: bool,
+    user_names: UserNames,
 ) -> String {
+    // Not a member once their account is deleted
+    let member_name = |user_ref: &UserRef| {
+        members
+            .iter()
+            .find(|member| member.user.as_ref() == *user_ref)
+            .map_or_else(
+                || user_names.username(user_ref),
+                |member| user_names.name(&member.user),
+            )
+    };
     if let DmChannelContent::OneToOne { user_refs } = &dm_channel.content {
-        return user_name(other_user(user_refs, me), show_hosts);
+        return member_name(other_user(user_refs, me));
     }
     if let Some(title) = group_title(dm_channel) {
         return title.to_string();
     }
-    if let Some(names) = other_member_names(members, me, show_hosts) {
+    if let Some(names) = other_member_names(members, me, user_names) {
         return names;
     }
     // Listed members include `me`
     if members.is_empty() {
         "Group DM".into()
     } else {
-        format!("{}'s Group", user_name(me, show_hosts))
+        format!("{}'s Group", member_name(me))
     }
 }
 
@@ -213,7 +214,7 @@ fn dm_channel_name(
 fn other_member_names(
     members: &[DmChannelMember],
     me: &UserRef,
-    show_hosts: bool,
+    user_names: UserNames,
 ) -> Option<String> {
     let mut others: Vec<_> = members
         .iter()
@@ -225,39 +226,37 @@ fn other_member_names(
     others.sort_by_cached_key(|member| {
         (
             member.role != DmChannelRole::Admin,
-            member.user.name.to_lowercase(),
+            user_names.name(&member.user).to_lowercase(),
         )
     });
     Some(
         others
             .iter()
-            .map(|member| user_name(&member.user.as_ref(), show_hosts))
+            .map(|member| user_names.name(&member.user))
             .collect::<Vec<_>>()
             .join(", "),
     )
 }
 
-/// `dm_channel_name` for the account, fetching an untitled group's members to
-/// name it for them. Without them, such as when the DM channel's host is
-/// unreachable, the group gets the generic name.
+/// `dm_channel_name` for the account, fetching the members it is named for.
+/// Without them, such as when the DM channel's host is unreachable, a group
+/// gets the generic name, and a one-to-one DM channel the other username.
 async fn fetch_dm_channel_name(
     ctx: &mut CliContext<'_>,
     dm_channel: &DmChannel,
 ) -> Result<String, CliError> {
     let account = ctx.account.ok_or(CliError::MissingAccount)?;
-    let members = match dm_channel.content {
-        DmChannelContent::Group { .. } if group_title(dm_channel).is_none() => {
-            fetch_members(ctx, &dm_channel.to_ref())
-                .await
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
+    let members = match group_title(dm_channel) {
+        Some(_) => Vec::new(),
+        None => fetch_members(ctx, &dm_channel.to_ref())
+            .await
+            .unwrap_or_default(),
     };
     Ok(dm_channel_name(
         dm_channel,
         &account.user_ref,
         &members,
-        ctx.show_hosts,
+        ctx.user_names(),
     ))
 }
 
@@ -301,10 +300,11 @@ async fn fetch_members(
     .await?)
 }
 
-fn member_label(member: &DmChannelMember) -> String {
+fn member_label(member: &DmChannelMember, user_names: UserNames) -> String {
+    let user = user_names.full(&member.user);
     match member.role {
-        DmChannelRole::Admin => format!("{} - admin", member.user),
-        DmChannelRole::Member => member.user.to_string(),
+        DmChannelRole::Admin => format!("{user} - admin"),
+        DmChannelRole::Member => user,
     }
 }
 
@@ -468,10 +468,20 @@ pub async fn handle_dm_commands(
             let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
             let heading = match &dm_channel.content {
                 _ if ctx.json => String::new(),
-                DmChannelContent::OneToOne { user_refs } => format!(
-                    "User: {}",
-                    other_user(user_refs, &account.user_ref)
-                ),
+                DmChannelContent::OneToOne { user_refs } => {
+                    let other = other_user(user_refs, &account.user_ref);
+                    let members = fetch_members(ctx, &dm_channel_ref)
+                        .await
+                        .unwrap_or_default();
+                    let user = members
+                        .iter()
+                        .find(|member| member.user.as_ref() == *other)
+                        .map_or_else(
+                            || other.to_string(),
+                            |member| ctx.user_names().full(&member.user),
+                        );
+                    format!("User: {user}")
+                }
                 DmChannelContent::Group { .. } => {
                     match group_title(&dm_channel) {
                         Some(title) => format!("Title: {title}"),
@@ -481,7 +491,7 @@ pub async fn handle_dm_commands(
                             match other_member_names(
                                 &members,
                                 &account.user_ref,
-                                ctx.show_hosts,
+                                ctx.user_names(),
                             ) {
                                 Some(names) => format!("Title: none ({names})"),
                                 None => "Title: none".into(),
@@ -553,6 +563,7 @@ pub async fn handle_dm_commands(
 fn select_member<'a>(
     members: &'a [DmChannelMember],
     excluded: Option<&UserRef>,
+    user_names: UserNames,
 ) -> Result<&'a DmChannelMember, CliError> {
     if is_non_interactive() {
         return Err(missing_argument("--user"));
@@ -567,7 +578,7 @@ fn select_member<'a>(
         ));
     }
     let member = select_inline(&members, "Select member", "--user", |m| {
-        member_label(m)
+        member_label(m, user_names)
     })?
     .ok_or(CliError::Cancellation)?;
     eprintln!();
@@ -587,7 +598,7 @@ fn check_member_input(user_ref: Option<&UserRef>) -> Result<(), CliError> {
 fn resolve_member<'a>(
     members: &'a [DmChannelMember],
     user_ref: Option<&UserRef>,
-    excluded: Option<&UserRef>,
+    user_names: UserNames,
 ) -> Result<&'a DmChannelMember, CliError> {
     match user_ref {
         Some(user_ref) => members
@@ -598,7 +609,7 @@ fn resolve_member<'a>(
                     "{user_ref} is not a member of the DM channel"
                 ))
             }),
-        None => select_member(members, excluded),
+        None => select_member(members, None, user_names),
     }
 }
 
@@ -643,7 +654,7 @@ async fn handle_member_commands(
                 .collect();
             ctx.output(&output, || {
                 for member in &members {
-                    println!("{}", member_label(member));
+                    println!("{}", member_label(member, ctx.user_names()));
                 }
             })?;
         }
@@ -658,14 +669,15 @@ async fn handle_member_commands(
                 resolve_dm_channel_ref(ctx, &get_args.member.dm_channel, false)
                     .await?;
             let members = fetch_members(ctx, &dm_channel_ref).await?;
-            let member = resolve_member(&members, user_ref.as_ref(), None)?;
+            let member =
+                resolve_member(&members, user_ref.as_ref(), ctx.user_names())?;
             let dm_channel_name = if get_args.show_dm && !ctx.json {
                 let dm_channel = fetch_dm_channel(ctx, &dm_channel_ref).await?;
                 Some(dm_channel_name(
                     &dm_channel,
                     &account.user_ref,
                     &members,
-                    ctx.show_hosts,
+                    ctx.user_names(),
                 ))
             } else {
                 None
@@ -675,7 +687,7 @@ async fn handle_member_commands(
                 member,
             };
             ctx.output(&output, || {
-                println!("User: {}", member.user.as_ref());
+                println!("User: {}", ctx.user_names().full(&member.user));
                 let role = match member.role {
                     DmChannelRole::Admin => "admin",
                     DmChannelRole::Member => "member",
@@ -724,7 +736,10 @@ async fn handle_member_commands(
                 member: &member,
             };
             ctx.output(&output, || {
-                println!("Added member: {}", member_label(&member))
+                println!(
+                    "Added member: {}",
+                    member_label(&member, ctx.user_names())
+                )
             })?;
         }
 
@@ -740,7 +755,8 @@ async fn handle_member_commands(
             // Fetched first so that editing a non-member fails instead of
             // adding them, and for the current role
             let members = fetch_members(ctx, &dm_channel_ref).await?;
-            let member = resolve_member(&members, user_ref.as_ref(), None)?;
+            let member =
+                resolve_member(&members, user_ref.as_ref(), ctx.user_names())?;
             let role = match edit_args.role {
                 Some(role) => role.into(),
                 None => {
@@ -793,7 +809,10 @@ async fn handle_member_commands(
                 member: &member,
             };
             ctx.output(&output, || {
-                println!("Updated member: {}", member_label(&member))
+                println!(
+                    "Updated member: {}",
+                    member_label(&member, ctx.user_names())
+                )
             })?;
         }
 
@@ -817,9 +836,13 @@ async fn handle_member_commands(
                 Some(user_ref) => user_ref,
                 None => {
                     let members = fetch_members(ctx, &dm_channel_ref).await?;
-                    select_member(&members, Some(&account.user_ref))?
-                        .user
-                        .as_ref()
+                    select_member(
+                        &members,
+                        Some(&account.user_ref),
+                        ctx.user_names(),
+                    )?
+                    .user
+                    .as_ref()
                 }
             };
             delete_member(ctx, &dm_channel_ref, &user_ref).await?;

@@ -481,6 +481,11 @@ impl FederationWsPool {
             .is_some_and(|conn| supports(&conn.capabilities, capability))
     }
 
+    /// The hosts with an authenticated connection.
+    pub async fn hosts(&self) -> Vec<Host> {
+        self.inner.read().await.by_host.keys().cloned().collect()
+    }
+
     /// Returns whether the given host currently has an authenticated connection.
     pub async fn has_host(&self, host: &Host) -> bool {
         let state = self.inner.read().await;

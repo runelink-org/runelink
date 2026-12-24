@@ -1,6 +1,6 @@
 use runelink_types::{
     host::Host,
-    user::{NewUser, User, UserRef},
+    user::{NewUser, User, UserRef, UserUpdate},
     ws::{FederationWsReply, FederationWsRequest},
 };
 
@@ -85,6 +85,19 @@ pub async fn get_by_ref(
     }
 }
 
+/// Change a user, which only they can do, on their home host.
+pub async fn update(
+    state: &AppState,
+    session: &Session,
+    user_ref: UserRef,
+    user_update: UserUpdate,
+) -> ApiResult<User> {
+    state
+        .actors
+        .update_home_user(user_ref, user_update, session.authorization())
+        .await
+}
+
 /// Delete a user from their home server.
 pub async fn delete_home_user(
     state: &AppState,
@@ -153,6 +166,10 @@ pub mod auth {
 
     pub fn create() -> Req {
         Req::HostAdmin.client_only()
+    }
+
+    pub fn update(user_ref: UserRef) -> Req {
+        Req::User(user_ref).client_only()
     }
 
     pub fn delete(user_ref: UserRef) -> Req {

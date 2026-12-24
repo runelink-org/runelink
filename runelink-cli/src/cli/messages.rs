@@ -18,7 +18,7 @@ use runelink_types::{
 
 use crate::{
     error::CliError,
-    util::{ShowIds, channel_label, format_timestamp, list_label},
+    util::{ShowIds, UserNames, channel_label, format_timestamp, list_label},
 };
 
 use super::{
@@ -322,7 +322,7 @@ pub async fn handle_message_commands(
                                 message.reply_preview.as_ref(),
                                 width,
                                 show_ids,
-                                ctx.show_hosts,
+                                ctx.user_names(),
                             )
                         );
                     }
@@ -334,7 +334,7 @@ pub async fn handle_message_commands(
                             message.author.as_ref(),
                             message.id,
                             show_ids,
-                            ctx.show_hosts
+                            ctx.user_names()
                         )
                     );
                 }
@@ -361,7 +361,9 @@ pub async fn handle_message_commands(
             .await?;
             ctx.output(&message, || {
                 match &message.author {
-                    Some(author) => println!("Author: {}", author.as_ref()),
+                    Some(author) => {
+                        println!("Author: {}", ctx.user_names().full(author));
+                    }
                     None => println!("Author: {DELETED_USER}"),
                 }
                 println!("ID: {}", message.id);
@@ -536,11 +538,10 @@ fn author_label(
     author: Option<&User>,
     message_id: MessageId,
     show_ids: ShowIds,
-    show_hosts: bool,
+    user_names: UserNames,
 ) -> String {
     let name = match author {
-        Some(author) if show_hosts => author.as_ref().to_string(),
-        Some(author) => author.name.clone(),
+        Some(author) => user_names.name(author),
         None => DELETED_USER.into(),
     };
     list_label(name, show_ids.own(message_id))
@@ -564,7 +565,7 @@ fn reply_preview(
     preview: Option<&MessageReplyPreview>,
     columns: usize,
     show_ids: ShowIds,
-    show_hosts: bool,
+    user_names: UserNames,
 ) -> String {
     let (prefix, preview) = match preview {
         Some(preview) => match preview.content.body() {
@@ -581,7 +582,7 @@ fn reply_preview(
                             preview.author.as_ref(),
                             reply_to,
                             show_ids,
-                            show_hosts
+                            user_names
                         )
                     ),
                     format!(
@@ -656,6 +657,7 @@ mod tests {
             author: Some(User {
                 name: "mandar".into(),
                 host,
+                display_name: None,
                 role: UserRole::User,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 updated_at: OffsetDateTime::UNIX_EPOCH,
@@ -676,7 +678,7 @@ mod tests {
                 Some(&original("Does 5 PM work for you?")),
                 80,
                 ShowIds::Hide,
-                false
+                UserNames::default()
             ),
             "  ┌─ mandar: Does 5 PM work for you?"
         );
@@ -691,7 +693,7 @@ mod tests {
                     Some(&original(body)),
                     80,
                     ShowIds::Hide,
-                    false
+                    UserNames::default()
                 ),
                 "  ┌─ mandar: First line ..."
             );
@@ -706,7 +708,7 @@ mod tests {
                 Some(&original("abcdefghijklmnop")),
                 22,
                 ShowIds::Hide,
-                false
+                UserNames::default()
             ),
             "  ┌─ mandar: abcdef..."
         );
@@ -716,7 +718,7 @@ mod tests {
                 Some(&original("First line\nSecond")),
                 26,
                 ShowIds::Hide,
-                false
+                UserNames::default()
             ),
             "  ┌─ mandar: First line..."
         );
@@ -732,16 +734,28 @@ mod tests {
                 preview.author.as_ref(),
                 message_id,
                 ShowIds::Ids,
-                false
+                UserNames::default()
             ),
             format!("mandar [{id}]")
         );
         assert_eq!(
-            reply_preview(message_id, Some(&preview), 80, ShowIds::Ids, false),
+            reply_preview(
+                message_id,
+                Some(&preview),
+                80,
+                ShowIds::Ids,
+                UserNames::default()
+            ),
             format!("  ┌─ mandar [{id}]: abcdefghijklmnop")
         );
         assert_eq!(
-            reply_preview(message_id, Some(&preview), 61, ShowIds::Ids, false),
+            reply_preview(
+                message_id,
+                Some(&preview),
+                61,
+                ShowIds::Ids,
+                UserNames::default()
+            ),
             format!("  ┌─ mandar [{id}]: abcdef...")
         );
         for columns in [0, 1, 2, 8, 16] {
@@ -751,7 +765,7 @@ mod tests {
                     Some(&preview),
                     columns,
                     ShowIds::Ids,
-                    false
+                    UserNames::default()
                 ),
                 format!("  ┌─ mandar [{id}]: ...")
             );
@@ -761,7 +775,7 @@ mod tests {
                     Some(&preview),
                     columns,
                     ShowIds::Hide,
-                    false
+                    UserNames::default()
                 ),
                 "  ┌─ mandar: ..."
             );
@@ -789,7 +803,7 @@ mod tests {
             )),
             80,
             ShowIds::Hide,
-            false,
+            UserNames::default(),
         );
         let separate_columns: usize =
             preview.chars().map(|c| c.width().unwrap_or(0)).sum();
@@ -810,12 +824,18 @@ mod tests {
                 Some(&preview),
                 80,
                 ShowIds::Hide,
-                false
+                UserNames::default()
             ),
             "  ┌─ Original message was deleted"
         );
         assert_eq!(
-            reply_preview(MessageId::new(), None, 80, ShowIds::Hide, false),
+            reply_preview(
+                MessageId::new(),
+                None,
+                80,
+                ShowIds::Hide,
+                UserNames::default()
+            ),
             "  ┌─ Original message unavailable"
         );
     }

@@ -4,9 +4,9 @@ use runelink_types::{
     ws::{FederationWsReply, FederationWsRequest},
 };
 
-use super::federation;
+use super::{federation, users};
 use crate::{
-    auth::Session,
+    auth::{Authorization, Session},
     config::Locality,
     db,
     error::{ApiError, ApiResult},
@@ -30,6 +30,13 @@ pub async fn create(
                     "Session missing user identity for server creation".into(),
                 )
             })?;
+            if state.config.locality(&user_ref.host).is_remote() {
+                let user = users::get_by_ref(state, user_ref.clone()).await?;
+                state
+                    .actors
+                    .upsert_remote_user(user, Authorization::host())
+                    .await?;
+            }
             state
                 .actors
                 .create_server(

@@ -199,6 +199,11 @@ impl FederationWsManager {
         self.pool.deregister_connection(conn_id).await
     }
 
+    /// The hosts with an authenticated connection.
+    pub async fn connected_hosts(&self) -> Vec<Host> {
+        self.pool.hosts().await
+    }
+
     /// Whether `host` has a connection that messages to it are sent on.
     pub async fn is_connected(&self, host: &Host) -> bool {
         self.pool.has_host(host).await

@@ -13,7 +13,7 @@ use runelink_types::{
 
 use crate::{
     error::CliError,
-    util::{ShowIds, format_timestamp, list_label},
+    util::{ShowIds, UserNames, format_timestamp, list_label},
 };
 
 use super::{
@@ -327,7 +327,7 @@ pub fn not_in_thread(error: ClientError) -> CliError {
     }
 }
 
-pub fn print_thread(thread: &ServerThread) {
+pub fn print_thread(thread: &ServerThread, user_names: UserNames) {
     match thread.title {
         Some(_) => println!("Title: {thread}"),
         None => println!("Title: {thread} (from its message)"),
@@ -341,7 +341,7 @@ pub fn print_thread(thread: &ServerThread) {
         println!("Starter message ID: {starter_message_id}");
     }
     if let Some(creator) = &thread.creator {
-        println!("Creator: {}", creator.as_ref());
+        println!("Creator: {}", user_names.full(creator));
     }
     println!("Messages: {}", thread.message_count);
     if let Some(latest_message) = &thread.latest_message {

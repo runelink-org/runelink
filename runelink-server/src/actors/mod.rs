@@ -20,8 +20,8 @@
 //! network, because that would stall every other change it serializes. Reads
 //! do not go through actors.
 //!
-//! Each user has a user actor for creating and deleting them, which may wait
-//! on owner actors to remove the user's memberships first. Owner actors never
+//! Each user has a user actor for changing them, which may wait on owner
+//! actors to remove a deleted user's memberships first. Owner actors never
 //! wait on user actors.
 //!
 //! Lock order: the registry, then an owner's state. An actor never takes the
@@ -59,7 +59,7 @@ use runelink_types::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
         ServerThreadUpdate,
     },
-    user::{NewUser, User, UserRef},
+    user::{NewUser, User, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -923,6 +923,32 @@ impl Actors {
         }
     }
 
+    pub async fn update_home_user(
+        &self,
+        user_ref: UserRef,
+        update: UserUpdate,
+        auth: Authorization,
+    ) -> ApiResult<User> {
+        let op = UserOp::UpdateHome(update);
+        match self.user_op(user_ref, op, auth).await? {
+            UserOutput::User(user) => Ok(user),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Store a remote user as their home host changed them.
+    pub async fn upsert_remote_user(
+        &self,
+        user: User,
+        auth: Authorization,
+    ) -> ApiResult<()> {
+        let op = UserOp::UpsertRemote(user.clone());
+        match self.user_op(user.into(), op, auth).await? {
+            UserOutput::Done => Ok(()),
+            output => Err(unexpected(output)),
+        }
+    }
+
     /// Delete a home user along with their memberships.
     pub async fn delete_home_user(
         &self,
@@ -1732,6 +1758,48 @@ mod tests {
             .await
             .unwrap();
         f.cleanup_user(&owner).await;
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn users_keep_their_newest_display_name() {
+        let mut f = fixture().await;
+        let update = async |f: &Fixture, name: Option<&str>| {
+            let update = UserUpdate {
+                display_name: Some(name.map(Into::into)),
+            };
+            let auth = Authorization::host();
+            f.actors
+                .update_home_user(f.user_ref.clone(), update, auth)
+                .await
+        };
+        let named = update(&f, Some(" Alice K ")).await.unwrap();
+        assert_eq!(named.display_name.as_deref(), Some("Alice K"));
+        assert!(update(&f, Some(" ")).await.is_err());
+        let cleared = update(&f, None).await.unwrap();
+        assert_eq!(cleared.display_name, None);
+        assert!(cleared.updated_at > named.updated_at);
+
+        // A peer that learns of the changes out of order keeps the newest.
+        for user in [&cleared, &named] {
+            f.actors
+                .upsert_remote_user(user.clone(), Authorization::host())
+                .await
+                .unwrap();
+        }
+        let stored =
+            queries::users::get_by_ref(&*f.pool, f.user_ref.clone()).await;
+        assert_eq!(stored.unwrap().display_name, None);
+        // Clients aren't told of the older one either.
+        let names = f.received().into_iter().map(|update| match update {
+            ClientWsUpdate::UserUpserted(user) => user.display_name,
+            update => panic!("unexpected update: {update:?}"),
+        });
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [Some("Alice K".to_string()), None, None]
+        );
         f.cleanup().await;
     }
 

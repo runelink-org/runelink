@@ -208,12 +208,15 @@ pub mod users {
     pub const DELETE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 10, 16);
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 10, 16);
+        CapabilityVersion::new(2026, 12, 24);
     pub const READ_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 10, 16);
+    pub const UPDATE_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 24);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];
     pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
     pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
+    pub const UPDATE_VERSIONS: &[CapabilityVersion] = &[UPDATE_VERSION];
 }
