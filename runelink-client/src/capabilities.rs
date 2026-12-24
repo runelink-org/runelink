@@ -61,6 +61,7 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::UsersDelete => users::DELETE_VERSIONS,
         Capability::UsersEvents => &[],
         Capability::UsersRead => users::READ_VERSIONS,
+        Capability::UsersUpdate => users::UPDATE_VERSIONS,
         Capability::Unknown(_) => &[],
     }
 }
@@ -121,6 +122,7 @@ pub const fn client_websocket(
         Capability::UsersDelete => users::DELETE_VERSIONS,
         Capability::UsersEvents => users::EVENTS_VERSIONS,
         Capability::UsersRead => users::READ_VERSIONS,
+        Capability::UsersUpdate => users::UPDATE_VERSIONS,
         Capability::Unknown(_) => &[],
     }
 }

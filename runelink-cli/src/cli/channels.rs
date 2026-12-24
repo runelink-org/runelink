@@ -460,7 +460,7 @@ pub async fn handle_channel_commands(
                 Selection::Channel(channel) => channel,
                 Selection::Thread(thread) => {
                     ctx.output(&thread, || {
-                        threads::print_thread(&thread);
+                        threads::print_thread(&thread, ctx.user_names());
                         print_server();
                     })?;
                     return Ok(());

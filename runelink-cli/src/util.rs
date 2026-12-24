@@ -1,6 +1,6 @@
 use runelink_client::validation::{validate_host, validate_username};
 use runelink_types::{
-    Host, Server, ServerMembership, UserRef, channel::ServerChannel,
+    Host, Server, ServerMembership, User, UserRef, channel::ServerChannel,
 };
 use std::{collections::HashMap, fmt::Display};
 use time::OffsetDateTime;
@@ -119,6 +119,41 @@ pub fn format_timestamp(timestamp: OffsetDateTime) -> String {
         .unwrap_or_else(|_| timestamp.to_string())
 }
 
+/// How output names users, from `--show-usernames` and `--show-hosts`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UserNames {
+    pub show_usernames: bool,
+    /// Show the hosts of usernames. Display names never have one.
+    pub show_hosts: bool,
+}
+
+impl UserNames {
+    /// The user's display name, or their username if they have none.
+    pub fn name(self, user: &User) -> String {
+        match &user.display_name {
+            Some(name) if !self.show_usernames => name.clone(),
+            _ => self.username(&user.as_ref()),
+        }
+    }
+
+    pub fn username(self, user_ref: &UserRef) -> String {
+        if self.show_hosts {
+            user_ref.to_string()
+        } else {
+            user_ref.name.clone()
+        }
+    }
+
+    /// The user's `name@host`, after their display name if they have one, for
+    /// output that says exactly who they are.
+    pub fn full(self, user: &User) -> String {
+        match &user.display_name {
+            Some(name) if !self.show_usernames => format!("{name} ({user})"),
+            _ => user.to_string(),
+        }
+    }
+}
+
 /// Which IDs lists, prompts, and other output show, from `--show-ids` and
 /// `--show-raw-ids`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,6 +232,33 @@ pub fn hosted_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runelink_types::UserRole;
+
+    #[test]
+    fn hosts_only_follow_usernames() {
+        let mut user = User {
+            name: "alice".into(),
+            host: Host::parse("example.com").unwrap(),
+            display_name: Some("Alice K".into()),
+            role: UserRole::User,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            synced_at: None,
+        };
+        let names = |show_usernames, show_hosts| UserNames {
+            show_usernames,
+            show_hosts,
+        };
+        assert_eq!(names(false, true).name(&user), "Alice K");
+        assert_eq!(names(true, true).name(&user), "alice@example.com");
+        assert_eq!(
+            names(false, false).full(&user),
+            "Alice K (alice@example.com)"
+        );
+        user.display_name = None;
+        assert_eq!(names(false, true).name(&user), "alice@example.com");
+        assert_eq!(names(false, false).full(&user), "alice@example.com");
+    }
 
     #[test]
     fn name_at_host_user_refs_are_normalized() {

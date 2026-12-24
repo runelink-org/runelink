@@ -41,12 +41,15 @@ pub struct Cli {
     /// Fail instead of prompting when input is missing, for scripts
     #[clap(long, global = true, env = "RUNE_NON_INTERACTIVE", action = clap::ArgAction::SetTrue, value_parser = FalseyValueParser::new())]
     pub non_interactive: bool,
-    /// Show hosts of servers, DMs, and users in lists, prompts, and confirmations
+    /// Show hosts of servers, DMs, and usernames in lists, prompts, and confirmations
     #[clap(long, global = true, conflicts_with = "hide_hosts")]
     pub show_hosts: bool,
     /// Hide hosts in lists, prompts, and confirmations (the default)
     #[clap(long, global = true)]
     pub hide_hosts: bool,
+    /// Show usernames instead of display names
+    #[clap(long, global = true)]
+    pub show_usernames: bool,
     /// Show full IDs in lists, prompts, and confirmations
     #[clap(long, global = true, conflicts_with_all = ["show_raw_ids", "hide_ids"])]
     pub show_ids: bool,
@@ -175,6 +178,7 @@ pub async fn handle_cli(
         requested_account,
         strict_input: cli.strict_input,
         show_hosts: cli.show_hosts,
+        show_usernames: cli.show_usernames,
         show_ids,
         all_threads: cli.all_threads,
         json: cli.json,

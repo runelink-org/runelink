@@ -10,7 +10,7 @@ use axum::{
     response::IntoResponse,
 };
 use log::debug;
-use runelink_types::{Host, NewUser, UserRef};
+use runelink_types::{Host, NewUser, UserRef, user::UserUpdate};
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug)]
@@ -75,6 +75,26 @@ pub async fn get_associated_hosts(
     )
     .await?;
     Ok((StatusCode::OK, Json(hosts)))
+}
+
+/// PATCH /users/{host}/{name}
+pub async fn update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((host, name)): Path<(Host, String)>,
+    Json(user_update): Json<UserUpdate>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("PATCH /users/{host}/{name}\nuser_update = {user_update:#?}");
+    let user_ref = UserRef::new(name, host);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::users::auth::update(user_ref.clone()),
+    )
+    .await?;
+    let user =
+        ops::users::update(&state, &session, user_ref, user_update).await?;
+    Ok((StatusCode::OK, Json(user)))
 }
 
 /// DELETE /users/{host}/{name}

@@ -35,7 +35,9 @@ pub fn router() -> Router<AppState> {
         .route("/users", get(users::get_all).post(users::create))
         .route(
             "/users/{host}/{name}",
-            get(users::get_by_ref).delete(users::delete),
+            get(users::get_by_ref)
+                .patch(users::update)
+                .delete(users::delete),
         )
         .route(
             "/users/{host}/{name}/hosts",

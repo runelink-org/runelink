@@ -409,6 +409,13 @@ pub(super) async fn handle_federation_update(
                 .await;
         }
 
+        FederationWsUpdate::RemoteUserUpserted(user) => {
+            state
+                .actors
+                .upsert_remote_user(user, Authorization::host())
+                .await?;
+        }
+
         FederationWsUpdate::RemoteUserDeleted { user_ref } => {
             // Removes the record and its memberships, then tells clients.
             state

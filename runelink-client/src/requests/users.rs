@@ -3,12 +3,12 @@ use reqwest::Client;
 use runelink_types::{
     capability::Capability,
     host::Host,
-    user::{NewUser, User, UserRef},
+    user::{NewUser, User, UserRef, UserUpdate},
 };
 
 use crate::error::Result;
 
-use super::{delete_authed, fetch_json, post_json_authed};
+use super::{delete_authed, fetch_json, patch_json_authed, post_json_authed};
 
 pub async fn create(
     client: &Client,
@@ -53,6 +53,25 @@ pub async fn fetch_by_ref(
     );
     info!("fetching user: {url}");
     fetch_json::<User>(client, &url, Capability::UsersRead).await
+}
+
+pub async fn update(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    user_ref: &UserRef,
+    update: &UserUpdate,
+) -> Result<User> {
+    let url = format!("{api_url}/users/{}/{}", user_ref.host, user_ref.name);
+    info!("updating user: {url}");
+    patch_json_authed(
+        client,
+        &url,
+        access_token,
+        update,
+        Capability::UsersUpdate,
+    )
+    .await
 }
 
 pub async fn delete(

@@ -1,7 +1,7 @@
 use runelink_client::requests;
 use runelink_types::{
     server::{ServerId, ServerRef},
-    user::UserRole,
+    user::{UserRole, UserUpdate},
 };
 
 use crate::{
@@ -26,6 +26,8 @@ pub enum UserCommands {
     List(UserListArgs),
     /// Get a user, or your own account's user
     Get(UserGetArgs),
+    /// Edit your account's user
+    Edit(UserEditArgs),
     /// Delete another user on your home host (host admins only)
     Delete(UserDeleteArgs),
 }
@@ -45,6 +47,20 @@ pub struct UserGetArgs {
     /// The user's reference (default: your account)
     #[clap(long, value_name = "NAME@HOST")]
     pub user: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct UserEditArgs {
+    /// The new display name, shown instead of your username
+    #[clap(
+        long,
+        conflicts_with = "clear_display_name",
+        required_unless_present = "clear_display_name"
+    )]
+    pub display_name: Option<String>,
+    /// Remove the display name
+    #[clap(long)]
+    pub clear_display_name: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -92,8 +108,27 @@ pub async fn handle_user_commands(
             };
             ctx.output(&users, || {
                 for user in &users {
-                    println!("{user}");
+                    println!("{}", ctx.user_names().full(user));
                 }
+            })?;
+        }
+
+        UserCommands::Edit(edit_args) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let user = requests::users::update(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &account.user_ref,
+                &UserUpdate {
+                    display_name: Some(edit_args.display_name.clone()),
+                },
+            )
+            .await?;
+            ctx.output(&user, || {
+                println!("Updated user: {}", ctx.user_names().full(&user))
             })?;
         }
 
@@ -161,6 +196,9 @@ pub async fn handle_user_commands(
                     .await?;
             ctx.output(&user, || {
                 println!("User: {}", user.as_ref());
+                if let Some(display_name) = &user.display_name {
+                    println!("Display name: {display_name}");
+                }
                 let role = match user.role {
                     UserRole::User => "user",
                     UserRole::Admin => "admin",

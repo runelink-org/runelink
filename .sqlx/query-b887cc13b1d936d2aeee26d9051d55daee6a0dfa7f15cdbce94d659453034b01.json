@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            name,\n            host AS \"host: Host\",\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at\n        FROM users;\n        ",
+  "query": "\n        SELECT\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at\n        FROM users\n        WHERE name = $1 AND host = $2;\n        ",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "role: UserRole",
         "type_info": {
           "Custom": {
@@ -47,7 +58,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -58,7 +69,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -69,7 +80,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "synced_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,16 +92,20 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text",
+        "Text"
+      ]
     },
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
       false,
       true
     ]
   },
-  "hash": "ecabf2571ae00b58e481ea3da6991af9ae830aeadbd859b57618fd214f9205b7"
+  "hash": "b887cc13b1d936d2aeee26d9051d55daee6a0dfa7f15cdbce94d659453034b01"
 }

@@ -11,7 +11,8 @@ use serde::Serialize;
 use crate::{
     error::CliError,
     util::{
-        format_timestamp, parse_optional_user_ref_input, parse_user_ref_arg,
+        UserNames, format_timestamp, parse_optional_user_ref_input,
+        parse_user_ref_arg,
     },
 };
 
@@ -129,10 +130,11 @@ struct MemberOutput<'a> {
     member: &'a ServerMember,
 }
 
-fn member_label(member: &ServerMember) -> String {
+fn member_label(member: &ServerMember, user_names: UserNames) -> String {
+    let user = user_names.full(&member.user);
     match member.role {
-        ServerRole::Admin => format!("{} - admin", member.user),
-        ServerRole::Member => member.user.to_string(),
+        ServerRole::Admin => format!("{user} - admin"),
+        ServerRole::Member => user,
     }
 }
 
@@ -176,7 +178,7 @@ async fn select_member(
         ));
     }
     let member = select_inline(&members, "Select member", "--user", |m| {
-        member_label(m)
+        member_label(m, ctx.user_names())
     })?
     .ok_or(CliError::Cancellation)?;
     eprintln!();
@@ -245,7 +247,7 @@ pub async fn handle_member_commands(
                 .collect();
             ctx.output(&output, || {
                 for member in &members {
-                    println!("{}", member_label(member));
+                    println!("{}", member_label(member, ctx.user_names()));
                 }
             })?;
         }
@@ -277,7 +279,7 @@ pub async fn handle_member_commands(
                 member: &member,
             };
             ctx.output(&output, || {
-                println!("User: {}", member.user.as_ref());
+                println!("User: {}", ctx.user_names().full(&member.user));
                 let role = match member.role {
                     ServerRole::Admin => "admin",
                     ServerRole::Member => "member",
@@ -382,7 +384,7 @@ pub async fn handle_member_commands(
             ctx.output(&output, || {
                 println!(
                     "Added member to {server_title}: {}",
-                    member_label(&member)
+                    member_label(&member, ctx.user_names())
                 )
             })?;
         }
@@ -452,7 +454,10 @@ pub async fn handle_member_commands(
                 member: &member,
             };
             ctx.output(&output, || {
-                println!("Updated member: {}", member_label(&member))
+                println!(
+                    "Updated member: {}",
+                    member_label(&member, ctx.user_names())
+                )
             })?;
         }
 

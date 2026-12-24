@@ -108,6 +108,7 @@ define_capabilities! {
     UsersDelete => "users.delete",
     UsersEvents => "users.events",
     UsersRead => "users.read",
+    UsersUpdate => "users.update",
 }
 
 impl PartialEq for Capability {

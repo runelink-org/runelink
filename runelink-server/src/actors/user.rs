@@ -1,15 +1,15 @@
-//! The user actor: creating and deleting one user's record. It stops once it
-//! has had nothing to do for a while.
+//! The user actor: changes to one user's record. It stops once it has had
+//! nothing to do for a while.
 //!
 //! A user actor may wait on owner actors, to remove the user's memberships
 //! before the user, but owner actors never wait on user actors.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use runelink_types::{
     channel::TextChannelOwner,
     host::Host,
-    user::{NewUser, User, UserRef},
+    user::{NewUser, User, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use tokio::sync::mpsc;
@@ -37,6 +37,10 @@ pub(super) enum UserOp {
         new_user: NewUser,
         password_hash: Option<String>,
     },
+    /// Change a home user, telling every host that knows them.
+    UpdateHome(UserUpdate),
+    /// Store a remote user as their home host changed them.
+    UpsertRemote(User),
     /// Delete a home user, telling every host that knows them.
     DeleteHome,
     /// Delete the record of a remote user whose home host deleted them.
@@ -141,6 +145,49 @@ async fn execute(
                 .broadcast_update(ClientWsUpdate::UserUpserted(user.clone()))
                 .await;
             Ok(UserOutput::User(user))
+        }
+
+        UserOp::UpdateHome(update) => {
+            // The hosts they are in may not be connected, and those that only
+            // have their messages are told if they are.
+            let mut hosts = queries::memberships::get_remote_hosts_for_user(
+                &*ctx.db_pool,
+                user_ref,
+            )
+            .await?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+            let user =
+                queries::users::update(&ctx.db_pool, user_ref, update).await?;
+            let _ = ctx
+                .client_ws_manager
+                .broadcast_update(ClientWsUpdate::UserUpserted(user.clone()))
+                .await;
+            hosts.extend(ctx.federation_ws_manager.connected_hosts().await);
+            ctx.federation_ws_manager
+                .send_update_to_hosts(
+                    &hosts,
+                    FederationWsUpdate::RemoteUserUpserted(user.clone()),
+                )
+                .await;
+            Ok(UserOutput::User(user))
+        }
+
+        UserOp::UpsertRemote(user) => {
+            // Stored even for a user unknown here, so that a join in flight
+            // with an older copy doesn't bring it back.
+            let mut tx = ctx.db_pool.begin().await?;
+            let stored =
+                queries::users::upsert_remote(&mut tx, &user, NAME_REUSE_DELAY)
+                    .await?;
+            tx.commit().await?;
+            if let Some(user) = stored {
+                let _ = ctx
+                    .client_ws_manager
+                    .broadcast_update(ClientWsUpdate::UserUpserted(user))
+                    .await;
+            }
+            Ok(UserOutput::Done)
         }
 
         UserOp::DeleteHome => {
