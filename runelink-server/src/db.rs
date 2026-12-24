@@ -1,9 +1,15 @@
-use sqlx::{Pool, Postgres, Transaction, postgres::PgPoolOptions};
+use sqlx::{Connection, Pool, Postgres, Transaction, postgres::PgPoolOptions};
 use std::time::Duration;
 
 use crate::config::HostConfig;
 
 pub type DbPool = Pool<Postgres>;
+
+/// How long a pooled connection may be idle before it is checked again. The
+/// database suspends, dropping its connections, only after minutes without
+/// use. A connection used more recently can fail one request if the database
+/// restarts.
+const CHECK_AFTER_IDLE: Duration = Duration::from_secs(30);
 
 /// Begin a read-only transaction whose reads all see one snapshot.
 pub async fn begin_snapshot(
@@ -22,6 +28,16 @@ pub async fn get_pool(config: &HostConfig) -> sqlx::Result<DbPool> {
         // Includes checking idle connections and reconnecting. Allow time for
         // a suspended database to wake up before failing the request.
         .acquire_timeout(Duration::from_secs(15))
+        // Avoids a round trip each time a connection is taken from the pool
+        .test_before_acquire(false)
+        .before_acquire(|connection, meta| {
+            Box::pin(async move {
+                if meta.idle_for > CHECK_AFTER_IDLE {
+                    connection.ping().await?;
+                }
+                Ok(true)
+            })
+        })
         .connect(&config.database_url)
         .await
 }
