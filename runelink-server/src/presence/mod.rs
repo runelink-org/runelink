@@ -203,7 +203,7 @@ impl Presence {
     }
 
     /// A connection with a peer closed. If the peer is still connected
-    /// another way, typing is asked for again, and otherwise its users show
+    /// another way, this host catches it up again, and otherwise its users show
     /// as offline and its typing is forgotten.
     pub fn peer_disconnected(&self, host: Host) {
         self.send(Event::PeerDisconnected(host));
@@ -601,10 +601,7 @@ impl PresenceTask {
                 }
             }
 
-            Event::PeerConnected(host) => {
-                self.typing.resync(&self.state, &host).await;
-                self.peer_connected(&host).await?;
-            }
+            Event::PeerConnected(host) => self.catch_up(&host).await?,
 
             Event::PeerDisconnected(host) => {
                 self.peer_disconnected(&host).await?
@@ -757,11 +754,10 @@ impl PresenceTask {
     /// Shows the statuses a peer kept current as offline once it has no
     /// connection left, until it reconnects.
     async fn peer_disconnected(&mut self, host: &Host) -> ApiResult<()> {
-        // A connection that replaced it keeps statuses current. Typing the
-        // closed one hadn't delivered yet is asked for again.
+        // Another connection remains, but what was queued on the closed one is
+        // lost.
         if self.state.federation_ws_manager.is_connected(host).await {
-            self.typing.resync(&self.state, host).await;
-            return Ok(());
+            return self.catch_up(host).await;
         }
         self.typing.peer_disconnected(&self.state, host).await;
         // Replies to come from it would be older than this.
@@ -1029,10 +1025,11 @@ impl PresenceTask {
             .await;
     }
 
-    /// Brings a peer up to date with this host's statuses once connected,
-    /// including offline ones, since statuses may have changed while they were
-    /// disconnected.
-    async fn peer_connected(&mut self, host: &Host) -> ApiResult<()> {
+    /// Asks a connected peer who is typing, and brings it up to date with this
+    /// host's statuses, including offline ones, since either may have changed
+    /// while they were disconnected or been lost with a connection that closed.
+    async fn catch_up(&mut self, host: &Host) -> ApiResult<()> {
+        self.typing.resync(&self.state, host).await;
         if !self
             .state
             .federation_ws_manager
