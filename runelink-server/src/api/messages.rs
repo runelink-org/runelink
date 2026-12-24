@@ -44,8 +44,7 @@ pub async fn create(
             &state,
             &text_channel_ref,
             &new_message.author,
-        )
-        .await?,
+        ),
     )
     .await?;
     let message = ops::messages::create(

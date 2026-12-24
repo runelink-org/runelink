@@ -260,6 +260,10 @@ struct ActorFacts<'a> {
 }
 
 impl Facts for ActorFacts<'_> {
+    fn owner(&self) -> Option<TextChannelOwner> {
+        Some(self.owner)
+    }
+
     async fn user(&mut self, user_ref: &UserRef) -> ApiResult<Option<User>> {
         queries::users::find_by_ref(&mut *self.conn, user_ref.clone()).await
     }
@@ -562,14 +566,25 @@ async fn begin_checked(
     auth: &Authorization,
 ) -> ApiResult<Transaction<'static, Postgres>> {
     let mut tx = ctx.db_pool.begin().await?;
+    check_auth(ctx, owner, state, auth, &mut tx).await?;
+    Ok(tx)
+}
+
+/// Check an operation's authorization against the owner's current state.
+async fn check_auth(
+    ctx: &ActorCtx,
+    owner: TextChannelOwner,
+    state: &OwnerState,
+    auth: &Authorization,
+    conn: &mut PgConnection,
+) -> ApiResult<()> {
     let mut facts = ActorFacts {
-        conn: &mut tx,
+        conn,
         host: ctx.config.public_host(),
         owner,
         state,
     };
-    auth.check(&ctx.config, &mut facts).await?;
-    Ok(tx)
+    auth.check(&ctx.config, &mut facts).await
 }
 
 type ServerMailbox = OwnerSender<ServerActor>;
@@ -1524,7 +1539,7 @@ mod tests {
         let as_member = || {
             Authorization::for_test_user(
                 f.user_ref.clone(),
-                Requirement::ServerMember(server.to_ref()),
+                Requirement::Poster(f.user_ref.clone()),
             )
         };
         f.actors
@@ -1536,6 +1551,50 @@ mod tests {
             .await
             .unwrap();
 
+        // A member can't post as someone else
+        let someone_else =
+            UserRef::new("someone-else".into(), f.user_ref.host.clone());
+        let impostor = Authorization::for_test_user(
+            f.user_ref.clone(),
+            Requirement::Poster(someone_else),
+        );
+        let result = f
+            .actors
+            .create_message(
+                text_channel_id,
+                f.message("impostor".into()),
+                impostor,
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+
+        // Only members hear that a channel is a forum
+        let forum = f
+            .actors
+            .create_channel(
+                server.id,
+                NewServerChannel {
+                    kind: ServerChannelKind::Forum,
+                    title: "forum".into(),
+                    description: None,
+                    metadata: None,
+                    parent_channel_id: None,
+                },
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let ServerChannelContent::Forum {
+            text_channel_id: forum_text,
+        } = forum.content
+        else {
+            panic!("expected a forum");
+        };
+        let result = f
+            .actors
+            .create_message(forum_text, f.message("post".into()), as_member())
+            .await;
+        assert!(matches!(result, Err(ApiError::BadRequest(_))), "{result:?}");
         f.actors
             .delete_membership(
                 server.id,
@@ -1544,15 +1603,20 @@ mod tests {
             )
             .await
             .unwrap();
-        let result = f
-            .actors
-            .create_message(
-                text_channel_id,
-                f.message("former member".into()),
-                as_member(),
-            )
-            .await;
-        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        for text_channel_id in [text_channel_id, forum_text] {
+            let result = f
+                .actors
+                .create_message(
+                    text_channel_id,
+                    f.message("former member".into()),
+                    as_member(),
+                )
+                .await;
+            assert!(
+                matches!(result, Err(ApiError::AuthError(_))),
+                "{result:?}"
+            );
+        }
 
         f.actors
             .delete_server(server.id, Authorization::host())
@@ -2288,8 +2352,21 @@ mod tests {
             )
             .await;
         assert!(matches!(failed, Err(ApiError::BadRequest(_))));
-        assert!(f.received().is_empty());
         let host = f.user_ref.host.clone();
+        let outsider = UserRef::new("outsider".into(), host.clone());
+        let refused = f
+            .actors
+            .create_message(
+                thread_text,
+                f.message("refused".into()),
+                Authorization::for_test_user(
+                    outsider.clone(),
+                    Requirement::Poster(outsider),
+                ),
+            )
+            .await;
+        assert!(matches!(refused, Err(ApiError::AuthError(_))));
+        assert!(f.received().is_empty());
         let thread =
             queries::threads::get_by_id(&*f.pool, &host, created.thread.id)
                 .await

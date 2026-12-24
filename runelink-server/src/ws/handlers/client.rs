@@ -546,8 +546,7 @@ pub(super) async fn handle_client_request(
                 state,
                 &text_channel_ref,
                 &new_message.author,
-            )
-            .await?;
+            );
             let session = authorize_client(state, conn_id, requirement).await?;
             let message = ops::messages::create(
                 state,
