@@ -15,11 +15,8 @@ const CHECK_AFTER_IDLE: Duration = Duration::from_secs(30);
 pub async fn begin_snapshot(
     pool: &DbPool,
 ) -> sqlx::Result<Transaction<'static, Postgres>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
 }
 
 pub async fn get_pool(config: &HostConfig) -> sqlx::Result<DbPool> {
