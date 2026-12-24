@@ -1,4 +1,4 @@
-.PHONY: migrate help fmt sqlx-prepare check build test verify update lint dev dev-server
+.PHONY: migrate help fmt sqlx-prepare check build test perf-build perf perf-serve verify update lint dev dev-server
 
 # Ensure commands work even when rustup has no default toolchain set.
 # Users can override, e.g. `make check-server TOOLCHAIN=nightly`.
@@ -12,6 +12,8 @@ help:
 	@echo "  check        - Run cargo check on all crates"
 	@echo "  build        - Build all crates"
 	@echo "  test         - Run tests"
+	@echo "  perf         - Compare the host's performance to BASE's"
+	@echo "  perf-serve   - Run seeded hosts to measure the web client with"
 	@echo "  update       - Update the dependency lockfile"
 	@echo "  lint         - Run Clippy on all targets and features"
 	@echo "  verify       - Run formatting and all checks"
@@ -32,6 +34,24 @@ build:
 
 test:
 	$(CARGO) +$(TOOLCHAIN) test $(TEST_ARGS)
+
+perf-build:
+	SQLX_OFFLINE=true $(CARGO) +$(TOOLCHAIN) build --release -p runelink-server -p runelink-perf
+
+# Builds the host at BASE and in this checkout, then compares them on seeded
+# databases of the Postgres server at DATABASE_URL, whose role must be able to
+# create databases. See runelink-perf/README.md.
+BASE ?= origin/main
+perf: perf-build
+	rm -rf target/perf/base && git worktree prune
+	git worktree add --detach target/perf/base $(BASE)
+	cd target/perf/base && SQLX_OFFLINE=true $(CARGO) +$(TOOLCHAIN) build --release -p runelink-server --target-dir $(CURDIR)/target/perf
+	git worktree remove --force target/perf/base
+	target/release/runelink-perf target/perf/release/runelink-server target/release/runelink-server $(PERF_ARGS)
+
+# Keeps seeded hosts running, to measure the web client with.
+perf-serve: perf-build
+	target/release/runelink-perf target/release/runelink-server --serve
 
 verify: fmt sqlx-prepare lint build test
 

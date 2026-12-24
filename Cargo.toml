@@ -2,6 +2,7 @@
 members = [
     "runelink-cli",
     "runelink-client",
+    "runelink-perf",
     "runelink-server",
     "runelink-types",
 ]
