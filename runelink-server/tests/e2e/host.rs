@@ -1,0 +1,150 @@
+use std::{
+    fs::{self, File},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    thread,
+    time::Duration,
+};
+
+use reqwest::Url;
+use runelink_client::requests;
+use runelink_types::Host;
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use tokio::{runtime::Runtime, time};
+use uuid::Uuid;
+
+use crate::TIMEOUT;
+
+/// A `runelink-server` process that runs one host on a free loopback port,
+/// with a new database. Dropping it, even in a panic, stops the process and
+/// deletes the database.
+pub struct TestHost {
+    pub host: Host,
+    database: String,
+    /// Holds the host's config, keys, and log.
+    dir: PathBuf,
+    process: Option<Child>,
+}
+
+impl TestHost {
+    pub async fn start() -> Self {
+        // The port is free again once this listener drops
+        let port = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port();
+        let database = format!("runelink_e2e_{}", Uuid::new_v4().simple());
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&database);
+        // Created first, so that it cleans up if anything below panics
+        let mut host = Self {
+            host: Host::parse(&format!("127.0.0.1:{port}")).unwrap(),
+            database,
+            dir,
+            process: None,
+        };
+        execute(format!("CREATE DATABASE {}", host.database)).await;
+        fs::create_dir_all(&host.dir).unwrap();
+        let mut database_url = postgres_url();
+        database_url.set_path(&host.database);
+        let database_url = database_url.as_str();
+        let key_dir = host.dir.join("keys");
+        fs::write(
+            host.dir.join("config.toml"),
+            format!(
+                "[[hosts]]\n\
+                 public_host = \"127.0.0.1\"\n\
+                 public_port = {port}\n\
+                 bind_host = \"127.0.0.1\"\n\
+                 secure = false\n\
+                 database_url = {database_url:?}\n\
+                 key_dir = {key_dir:?}\n"
+            ),
+        )
+        .unwrap();
+        host.run().await;
+        host
+    }
+
+    /// Runs the host's process, again if it was killed, until it is ready.
+    pub async fn run(&mut self) {
+        assert!(self.process.is_none(), "the host is already running");
+        let log = File::options()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("log"))
+            .unwrap();
+        let process = Command::new(env!("CARGO_BIN_EXE_runelink-server"))
+            .env("RUNELINK_CONFIG", self.dir.join("config.toml"))
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let process = self.process.insert(process);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let api_url = self.host.api_url(false);
+        time::timeout(TIMEOUT, async {
+            while requests::ping(&client, &api_url).await.is_err() {
+                if let Some(status) = process.try_wait().unwrap() {
+                    panic!("the host stopped while starting: {status}");
+                }
+                time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the host didn't start in time");
+    }
+
+    /// Stops the process at once, as a crash would.
+    pub fn kill(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
+    }
+}
+
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        self.kill();
+        if thread::panicking() {
+            let log = fs::read_to_string(self.dir.join("log"));
+            eprintln!("Log of {}:\n{}", self.host, log.unwrap_or_default());
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+        let sql =
+            format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.database);
+        // The test's own runtime can't be blocked on here
+        let dropped = thread::spawn(|| {
+            Runtime::new().unwrap().block_on(execute(sql));
+        })
+        .join();
+        // A second panic would abort before other hosts clean up
+        if !thread::panicking() {
+            dropped.expect("the test database should be dropped");
+        }
+    }
+}
+
+/// The Postgres server that `DATABASE_URL` names, in the environment or
+/// `runelink-server/.env`.
+fn postgres_url() -> Url {
+    dotenvy::var("DATABASE_URL")
+        .expect("set DATABASE_URL to a Postgres server for the test databases")
+        .parse()
+        .expect("DATABASE_URL should be a URL")
+}
+
+async fn execute(sql: String) {
+    time::timeout(TIMEOUT, async {
+        let mut connection = PgConnection::connect(postgres_url().as_str())
+            .await
+            .expect("end-to-end tests need the Postgres at DATABASE_URL");
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("Postgres didn't respond in time");
+}
