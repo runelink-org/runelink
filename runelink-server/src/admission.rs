@@ -4,7 +4,8 @@
 //! Requests from one connection then reach each actor in the order they
 //! arrived, while requests waiting on a peer host's reply never hold up the
 //! requests behind them. Requests to different actors, even a channel's and
-//! its server's, may still run in either order.
+//! its server's, may still run in either order, and a client's reads may run in
+//! any order with its other requests.
 
 use std::cell::Cell;
 
@@ -15,7 +16,8 @@ tokio::task_local! {
 }
 
 /// Wrap a request, returning it along with a future that resolves once the
-/// request is admitted: queued on an actor, sent to a peer host, or finished.
+/// request is admitted: queued on an actor, sent to a peer host, finished, or
+/// a client's read whose user is known.
 pub fn track<F: Future>(
     request: F,
 ) -> (impl Future<Output = F::Output>, impl Future<Output = ()>) {

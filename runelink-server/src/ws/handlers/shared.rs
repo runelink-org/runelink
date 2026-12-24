@@ -2,6 +2,7 @@ use runelink_types::{ClientAccessClaims, UserRef};
 use time::Duration;
 
 use crate::{
+    admission,
     auth::{Principal, Requirement, Session, authorize},
     bearer_auth::{ClientAuth, FederationAuth},
     error::{ApiError, ApiResult},
@@ -23,6 +24,10 @@ pub(super) async fn authorize_client(
                 "Client websocket connection is not authenticated".into(),
             )
         })?;
+    // Only now, since a later request may log in as another user
+    if super::IS_READ.try_get().unwrap_or(false) {
+        admission::admit();
+    }
 
     let claims = ClientAccessClaims::new(
         &user_ref,

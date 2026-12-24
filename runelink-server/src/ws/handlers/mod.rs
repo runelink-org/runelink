@@ -26,6 +26,11 @@ use crate::{
 /// Requests beyond this many in flight on one connection wait for room.
 pub const MAX_IN_FLIGHT_CLIENT_REQUESTS: usize = 32;
 
+tokio::task_local! {
+    /// Whether the current client request only reads.
+    static IS_READ: bool;
+}
+
 /// Dispatch a client websocket message, waiting only until it is admitted.
 /// Requests that change connection state are never admitted early, so they
 /// finish before later requests are read.
@@ -67,6 +72,23 @@ pub async fn handle_client_message(
             log::warn!("Ignoring repeated client capability negotiation");
         }
     }
+}
+
+/// Whether a client's requests of a capability only read resources, apart from
+/// caching them, so they needn't be ordered with its other requests.
+fn is_read(capability: &Capability) -> bool {
+    matches!(
+        capability,
+        Capability::ChannelsRead
+            | Capability::DmChannelsRead
+            | Capability::DmMembershipsRead
+            | Capability::MembershipsRead
+            | Capability::MessagesRead
+            | Capability::ReadPositionsRead
+            | Capability::ServersRead
+            | Capability::ThreadsRead
+            | Capability::UsersRead
+    )
 }
 
 async fn handle_client_request(
@@ -113,7 +135,12 @@ async fn handle_client_request(
             .await;
         return;
     }
-    let result = client::handle_client_request(state, conn_id, request).await;
+    let result = IS_READ
+        .scope(
+            is_read(&capability),
+            client::handle_client_request(state, conn_id, request),
+        )
+        .await;
     match result {
         Ok(reply) => {
             let sent = state
