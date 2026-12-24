@@ -1,0 +1,111 @@
+//! End-to-end tests, which drive real hosts through the client SDK. Run them
+//! with `make test-e2e`.
+
+mod host;
+#[macro_use]
+mod user;
+
+use std::time::Duration;
+
+use runelink_client::ws::{Error, HostErrorKind, Status};
+use runelink_types::{ClientWsConnectionState, ClientWsReply, ClientWsRequest};
+
+use crate::{
+    host::TestHost,
+    user::{PASSWORD, TestUser},
+};
+
+/// The longest to wait for anything a host should do.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn users_sign_up_and_log_in() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+
+    let other_device = TestUser::connect(&host, "alice");
+    let error = other_device.log_in("wrong password").await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Host(error) if error.kind == HostErrorKind::Auth),
+        "{error:?}"
+    );
+    let state = request!(
+        other_device,
+        ClientWsRequest::ConnectionState,
+        ClientWsReply::ConnectionState(state) => state
+    );
+    assert_eq!(state, ClientWsConnectionState::Unauthenticated);
+
+    other_device.log_in(PASSWORD).await.unwrap();
+    let state = request!(
+        other_device,
+        ClientWsRequest::ConnectionState,
+        ClientWsReply::ConnectionState(state) => state
+    );
+    let user_ref = alice.user_ref.clone();
+    assert_eq!(state, ClientWsConnectionState::Authenticated { user_ref });
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_receive_messages() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let mut bob = TestUser::sign_up(&host, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+
+    let message = alice.send(&text_channel, "Hello").await;
+    assert_eq!(message.content.body(), Some("Hello"));
+    assert_eq!(bob.next_message().await, message);
+    assert_eq!(bob.messages(&text_channel).await, [message]);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_on_other_hosts_send_and_receive_messages() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let mut alice = TestUser::sign_up(&host, "alice").await;
+    let mut bob = TestUser::sign_up(&peer, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+
+    let hello = alice.send(&text_channel, "Hello").await;
+    assert_eq!(alice.next_message().await, hello);
+    assert_eq!(bob.next_message().await, hello);
+
+    let reply = bob.send(&text_channel, "Hi").await;
+    assert_eq!(alice.next_message().await, reply);
+    assert_eq!(bob.next_message().await, reply);
+    assert_eq!(bob.messages(&text_channel).await, [reply, hello]);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_reconnect_after_their_home_host_crashes() {
+    let host = TestHost::start().await;
+    let mut peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let mut bob = TestUser::sign_up(&peer, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+
+    peer.kill();
+    bob.wait_for_status(Status::Reconnecting).await;
+    let missed = alice.send(&text_channel, "Are you there?").await;
+
+    // The client reconnects on its own, but each connection has to log in
+    peer.run().await;
+    bob.wait_for_status(Status::Connected).await;
+    bob.log_in(PASSWORD).await.unwrap();
+
+    let message = alice.send(&text_channel, "Welcome back").await;
+    // The missed message may also still arrive, before this one
+    while bob.next_message().await != message {}
+    assert_eq!(bob.messages(&text_channel).await, [message, missed]);
+}

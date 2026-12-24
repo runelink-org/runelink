@@ -1,0 +1,185 @@
+use std::time::Duration;
+
+use runelink_client::ws::{
+    Connection, ConnectionOptions, Error, Status, TransportSecurity,
+};
+use runelink_types::{
+    AuthTokenPasswordRequest, ClientWsReply, ClientWsRequest, ClientWsUpdate,
+    Message, MessagePageQuery, NewMessage, NewServer, NewServerChannel,
+    NewServerMembership, ServerChannel, ServerChannelKind, ServerRef,
+    ServerRole, SignupRequest, TextChannelRef, UserRef,
+};
+use tokio::{sync::mpsc::UnboundedReceiver, time};
+
+use crate::{TIMEOUT, host::TestHost};
+
+pub const PASSWORD: &str = "correct horse battery staple";
+
+/// Sends a request and takes the value out of the reply it expects.
+macro_rules! request {
+    ($user:expr, $request:expr, $reply:pat => $value:expr) => {
+        match $user.request($request).await {
+            Ok($reply) => $value,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    };
+}
+
+/// A user's connection to their home host, through the client SDK.
+pub struct TestUser {
+    pub user_ref: UserRef,
+    connection: Connection,
+    updates: UnboundedReceiver<ClientWsUpdate>,
+}
+
+impl TestUser {
+    /// Creates an account and logs in to it.
+    pub async fn sign_up(host: &TestHost, name: &str) -> Self {
+        let user = Self::connect(host, name);
+        let signup = SignupRequest {
+            name: name.into(),
+            password: PASSWORD.into(),
+        };
+        request!(
+            user,
+            ClientWsRequest::AuthSignup(signup),
+            ClientWsReply::AuthSignup(_) => ()
+        );
+        user.log_in(PASSWORD).await.unwrap();
+        user
+    }
+
+    /// Creates a connection that isn't logged in.
+    pub fn connect(host: &TestHost, name: &str) -> Self {
+        let mut options = ConnectionOptions::host(host.host.clone());
+        options.transport_security = TransportSecurity::InsecureOnly;
+        options.reconnect_initial_delay = Duration::from_millis(100);
+        options.reconnect_max_delay = Duration::from_millis(100);
+        let connection = Connection::new(options).unwrap();
+        Self {
+            user_ref: UserRef::new(name.into(), host.host.clone()),
+            updates: connection.updates(),
+            connection,
+        }
+    }
+
+    pub async fn log_in(&self, password: &str) -> Result<ClientWsReply, Error> {
+        self.request(ClientWsRequest::AuthTokenPassword(
+            AuthTokenPasswordRequest {
+                username: self.user_ref.name.clone(),
+                password: password.into(),
+                scope: None,
+                client_id: None,
+            },
+        ))
+        .await
+    }
+
+    pub async fn request(
+        &self,
+        request: ClientWsRequest,
+    ) -> Result<ClientWsReply, Error> {
+        time::timeout(TIMEOUT, self.connection.request(request))
+            .await
+            .expect("the host didn't reply in time")
+    }
+
+    pub async fn wait_for_status(&self, status: Status) {
+        let mut statuses = self.connection.status_changes();
+        time::timeout(TIMEOUT, async {
+            while statuses.recv().await.unwrap() != status {}
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the client wasn't {status:?} in time"));
+    }
+
+    /// Creates a server on the user's home host, with a text channel.
+    pub async fn create_channel(&self) -> ServerChannel {
+        let new_server = NewServer {
+            title: "Test server".into(),
+            description: None,
+            default_channels: false,
+        };
+        let server = request!(
+            self,
+            ClientWsRequest::ServersCreate {
+                new_server,
+                target_host: None,
+            },
+            ClientWsReply::ServersCreate(server) => server
+        );
+        let new_channel = NewServerChannel {
+            kind: ServerChannelKind::Text,
+            title: "general".into(),
+            description: None,
+            metadata: None,
+            parent_channel_id: None,
+        };
+        request!(
+            self,
+            ClientWsRequest::ChannelsCreate {
+                server_ref: server.to_ref(),
+                new_channel,
+            },
+            ClientWsReply::ChannelsCreate(channel) => channel
+        )
+    }
+
+    pub async fn join(&self, server_ref: ServerRef) {
+        let new_membership = NewServerMembership {
+            user_ref: self.user_ref.clone(),
+            server_ref,
+            role: ServerRole::Member,
+        };
+        request!(
+            self,
+            ClientWsRequest::MembershipsUpsert { new_membership },
+            ClientWsReply::MembershipsUpsert(_) => ()
+        )
+    }
+
+    pub async fn send(&self, channel: &TextChannelRef, body: &str) -> Message {
+        let new_message = NewMessage {
+            author: self.user_ref.clone(),
+            body: body.into(),
+            reply_to: None,
+            metadata: None,
+            idempotency_key: None,
+        };
+        request!(
+            self,
+            ClientWsRequest::MessagesCreate {
+                text_channel_ref: channel.clone(),
+                new_message,
+                mark_read: false,
+            },
+            ClientWsReply::MessagesCreate(message) => message
+        )
+    }
+
+    /// Fetches a text channel's latest messages, newest first.
+    pub async fn messages(&self, channel: &TextChannelRef) -> Vec<Message> {
+        request!(
+            self,
+            ClientWsRequest::MessagesGetByTextChannel {
+                text_channel_ref: channel.clone(),
+                page: MessagePageQuery::default(),
+            },
+            ClientWsReply::MessagesGetByTextChannel(page) => page.messages
+        )
+    }
+
+    /// Waits for the next live message.
+    pub async fn next_message(&mut self) -> Message {
+        time::timeout(TIMEOUT, async {
+            loop {
+                let update = self.updates.recv().await.unwrap();
+                if let ClientWsUpdate::MessageUpserted(message) = update {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("no message arrived in time")
+    }
+}

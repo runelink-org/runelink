@@ -15,6 +15,10 @@ repository = "https://github.com/runelink-org/runelink"
 [profile.dev]
 debug = "line-tables-only"
 
+# Hashing a password takes about a second without optimizations.
+[profile.dev.package.argon2]
+opt-level = 3
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
