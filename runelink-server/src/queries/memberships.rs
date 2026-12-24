@@ -232,6 +232,27 @@ pub async fn get_local_roles(
         .collect())
 }
 
+/// The user's role in a local server, if they are a member.
+pub async fn find_role(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+    user_ref: &UserRef,
+) -> ApiResult<Option<ServerRole>> {
+    let role = sqlx::query_scalar!(
+        r#"
+        SELECT role AS "role: ServerRole"
+        FROM server_users
+        WHERE server_id = $1 AND user_name = $2 AND user_host = $3
+        "#,
+        server_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(role)
+}
+
 /// The local servers a user belongs to.
 pub async fn get_local_server_ids_for_user(
     executor: impl PgExecutor<'_>,

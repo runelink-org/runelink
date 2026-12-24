@@ -5,7 +5,7 @@ use runelink_types::{
     channel::TextChannelOwner,
     dm_channel::{DmChannelRef, DmChannelRole},
     host::Host,
-    server::{ServerMembership, ServerRef, ServerRole},
+    server::{ServerRef, ServerRole},
     user::{User, UserRef},
 };
 
@@ -388,12 +388,11 @@ impl Authorization {
     }
 }
 
-/// Facts read from the database, cached for one request. Only its request's
-/// own user is ever looked up, so one cached user is enough.
+/// Facts read from the database. Only its request's own user is ever looked
+/// up, so one cached user is enough.
 struct DbFacts<'a> {
     state: &'a AppState,
     user: Option<Option<User>>,
-    memberships: Option<Vec<ServerMembership>>,
 }
 
 impl Facts for DbFacts<'_> {
@@ -411,37 +410,24 @@ impl Facts for DbFacts<'_> {
 
     async fn role(
         &mut self,
-        host: &Host,
+        _host: &Host,
         owner: TextChannelOwner,
         user_ref: &UserRef,
     ) -> ApiResult<Option<Role>> {
-        let server_id = match owner {
-            TextChannelOwner::Server(server_id) => server_id,
-            TextChannelOwner::DmChannel(dm_channel_id) => {
-                let role = queries::dm_channels::find_role(
-                    &*self.state.db_pool,
-                    dm_channel_id,
-                    user_ref,
-                )
-                .await?;
-                return Ok(role.map(Role::from));
+        // `check_role` leaves roles on other hosts to them
+        let pool = &*self.state.db_pool;
+        Ok(match owner {
+            TextChannelOwner::Server(server_id) => {
+                queries::memberships::find_role(pool, server_id, user_ref)
+                    .await?
+                    .map(Role::from)
             }
-        };
-        if self.memberships.is_none() {
-            let memberships =
-                queries::memberships::get_by_user(self.state, user_ref.clone())
-                    .await?;
-            self.memberships = Some(memberships);
-        }
-        Ok(self.memberships.as_ref().and_then(|memberships| {
-            memberships
-                .iter()
-                .find(|membership| {
-                    membership.server.id == server_id
-                        && membership.server.host == *host
-                })
-                .map(|membership| membership.role.into())
-        }))
+            TextChannelOwner::DmChannel(dm_channel_id) => {
+                queries::dm_channels::find_role(pool, dm_channel_id, user_ref)
+                    .await?
+                    .map(Role::from)
+            }
+        })
     }
 }
 
@@ -526,11 +512,7 @@ pub async fn authorize(
         user_ref: user_ref.clone(),
         requirement: req,
     };
-    let mut facts = DbFacts {
-        state,
-        user: None,
-        memberships: None,
-    };
+    let mut facts = DbFacts { state, user: None };
     authorization.check(&state.config, &mut facts).await?;
     let cached_user = if user_ref.is_some() {
         facts.user
