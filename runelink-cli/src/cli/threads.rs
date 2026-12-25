@@ -24,6 +24,7 @@ use super::{
     input::{
         is_non_interactive, missing_argument, read_input, unwrap_or_prompt,
     },
+    metadata::read_metadata,
     select::{Choices, Selection, get_channel_selection_with_inputs},
 };
 
@@ -233,12 +234,16 @@ pub async fn create(
             read_input("First message (leave blank for none):\n> ")?
         }
     };
-    if body.is_none() && args.idempotency_key.is_some() {
+    if body.is_none()
+        && (args.idempotency_key.is_some() || args.message_metadata.is_some())
+    {
         return Err(CliError::InvalidArgument(
-            "--idempotency-key is for the first message, so it needs a body."
+            "--idempotency-key and --message-metadata are for the first \
+             message, so they need a body."
                 .into(),
         ));
     }
+    let message_metadata = read_metadata(args.message_metadata.as_deref())?;
     let new_thread = NewServerThread {
         starter_message_id: Some(starter_message_id),
         starter_message: None,
@@ -248,7 +253,7 @@ pub async fn create(
             author: account.user_ref.clone(),
             body,
             reply_to: None,
-            metadata: None,
+            metadata: message_metadata,
             idempotency_key: args.idempotency_key,
         }),
     };
@@ -295,7 +300,7 @@ async fn create_post(
             author: account.user_ref.clone(),
             body,
             reply_to: None,
-            metadata: None,
+            metadata: read_metadata(args.message_metadata.as_deref())?,
             idempotency_key: args.idempotency_key,
         }),
         title: Some(title),
