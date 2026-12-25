@@ -1,5 +1,6 @@
 mod federation;
 
+pub mod apps;
 pub mod bans;
 pub mod channels;
 pub mod dm_channels;

@@ -1,3 +1,8 @@
 https://example.com:7000 {
     reverse_proxy 127.0.0.1:17000
 }
+
+# Only needed for apps that log in to the host, which public_url is set for
+https://example.com {
+    reverse_proxy 127.0.0.1:17000
+}

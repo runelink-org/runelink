@@ -7,6 +7,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use runelink_types::{FederationClaims, Host, PublicJwk};
 use serde::Deserialize;
 use time::{Duration, OffsetDateTime};
+use url::Url;
 
 use crate::{
     error::{ApiError, ApiResult},
@@ -16,7 +17,6 @@ use crate::{
 const CACHE_TTL: Duration = Duration::minutes(10);
 // The issuer is unverified, so what it can make this host store is limited.
 const MAX_CACHED_ISSUERS: usize = 1024;
-const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CachedJwks {
@@ -51,41 +51,18 @@ fn parse_iss_unverified(token: &str) -> ApiResult<String> {
 }
 
 async fn fetch_jwks(state: &AppState, issuer: &Host) -> ApiResult<CachedJwks> {
-    let url = format!(
-        "{}/.well-known/jwks.json",
-        issuer.api_url(state.config.secure)
-    );
     // Only logged, since the issuer is unverified and its response must not
     // reach whoever sent the token.
     let failed = |reason: String| {
         log::warn!("Failed fetching JWKS from {issuer}: {reason}");
         ApiError::AuthError("could not fetch the issuer's signing keys".into())
     };
-    // The HTTP client's resolver checks host names, but not literal IPs.
-    if !state.peer_policy.allows_literal(issuer) {
-        return Err(failed("the peer policy refuses its address".into()));
-    }
-    let mut response = state
-        .http_client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| failed(e.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(failed(status.to_string()));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) =
-        response.chunk().await.map_err(|e| failed(e.to_string()))?
-    {
-        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(failed("the response is too large".into()));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let jwks: JwksResponse =
-        serde_json::from_slice(&body).map_err(|e| failed(e.to_string()))?;
+    let url = format!(
+        "{}/.well-known/jwks.json",
+        issuer.api_url(state.config.secure)
+    );
+    let url = Url::parse(&url).map_err(|e| failed(e.to_string()))?;
+    let jwks: JwksResponse = state.fetch_json(url).await.map_err(failed)?;
 
     let mut keys_by_kid = HashMap::new();
     for key in jwks.keys {

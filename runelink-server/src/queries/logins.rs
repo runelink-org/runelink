@@ -25,7 +25,7 @@ pub async fn insert_password(
         INSERT INTO logins (id, user_name, user_host, kind, password_hash)
         VALUES ($1, $2, $3, 'password', $4)
         RETURNING id AS "id: LoginId", kind AS "kind: LoginKind", name,
-            manager_name, created_at, last_used_at, expires_at
+            manager_name, client_id, created_at, last_used_at, expires_at
         "#,
         LoginId::new() as LoginId,
         user_ref.name,
@@ -73,7 +73,7 @@ pub async fn insert_api_token(
         )
         VALUES ($1, $2, $3, 'api_token', $4, $5, $6)
         RETURNING id AS "id: LoginId", kind AS "kind: LoginKind", name,
-            manager_name, created_at, last_used_at, expires_at
+            manager_name, client_id, created_at, last_used_at, expires_at
         "#,
         LoginId::new() as LoginId,
         user_ref.name,
@@ -85,6 +85,34 @@ pub async fn insert_api_token(
     .fetch_one(pool)
     .await?;
     Ok(login)
+}
+
+/// Connect an app to a user, or update the name of one that already is.
+pub async fn upsert_app(
+    pool: &DbPool,
+    user_ref: &UserRef,
+    client_id: &str,
+    name: &str,
+) -> ApiResult<LoginId> {
+    let login_id = sqlx::query_scalar!(
+        r#"
+        INSERT INTO logins (
+            id, user_name, user_host, kind, name, client_id, last_used_at
+        )
+        VALUES ($1, $2, $3, 'app', $4, $5, NOW())
+        ON CONFLICT (user_name, user_host, client_id) WHERE kind = 'app'
+        DO UPDATE SET name = EXCLUDED.name, last_used_at = NOW()
+        RETURNING id AS "id: LoginId"
+        "#,
+        LoginId::new() as LoginId,
+        user_ref.name,
+        user_ref.host.as_str(),
+        name,
+        client_id,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(login_id)
 }
 
 pub struct PasswordLogin {
@@ -164,7 +192,7 @@ pub async fn get_by_user(
         Login,
         r#"
         SELECT id AS "id: LoginId", kind AS "kind: LoginKind", name,
-            manager_name, created_at, last_used_at, expires_at
+            manager_name, client_id, created_at, last_used_at, expires_at
         FROM logins
         WHERE user_name = $1 AND user_host = $2
             AND (expires_at IS NULL OR expires_at > NOW())
@@ -327,13 +355,15 @@ pub async fn insert_session(
 }
 
 /// Note that the session of a refresh token was used and extend it, returning
-/// its user. Returns None if the token expired or its session was revoked.
+/// its login and user. Returns None if the token expired, its session was
+/// revoked, or it belongs to another app.
 pub async fn extend_session(
     executor: impl PgExecutor<'_>,
     refresh_token: &str,
+    client_id: Option<&str>,
     now: OffsetDateTime,
     expires_at: OffsetDateTime,
-) -> ApiResult<Option<(LoginSessionId, UserRef)>> {
+) -> ApiResult<Option<(LoginSessionId, LoginId, UserRef)>> {
     let session = sqlx::query!(
         r#"
         UPDATE sessions s
@@ -342,18 +372,22 @@ pub async fn extend_session(
         WHERE t.token = $1 AND t.expires_at > $2
             AND s.id = t.session_id AND s.expires_at > $2
             AND l.id = s.login_id
-        RETURNING s.id AS "id: LoginSessionId", l.user_name,
+            AND (l.client_id IS NULL OR l.client_id = $4)
+        RETURNING s.id AS "id: LoginSessionId",
+            s.login_id AS "login_id: LoginId", l.user_name,
             l.user_host AS "user_host: Host"
         "#,
         refresh_token,
         now,
         expires_at,
+        client_id,
     )
     .fetch_optional(executor)
     .await?;
     Ok(session.map(|session| {
         (
             session.id,
+            session.login_id,
             UserRef::new(session.user_name, session.user_host),
         )
     }))
@@ -401,7 +435,9 @@ pub async fn expire_refresh_token_by(
     Ok(())
 }
 
-/// Delete all logins, sessions, and refresh tokens that have expired.
+/// Delete all logins, sessions, and refresh tokens that have expired, and apps
+/// that no longer have a session. Those are given a while to start one, since
+/// they are connected first.
 pub async fn delete_expired(pool: &DbPool) -> ApiResult<()> {
     sqlx::query!("DELETE FROM logins WHERE expires_at <= NOW()")
         .execute(pool)
@@ -412,11 +448,20 @@ pub async fn delete_expired(pool: &DbPool) -> ApiResult<()> {
     sqlx::query!("DELETE FROM refresh_tokens WHERE expires_at <= NOW()")
         .execute(pool)
         .await?;
+    sqlx::query!(
+        r#"
+        DELETE FROM logins l
+        WHERE kind = 'app' AND last_used_at < NOW() - INTERVAL '1 hour'
+            AND NOT EXISTS (SELECT 1 FROM sessions WHERE login_id = l.id)
+        "#,
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
-/// Delete one of a user's API tokens or their password, returning which it was
-/// if it existed. Only linked accounts can lose their password, as their
+/// Delete one of a user's API tokens or apps, or their password, returning which
+/// it was if it existed. Only linked accounts can lose their password, as their
 /// manager can still log in.
 pub async fn delete(
     pool: &DbPool,
@@ -428,7 +473,7 @@ pub async fn delete(
         DELETE FROM logins
         WHERE id = $1 AND user_name = $2 AND user_host = $3
             AND (
-                kind = 'api_token'
+                kind IN ('api_token', 'app')
                 OR kind = 'password' AND EXISTS (
                     SELECT 1 FROM logins
                     WHERE user_name = $2 AND user_host = $3
@@ -565,12 +610,12 @@ mod tests {
             .await
             .unwrap();
         let extend = async |now| {
-            extend_session(&pool, &alice.name, now, now + hour)
+            extend_session(&pool, &alice.name, None, now, now + hour)
                 .await
                 .unwrap()
         };
         assert_eq!(extend(now + hour).await, None);
-        assert_eq!(extend(now).await, Some((live, alice.clone())));
+        assert_eq!(extend(now).await, Some((live, password.id, alice.clone())));
         assert_eq!(
             delete(&pool, &alice, valid.id).await.unwrap(),
             Some(LoginKind::ApiToken)
@@ -579,6 +624,33 @@ mod tests {
         let inactive = find_inactive(&pool, &auths).await.unwrap();
         assert_eq!(inactive.len(), auths.len());
         assert_eq!(extend(now).await, None);
+
+        // Connecting an app again reuses its login, and only the app itself can
+        // refresh its sessions.
+        let app = upsert_app(&pool, &alice, "app-id", "App").await.unwrap();
+        let again = upsert_app(&pool, &alice, "app-id", "New name").await;
+        assert_eq!(again.unwrap(), app);
+        let session =
+            insert_session(&pool, app, "app-id", None, now, now + hour)
+                .await
+                .unwrap();
+        insert_refresh_token(&pool, &alice.name, session, now, now + hour)
+            .await
+            .unwrap();
+        let extend = async |client_id| {
+            extend_session(&pool, &alice.name, client_id, now, now + hour)
+                .await
+                .unwrap()
+        };
+        assert_eq!(extend(None).await, None);
+        assert_eq!(extend(Some("other-app")).await, None);
+        let extended = Some((session, app, alice.clone()));
+        assert_eq!(extend(Some("app-id")).await, extended);
+        assert_eq!(
+            delete(&pool, &alice, app).await.unwrap(),
+            Some(LoginKind::App)
+        );
+        assert!(find_session(&pool, session).await.unwrap().is_none());
 
         for user_ref in [alice, bob] {
             sqlx::query("DELETE FROM users WHERE name = $1")

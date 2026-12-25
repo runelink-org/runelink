@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE sessions s\n        SET last_used_at = $2, expires_at = $3\n        FROM refresh_tokens t, logins l\n        WHERE t.token = $1 AND t.expires_at > $2\n            AND s.id = t.session_id AND s.expires_at > $2\n            AND l.id = s.login_id\n            AND (l.client_id IS NULL OR l.client_id = $4)\n        RETURNING s.id AS \"id: LoginSessionId\",\n            s.login_id AS \"login_id: LoginId\", l.user_name,\n            l.user_host AS \"user_host: Host\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: LoginSessionId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "login_id: LoginId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "login_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "user_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "logins",
+            "name": "user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "user_host: Host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "logins",
+            "name": "user_host"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3a3017d9eda7a29a13f79efabb28b6d8ae6738da9f0148c2c7914d38fbc0980f"
+}

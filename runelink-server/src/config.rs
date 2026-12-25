@@ -8,6 +8,7 @@ use runelink_types::{
     ids::ResourceRef,
 };
 use serde::Deserialize;
+use url::Url;
 
 pub type ConfigResult<T> = std::result::Result<T, ConfigError>;
 
@@ -71,6 +72,11 @@ pub struct HostConfig {
     pub max_group_dm_members: usize,
     /// The most messages a page of a text channel on this host may have.
     pub max_message_page_limit: u32,
+    /// The origin that apps reach this host at, which also names it as an
+    /// OAuth issuer.
+    pub public_url: String,
+    /// The page of a web client where users log in to connect an app.
+    pub login_page: Url,
 }
 
 impl HostConfig {
@@ -123,6 +129,8 @@ impl HostConfig {
             key_dir: PathBuf::new(),
             max_group_dm_members: DEFAULT_MAX_GROUP_DM_MEMBERS,
             max_message_page_limit: DEFAULT_MAX_MESSAGE_PAGE_LIMIT,
+            public_url: "http://localhost:7000".into(),
+            login_page: default_login_page(),
         }
     }
 
@@ -221,6 +229,9 @@ struct RawHostConfig {
     max_group_dm_members: usize,
     #[serde(default = "default_max_message_page_limit")]
     max_message_page_limit: u32,
+    public_url: Option<Url>,
+    #[serde(default = "default_login_page")]
+    login_page: Url,
 }
 
 impl RawHostConfig {
@@ -265,6 +276,23 @@ impl RawHostConfig {
                 reason: "max_message_page_limit must be at least 1".to_string(),
             });
         }
+        let public_url = self.public_url.unwrap_or_else(|| {
+            Url::parse(&host.api_url(self.secure))
+                .expect("hosts have valid API URLs")
+        });
+        // Without a path, or a port that is the scheme's default
+        let public_origin = public_url.origin().ascii_serialization();
+        let is_allowed_scheme = public_url.scheme() == "https"
+            || !self.secure && public_url.scheme() == "http";
+        if !is_allowed_scheme
+            || public_url.as_str() != format!("{public_origin}/")
+        {
+            return Err(invalid(
+                "public_url must be a URL without a path, using HTTPS unless \
+                 the host isn't secure"
+                    .into(),
+            ));
+        }
         let bind_port = self.bind_port.unwrap_or(self.public_port);
         let key_dir = self
             .key_dir
@@ -278,6 +306,8 @@ impl RawHostConfig {
             key_dir,
             max_group_dm_members: self.max_group_dm_members,
             max_message_page_limit: self.max_message_page_limit,
+            public_url: public_origin,
+            login_page: self.login_page,
         })
     }
 }
@@ -296,6 +326,11 @@ const DEFAULT_MAX_MESSAGE_PAGE_LIMIT: u32 = 100;
 
 fn default_max_message_page_limit() -> u32 {
     DEFAULT_MAX_MESSAGE_PAGE_LIMIT
+}
+
+fn default_login_page() -> Url {
+    Url::parse("https://app.runelink.chat/authorize")
+        .expect("the default login page is a valid URL")
 }
 
 fn default_secure() -> bool {
@@ -348,4 +383,42 @@ fn validate_unique_resources(configs: &[HostConfig]) -> ConfigResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_urls_are_origins() {
+        for (port, secure, public_url, expected) in [
+            (7000, true, None, Some("https://a.com:7000")),
+            (443, true, None, Some("https://a.com")),
+            (80, false, None, Some("http://a.com")),
+            (7000, true, Some("https://b.com"), Some("https://b.com")),
+            (
+                7000,
+                true,
+                Some("https://b.com:443/"),
+                Some("https://b.com"),
+            ),
+            (7000, true, Some("https://b.com/a"), None),
+            (7000, true, Some("http://b.com"), None),
+            (7000, false, Some("http://b.com"), Some("http://b.com")),
+        ] {
+            let mut config = format!(
+                "public_host = 'a.com'\npublic_port = {port}\n\
+                 secure = {secure}\ndatabase_url = 'db'\nkey_dir = 'keys'\n"
+            );
+            if let Some(public_url) = public_url {
+                config.push_str(&format!("public_url = '{public_url}'\n"));
+            }
+            let raw: RawHostConfig = toml::from_str(&config).unwrap();
+            let config = raw.resolve(0).ok();
+            assert_eq!(
+                config.as_ref().map(|config| config.public_url.as_str()),
+                expected
+            );
+        }
+    }
 }

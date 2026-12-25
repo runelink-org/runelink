@@ -17,3 +17,9 @@ database_url = "postgres://postgres:postgres@localhost/runelink"
 key_dir = "/home/your-user/.local/share/runelink/keys"
 # max_group_dm_members = 1024
 # max_message_page_limit = 100
+# Apps such as Claude and ChatGPT log in at this URL, which must reach the same
+# address as the host. It defaults to the host itself, but some apps only connect
+# to URLs without a port.
+# public_url = "https://example.com"
+# The page of a web client where users log in to connect an app
+# login_page = "https://app.runelink.chat/authorize"

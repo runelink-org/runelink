@@ -9,6 +9,7 @@ use crate::{
     actors::{ActorCtx, Actors},
     config::HostConfig,
     key_manager::KeyManager,
+    oauth::AuthorizationCodes,
     peer_policy::PeerPolicy,
     state::AppState,
 };
@@ -27,6 +28,7 @@ mod error;
 mod ids;
 mod jwks_resolver;
 mod key_manager;
+mod oauth;
 mod ops;
 mod peer_policy;
 mod presence;
@@ -93,9 +95,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app_state = AppState {
             config: config.clone(),
             db_pool: db_pool.clone(),
-            // Keys are fetched from an issuer's exact API URL, never from
-            // where it redirects or through a proxy, and only at addresses
-            // the peer policy allows. A stalled peer can't hold a request.
+            // Signing keys and app metadata are fetched from their exact
+            // URL, never from where it redirects or through a proxy, and only
+            // at addresses the peer policy allows. A stalled peer can't hold
+            // a request.
             http_client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
@@ -109,6 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
             actors,
             presence,
+            authorization_codes: AuthorizationCodes::default(),
         };
         app_state.federation_ws_manager.set_state(app_state.clone());
         tokio::spawn(presence::run(app_state.clone(), presence_events));

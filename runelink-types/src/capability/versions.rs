@@ -93,9 +93,9 @@ pub mod logins {
     use crate::capability::CapabilityVersion;
 
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 25);
+        CapabilityVersion::new(2026, 12, 26);
     pub const WRITE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 25);
+        CapabilityVersion::new(2026, 12, 26);
 
     pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
     pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
