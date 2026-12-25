@@ -12,6 +12,7 @@ use axum::{
 };
 use tower_http::cors;
 
+mod apps;
 mod auth;
 mod bans;
 mod capabilities;
@@ -21,6 +22,7 @@ mod invites;
 mod logins;
 mod memberships;
 mod messages;
+mod oauth;
 mod read_positions;
 mod servers;
 mod threads;
@@ -50,6 +52,12 @@ pub fn router() -> Router<AppState> {
         // Mount auth router (includes OIDC discovery and auth endpoints)
         .merge(auth::router())
         .route("/.well-known/runelink", get(capabilities::discovery))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::metadata),
+        )
+        .route("/oauth/authorize", get(oauth::authorize))
+        .route("/oauth/token", post(oauth::token))
         // Mount websocket routers
         .route("/ws/client", get(ws::client_ws))
         .route("/ws/federation", get(ws::federation_ws))
@@ -70,6 +78,11 @@ pub fn router() -> Router<AppState> {
             "/linked_accounts/sessions",
             post(logins::log_in_linked_account),
         )
+        .route(
+            "/apps/authorizations/preview",
+            post(apps::preview_authorization),
+        )
+        .route("/apps/authorizations", post(apps::authorize))
         .route("/users", get(users::get_all).post(users::create))
         .route(
             "/users/{host}/{name}",

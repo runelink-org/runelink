@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO logins (\n            id, user_name, user_host, kind, name, client_id, last_used_at\n        )\n        VALUES ($1, $2, $3, 'app', $4, $5, NOW())\n        ON CONFLICT (user_name, user_host, client_id) WHERE kind = 'app'\n        DO UPDATE SET name = EXCLUDED.name, last_used_at = NOW()\n        RETURNING id AS \"id: LoginId\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: LoginId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "logins",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0b3093c9af4a5a7e26acd6495507f81fd7041c12f82b85f84a52f240028fd715"
+}

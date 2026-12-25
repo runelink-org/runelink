@@ -2415,6 +2415,7 @@ dependencies = [
  "toml",
  "tower-http 0.7.1",
  "unicode-properties",
+ "url",
  "uuid",
 ]
 
@@ -3539,6 +3540,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

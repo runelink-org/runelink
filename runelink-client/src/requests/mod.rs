@@ -3,6 +3,7 @@ use runelink_types::capability::CapabilityDiscovery;
 
 use crate::error::Result;
 
+pub mod apps;
 pub mod auth;
 pub mod bans;
 pub mod channels;

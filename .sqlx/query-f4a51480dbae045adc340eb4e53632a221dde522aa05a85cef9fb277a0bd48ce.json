@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO logins (\n            id, user_name, user_host, kind, name, token_hash, expires_at\n        )\n        VALUES ($1, $2, $3, 'api_token', $4, $5, $6)\n        RETURNING id AS \"id: LoginId\", kind AS \"kind: LoginKind\", name,\n            manager_name, created_at, last_used_at, expires_at\n        ",
+  "query": "\n        INSERT INTO logins (\n            id, user_name, user_host, kind, name, token_hash, expires_at\n        )\n        VALUES ($1, $2, $3, 'api_token', $4, $5, $6)\n        RETURNING id AS \"id: LoginId\", kind AS \"kind: LoginKind\", name,\n            manager_name, client_id, created_at, last_used_at, expires_at\n        ",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "client_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "logins",
+            "name": "client_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -96,10 +107,11 @@
       false,
       true,
       true,
+      true,
       false,
       true,
       true
     ]
   },
-  "hash": "fb0500a13def4d0b4fe8a849d5a2fa8383f580403259fc56d18b2ecfe4087299"
+  "hash": "f4a51480dbae045adc340eb4e53632a221dde522aa05a85cef9fb277a0bd48ce"
 }

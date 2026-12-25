@@ -60,7 +60,7 @@ pub async fn create_password(
     .await
 }
 
-/// Delete an API token, or the password of a linked account.
+/// Delete an API token, a connected app, or the password of a linked account.
 pub async fn delete(
     client: &Client,
     api_url: &str,

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM logins l\n        WHERE kind = 'app' AND last_used_at < NOW() - INTERVAL '1 hour'\n            AND NOT EXISTS (SELECT 1 FROM sessions WHERE login_id = l.id)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e09a8243a6de2972cbe265438601524da30571d5556965fa131fa4510d032a23"
+}
