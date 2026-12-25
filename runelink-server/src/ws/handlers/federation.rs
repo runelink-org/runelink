@@ -517,7 +517,7 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::UsersDelete)
         }
 
-        FederationWsRequest::MembershipsUpsert { new_membership } => {
+        FederationWsRequest::MembershipsCreate { new_membership } => {
             let user = new_membership.user.clone();
             if state.config.locality(&user.host).is_local() {
                 return Err(ApiError::BadRequest(
@@ -538,7 +538,7 @@ pub(super) async fn handle_federation_request(
             }
             let new_membership =
                 new_membership.with_host(state.config.public_host().clone());
-            let mut session = authorize_federation(
+            let session = authorize_federation(
                 state,
                 conn_id,
                 delegated_user_ref,
@@ -549,14 +549,38 @@ pub(super) async fn handle_federation_request(
                 ),
             )
             .await?;
-            let membership = ops::memberships::upsert(
+            let membership = ops::memberships::create(
                 state,
-                &mut session,
+                &session,
                 &new_membership,
                 Some(&user),
             )
             .await?;
-            Ok(FederationWsReply::MembershipsUpsert(membership))
+            Ok(FederationWsReply::MembershipsCreate(membership))
+        }
+
+        FederationWsRequest::MembershipsUpdate {
+            server_id,
+            user_ref,
+            membership_update,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::memberships::auth::federated::update(server_ref.clone()),
+            )
+            .await?;
+            let membership = ops::memberships::update(
+                state,
+                &session,
+                &server_ref,
+                user_ref,
+                membership_update,
+            )
+            .await?;
+            Ok(FederationWsReply::MembershipsUpdate(membership))
         }
 
         FederationWsRequest::MembershipsDelete {
@@ -1026,7 +1050,7 @@ pub(super) async fn handle_federation_request(
             ))
         }
 
-        FederationWsRequest::DmMembershipsUpsert {
+        FederationWsRequest::DmMembershipsCreate {
             dm_channel_id,
             user_ref,
             role,
@@ -1040,16 +1064,44 @@ pub(super) async fn handle_federation_request(
                 state,
                 conn_id,
                 delegated_user_ref,
-                ops::dm_channels::auth::federated::upsert(&new_membership),
+                ops::dm_channels::auth::federated::create_membership(
+                    &new_membership,
+                ),
             )
             .await?;
-            let membership = ops::dm_channels::upsert_membership(
+            let membership = ops::dm_channels::create_membership(
                 state,
                 &session,
                 &new_membership,
             )
             .await?;
-            Ok(FederationWsReply::DmMembershipsUpsert(membership))
+            Ok(FederationWsReply::DmMembershipsCreate(membership))
+        }
+
+        FederationWsRequest::DmMembershipsUpdate {
+            dm_channel_id,
+            user_ref,
+            membership_update,
+        } => {
+            let dm_channel_ref = state.config.local_ref(dm_channel_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::dm_channels::auth::federated::update_membership(
+                    dm_channel_ref.clone(),
+                ),
+            )
+            .await?;
+            let membership = ops::dm_channels::update_membership(
+                state,
+                &session,
+                &dm_channel_ref,
+                user_ref,
+                membership_update,
+            )
+            .await?;
+            Ok(FederationWsReply::DmMembershipsUpdate(membership))
         }
 
         FederationWsRequest::DmMembershipsDelete {

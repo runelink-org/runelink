@@ -1,7 +1,7 @@
 use runelink_types::{
     server::{
         FullServerMembership, NewServerMembership, ServerMember,
-        ServerMembership, ServerRef, ServerRole,
+        ServerMembership, ServerMembershipUpdate, ServerRef, ServerRole,
     },
     user::{User, UserRef},
     ws::{FederationWsReply, FederationWsRequest},
@@ -17,10 +17,10 @@ use crate::{
     state::AppState,
 };
 
-/// Create a new membership for a user in a server.
-pub async fn upsert(
+/// Add a user to a server.
+pub async fn create(
     state: &AppState,
-    session: &mut Session,
+    session: &Session,
     new_membership: &NewServerMembership,
     remote_user: Option<&User>,
 ) -> ApiResult<FullServerMembership> {
@@ -28,7 +28,7 @@ pub async fn upsert(
     if let Locality::Remote(host) =
         state.config.locality(&new_membership.server_ref.host)
     {
-        // Home Server should only create memberships for its own users.
+        // A home host only creates memberships for its own users.
         if state
             .config
             .locality(&new_membership.user_ref.host)
@@ -45,11 +45,11 @@ pub async fn upsert(
         return federation::request!(
             state,
             host,
-            Some(&*session),
-            FederationWsRequest::MembershipsUpsert {
+            Some(session),
+            FederationWsRequest::MembershipsCreate {
                 new_membership: new_membership.clone().as_full(user),
             },
-            FederationWsReply::MembershipsUpsert(membership) => membership
+            FederationWsReply::MembershipsCreate(membership) => membership
         );
     }
 
@@ -82,7 +82,7 @@ pub async fn upsert(
     };
     let membership = state
         .actors
-        .upsert_membership(
+        .create_membership(
             new_membership.clone(),
             remote_user,
             session.authorization(),
@@ -92,6 +92,40 @@ pub async fn upsert(
         .presence
         .joined(membership.user.as_ref(), membership.server.to_ref().into());
     Ok(membership)
+}
+
+/// Change a server member's role.
+pub async fn update(
+    state: &AppState,
+    session: &Session,
+    server_ref: &ServerRef,
+    user_ref: UserRef,
+    membership_update: ServerMembershipUpdate,
+) -> ApiResult<FullServerMembership> {
+    match state.config.locality(&server_ref.host) {
+        Locality::Local => {
+            state
+                .actors
+                .update_membership(
+                    server_ref.id,
+                    user_ref,
+                    membership_update,
+                    session.authorization(),
+                )
+                .await
+        }
+        Locality::Remote(host) => federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::MembershipsUpdate {
+                server_id: server_ref.id,
+                user_ref,
+                membership_update,
+            },
+            FederationWsReply::MembershipsUpdate(membership) => membership
+        ),
+    }
 }
 
 /// Get all members of a server (public).
@@ -209,7 +243,7 @@ pub mod auth {
 
     /// Users may join a server themselves as a member. Anything else (adding
     /// another user or granting the admin role) needs a server admin.
-    fn upsert_base(
+    fn create_base(
         new_membership_user: Req,
         server_ref: ServerRef,
         role: ServerRole,
@@ -225,13 +259,17 @@ pub mod auth {
     }
 
     pub fn create(new_membership: &NewServerMembership) -> Req {
-        upsert_base(
+        create_base(
             Req::User(new_membership.user_ref.clone()),
             new_membership.server_ref.clone(),
             new_membership.role,
         )
         .or_admin()
         .client_only()
+    }
+
+    pub fn update(server_ref: ServerRef) -> Req {
+        Req::ServerAdmin(server_ref).or_admin().client_only()
     }
 
     pub fn delete(server_ref: &ServerRef, user_ref: UserRef) -> Req {
@@ -249,8 +287,12 @@ pub mod auth {
             role: ServerRole,
         ) -> Req {
             // Not `Req::User`, which needs the user to exist locally
-            upsert_base(Req::FederatedUser(user_ref), server_ref, role)
+            create_base(Req::FederatedUser(user_ref), server_ref, role)
                 .federated_only()
+        }
+
+        pub fn update(server_ref: ServerRef) -> Req {
+            Req::ServerAdmin(server_ref).federated_only()
         }
 
         pub fn delete(server_ref: ServerRef, user_ref: UserRef) -> Req {
@@ -276,7 +318,7 @@ pub mod auth {
         #[test]
         fn members_may_join_themselves() {
             let server_ref = server_ref();
-            let req = upsert_base(
+            let req = create_base(
                 Req::User(user()),
                 server_ref.clone(),
                 ServerRole::Member,
@@ -294,7 +336,7 @@ pub mod auth {
         #[test]
         fn admin_role_requires_server_admin() {
             let server_ref = server_ref();
-            let req = upsert_base(
+            let req = create_base(
                 Req::User(user()),
                 server_ref.clone(),
                 ServerRole::Admin,

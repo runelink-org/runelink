@@ -65,7 +65,8 @@ fn cached_by(request: &FederationWsRequest) -> &'static [Capability] {
         | FederationWsRequest::ServersDelete { .. } => {
             &[Capability::ServersEvents]
         }
-        FederationWsRequest::MembershipsUpsert { .. }
+        FederationWsRequest::MembershipsCreate { .. }
+        | FederationWsRequest::MembershipsUpdate { .. }
         | FederationWsRequest::MembershipsDelete { .. } => {
             &[Capability::MembershipsEvents]
         }
@@ -77,7 +78,8 @@ fn cached_by(request: &FederationWsRequest) -> &'static [Capability] {
         FederationWsRequest::DmChannelsUpdate { .. } => {
             &[Capability::DmChannelsEvents]
         }
-        FederationWsRequest::DmMembershipsUpsert { .. }
+        FederationWsRequest::DmMembershipsCreate { .. }
+        | FederationWsRequest::DmMembershipsUpdate { .. }
         | FederationWsRequest::DmMembershipsDelete { .. } => {
             &[Capability::DmMembershipsEvents]
         }

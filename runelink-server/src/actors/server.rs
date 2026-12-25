@@ -10,7 +10,7 @@ use runelink_types::{
     message::{Message, MessageId, NewMessage},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
-        ServerRef, ServerRole, ServerUpdate,
+        ServerMembershipUpdate, ServerRef, ServerRole, ServerUpdate,
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
@@ -53,9 +53,13 @@ pub(super) enum ServerOp {
         channel_move: ServerChannelMove,
     },
     DeleteChannel(ServerChannelId),
-    UpsertMembership {
+    CreateMembership {
         new_membership: NewServerMembership,
         remote_user: Option<User>,
+    },
+    UpdateMembership {
+        user_ref: UserRef,
+        update: ServerMembershipUpdate,
     },
     DeleteMembership(UserRef),
     CreateThread {
@@ -268,10 +272,16 @@ async fn apply(
             Ok(outcome)
         }
 
-        ServerOp::UpsertMembership {
+        ServerOp::CreateMembership {
             new_membership,
             remote_user,
         } => {
+            let user_ref = new_membership.user_ref.clone();
+            if state.members.contains_key(&user_ref) {
+                return Err(ApiError::Conflict(format!(
+                    "{user_ref} is already a member of the server"
+                )));
+            }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(
                     &mut *conn,
@@ -280,23 +290,10 @@ async fn apply(
                 )
                 .await?;
             }
-            let user_ref = new_membership.user_ref.clone();
-            let joined = !state.members.contains_key(&user_ref);
-            let membership =
-                upsert_membership(ctx, conn, &new_membership).await?;
-            let change = Change::AddMember(
-                membership.user.as_ref(),
-                membership.role.into(),
-            );
-            let outcome = Outcome::new(
-                ServerOutput::Membership(Box::new(membership.clone())),
-                membership_upserted(membership),
-            )
-            .with_change(change);
-            if !joined {
-                return Ok(outcome);
-            }
-            outcome
+            queries::memberships::insert_local(&mut *conn, &new_membership)
+                .await?;
+            membership_outcome(ctx, conn, server_id, &user_ref)
+                .await?
                 .with_seeded_read_positions(
                     ctx,
                     conn,
@@ -304,6 +301,17 @@ async fn apply(
                     user_ref,
                 )
                 .await
+        }
+
+        ServerOp::UpdateMembership { user_ref, update } => {
+            queries::memberships::update_local(
+                &mut *conn,
+                server_id,
+                &user_ref,
+                update.role,
+            )
+            .await?;
+            membership_outcome(ctx, conn, server_id, &user_ref).await
         }
 
         ServerOp::DeleteMembership(user_ref) => {
@@ -699,7 +707,9 @@ async fn create(
         server_ref: server.to_ref(),
         role: ServerRole::Admin,
     };
-    let membership = upsert_membership(ctx, conn, &new_membership).await?;
+    queries::memberships::insert_local(&mut *conn, &new_membership).await?;
+    let membership =
+        get_membership(ctx, conn, server_id, &new_membership.user_ref).await?;
     // The creator hears about the server before their membership.
     let mut updates = vec![
         server_upserted(server.clone()),
@@ -736,28 +746,37 @@ async fn create(
     })
 }
 
-async fn upsert_membership(
+/// The outcome of adding a member or changing their role.
+async fn membership_outcome(
     ctx: &ActorCtx,
     conn: &mut PgConnection,
-    new_membership: &NewServerMembership,
+    server_id: ServerId,
+    user_ref: &UserRef,
+) -> ApiResult<Outcome<ServerOutput>> {
+    let membership = get_membership(ctx, conn, server_id, user_ref).await?;
+    let change = Change::AddMember(user_ref.clone(), membership.role.into());
+    Ok(Outcome::new(
+        ServerOutput::Membership(Box::new(membership.clone())),
+        membership_upserted(membership),
+    )
+    .with_change(change))
+}
+
+async fn get_membership(
+    ctx: &ActorCtx,
+    conn: &mut PgConnection,
+    server_id: ServerId,
+    user_ref: &UserRef,
 ) -> ApiResult<FullServerMembership> {
-    let member =
-        queries::memberships::upsert_local(conn, new_membership).await?;
+    let user = queries::users::get_by_ref(&mut *conn, user_ref.clone()).await?;
     let membership = queries::memberships::get_local_by_user_and_server(
         &mut *conn,
         &ctx.config,
-        new_membership.server_ref.id,
-        new_membership.user_ref.clone(),
+        server_id,
+        user_ref.clone(),
     )
     .await?;
-    Ok(FullServerMembership {
-        server: membership.server,
-        user: member.user,
-        role: membership.role,
-        joined_at: membership.joined_at,
-        updated_at: membership.updated_at,
-        synced_at: membership.synced_at,
-    })
+    Ok(membership.as_full(user))
 }
 
 fn server_upserted(server: Server) -> Update {

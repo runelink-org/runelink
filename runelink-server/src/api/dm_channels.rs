@@ -6,8 +6,8 @@ use axum::{
 use log::debug;
 use runelink_types::{
     dm_channel::{
-        DmChannelId, DmChannelRef, DmChannelUpdate, NewDmChannel,
-        NewDmChannelMembership,
+        DmChannelId, DmChannelMembershipUpdate, DmChannelRef, DmChannelUpdate,
+        NewDmChannel, NewDmChannelMembership,
     },
     host::Host,
     user::UserRef,
@@ -136,7 +136,7 @@ pub async fn get_members(
 }
 
 /// POST /dm_channels/{host}/{id}/users
-pub async fn upsert_membership(
+pub async fn create_membership(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(dm_channel_ref): Path<DmChannelRef>,
@@ -151,12 +151,38 @@ pub async fn upsert_membership(
     let session = authorize_client(
         &state,
         &headers,
-        ops::dm_channels::auth::upsert(&new_membership),
+        ops::dm_channels::auth::create_membership(&new_membership),
     )
     .await?;
     let membership =
-        ops::dm_channels::upsert_membership(&state, &session, &new_membership)
+        ops::dm_channels::create_membership(&state, &session, &new_membership)
             .await?;
+    Ok((StatusCode::CREATED, Json(membership)))
+}
+
+/// PATCH /dm_channels/{host}/{id}/users/{user_host}/{name}
+pub async fn update_membership(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((host, id, user_host, name)): Path<(Host, DmChannelId, Host, String)>,
+    Json(membership_update): Json<DmChannelMembershipUpdate>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("PATCH /dm_channels/{host}/{id}/users/{user_host}/{name}");
+    let dm_channel_ref = DmChannelRef::new(host, id);
+    let session = authorize_client(
+        &state,
+        &headers,
+        ops::dm_channels::auth::update_membership(dm_channel_ref.clone()),
+    )
+    .await?;
+    let membership = ops::dm_channels::update_membership(
+        &state,
+        &session,
+        &dm_channel_ref,
+        UserRef::new(name, user_host),
+        membership_update,
+    )
+    .await?;
     Ok((StatusCode::OK, Json(membership)))
 }
 

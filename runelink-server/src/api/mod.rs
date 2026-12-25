@@ -98,11 +98,12 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/dm_channels/{host}/{id}/users",
-            get(dm_channels::get_members).post(dm_channels::upsert_membership),
+            get(dm_channels::get_members).post(dm_channels::create_membership),
         )
         .route(
             "/dm_channels/{host}/{id}/users/{user_host}/{name}",
-            axum::routing::delete(dm_channels::delete_membership),
+            axum::routing::patch(dm_channels::update_membership)
+                .delete(dm_channels::delete_membership),
         )
         .route("/servers", get(servers::get_all).post(servers::create))
         .route(
@@ -127,6 +128,7 @@ pub fn router() -> Router<AppState> {
         .route(
             "/servers/{host}/{id}/users/{user_host}/{name}",
             get(memberships::get_by_user_and_server)
+                .patch(memberships::update)
                 .delete(memberships::delete),
         )
         .route_layer(middleware::from_fn(capabilities::require_capability))

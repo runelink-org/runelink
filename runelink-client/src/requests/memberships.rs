@@ -3,14 +3,15 @@ use reqwest::Client;
 use runelink_types::{
     capability::Capability,
     server::{
-        FullServerMembership, NewServerMembership, ServerMembership, ServerRef,
+        FullServerMembership, NewServerMembership, ServerMembership,
+        ServerMembershipUpdate, ServerRef,
     },
     user::UserRef,
 };
 
 use crate::error::Result;
 
-use super::{delete_authed, fetch_json, post_json_authed};
+use super::{delete_authed, fetch_json, patch_json_authed, post_json_authed};
 
 pub async fn fetch_by_user(
     client: &Client,
@@ -85,6 +86,29 @@ pub async fn create(
         &url,
         access_token,
         new_membership,
+        Capability::MembershipsWrite,
+    )
+    .await
+}
+
+pub async fn update(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    server_ref: &ServerRef,
+    user_ref: &UserRef,
+    membership_update: &ServerMembershipUpdate,
+) -> Result<FullServerMembership> {
+    let url = format!(
+        "{api_url}/servers/{}/{}/users/{}/{}",
+        server_ref.host, server_ref.id, user_ref.host, user_ref.name
+    );
+    info!("updating server membership: {url}");
+    patch_json_authed(
+        client,
+        &url,
+        access_token,
+        membership_update,
         Capability::MembershipsWrite,
     )
     .await

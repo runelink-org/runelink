@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO dm_channel_members (\n            dm_channel_id, user_name, user_host, role, created_at, updated_at\n        )\n        VALUES ($1, $2, $3, $4, $5, $5)\n        ON CONFLICT (dm_channel_id, user_name, user_host) DO UPDATE\n            SET role = EXCLUDED.role\n        ",
+  "query": "\n        INSERT INTO dm_channel_members (\n            dm_channel_id, user_name, user_host, role, created_at, updated_at\n        )\n        VALUES ($1, $2, $3, $4, $5, $5)\n        ",
   "describe": {
     "columns": [],
     "parameters": {
@@ -24,5 +24,5 @@
     },
     "nullable": []
   },
-  "hash": "7776a42518430b5e9a39e5f898330f638a9c1a40cdd50c735efbfc12de1b41b1"
+  "hash": "37c4a7e370b903a91a0a16b9d803a6fc8c702676df62189b51c038ecddcf0ce8"
 }

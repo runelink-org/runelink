@@ -118,8 +118,8 @@ pub async fn measure(
     };
     request!(
         alice,
-        ClientWsRequest::MembershipsUpsert { new_membership },
-        ClientWsReply::MembershipsUpsert(_) => ()
+        ClientWsRequest::MembershipsCreate { new_membership },
+        ClientWsReply::MembershipsCreate(_) => ()
     );
     let peer_server = server_with_channels(alice, peer_server_ref).await?;
     let peer_channel = text_channel(&peer_server, 0)?;

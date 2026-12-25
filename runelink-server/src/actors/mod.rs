@@ -46,14 +46,14 @@ use runelink_types::{
         ServerChannelUpdate, TextChannelId, TextChannelOwner,
     },
     dm_channel::{
-        DmChannel, DmChannelId, DmChannelRole, DmChannelUpdate,
-        FullDmChannelMembership,
+        DmChannel, DmChannelId, DmChannelMembershipUpdate, DmChannelRole,
+        DmChannelUpdate, FullDmChannelMembership,
     },
     host::Host,
     message::{Message, MessageId, MessageUpdate, NewMessage},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
-        ServerUpdate,
+        ServerMembershipUpdate, ServerUpdate,
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
@@ -796,19 +796,33 @@ impl Actors {
         }
     }
 
-    /// Add a member or change their role. A remote user's record is stored
-    /// along with the membership.
-    pub async fn upsert_membership(
+    /// Add a member. A remote user's record is stored along with the
+    /// membership.
+    pub async fn create_membership(
         &self,
         new_membership: NewServerMembership,
         remote_user: Option<User>,
         auth: Authorization,
     ) -> ApiResult<FullServerMembership> {
         let server_id = new_membership.server_ref.id;
-        let op = ServerOp::UpsertMembership {
+        let op = ServerOp::CreateMembership {
             new_membership,
             remote_user,
         };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Membership(membership) => Ok(*membership),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn update_membership(
+        &self,
+        server_id: ServerId,
+        user_ref: UserRef,
+        update: ServerMembershipUpdate,
+        auth: Authorization,
+    ) -> ApiResult<FullServerMembership> {
+        let op = ServerOp::UpdateMembership { user_ref, update };
         match self.server_op(server_id, op, auth).await? {
             ServerOutput::Membership(membership) => Ok(*membership),
             output => Err(unexpected(output)),
@@ -865,9 +879,9 @@ impl Actors {
         }
     }
 
-    /// Add a member to a DM channel or change their role. A remote user's
-    /// record is stored along with the membership.
-    pub async fn upsert_dm_membership(
+    /// Add a member to a DM channel. A remote user's record is stored along
+    /// with the membership.
+    pub async fn create_dm_membership(
         &self,
         dm_channel_id: DmChannelId,
         user_ref: UserRef,
@@ -875,11 +889,42 @@ impl Actors {
         remote_user: Option<User>,
         auth: Authorization,
     ) -> ApiResult<FullDmChannelMembership> {
-        let op = DmChannelOp::UpsertMember {
+        let op = DmChannelOp::CreateMember {
             user_ref,
             role,
             remote_user,
         };
+        match self.dm_channel_op(dm_channel_id, op, auth).await? {
+            DmChannelOutput::Membership(membership) => Ok(*membership),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Correct what a user's home host cached for them, after adding them to a
+    /// DM channel failed.
+    pub async fn settle_dm_membership(
+        &self,
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+    ) -> ApiResult<()> {
+        let op = DmChannelOp::SettleMember(user_ref);
+        match self
+            .dm_channel_op(dm_channel_id, op, Authorization::host())
+            .await?
+        {
+            DmChannelOutput::Done => Ok(()),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn update_dm_membership(
+        &self,
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+        update: DmChannelMembershipUpdate,
+        auth: Authorization,
+    ) -> ApiResult<FullDmChannelMembership> {
+        let op = DmChannelOp::UpdateMember { user_ref, update };
         match self.dm_channel_op(dm_channel_id, op, auth).await? {
             DmChannelOutput::Membership(membership) => Ok(*membership),
             output => Err(unexpected(output)),
@@ -1780,7 +1825,7 @@ mod tests {
             role,
         };
         f.actors
-            .upsert_membership(
+            .create_membership(
                 join(ServerRole::Member),
                 None,
                 Authorization::host(),
@@ -1818,18 +1863,43 @@ mod tests {
             "{received:#?}"
         );
         // A role change isn't a new start.
-        f.actors
-            .upsert_membership(
-                join(ServerRole::Admin),
-                None,
+        let actors = f.actors.clone();
+        let update = |user_ref: &UserRef, role| {
+            actors.update_membership(
+                server.id,
+                user_ref.clone(),
+                ServerMembershipUpdate { role },
                 Authorization::host(),
             )
-            .await
-            .unwrap();
+        };
+        let updated = update(&f.user_ref, ServerRole::Admin).await.unwrap();
+        assert_eq!(updated.role, ServerRole::Admin);
         assert!(matches!(
             f.received().as_slice(),
             [ClientWsUpdate::MembershipUpserted(_)]
         ));
+
+        // Joining again keeps the role, and changing the role of someone who
+        // isn't a member doesn't add them.
+        let result = f
+            .actors
+            .create_membership(
+                join(ServerRole::Member),
+                None,
+                Authorization::host(),
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::Conflict(_))), "{result:?}");
+        assert_eq!(
+            queries::memberships::find_role(&*f.pool, server.id, &f.user_ref)
+                .await
+                .unwrap(),
+            Some(ServerRole::Admin)
+        );
+        let outsider = UserRef::new("outsider".into(), f.user_ref.host.clone());
+        let result = update(&outsider, ServerRole::Member).await;
+        assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
+        assert!(f.received().is_empty());
 
         f.actors
             .delete_server(server.id, Authorization::host())
@@ -2076,19 +2146,6 @@ mod tests {
                 Requirement::DmChannelMember(dm_channel.to_ref()),
             )
         };
-        // A role that is already so needs no admin.
-        let membership = f
-            .actors
-            .upsert_dm_membership(
-                dm_channel.id,
-                f.user_ref.clone(),
-                DmChannelRole::Admin,
-                None,
-                as_member(&other),
-            )
-            .await
-            .unwrap();
-        assert_eq!(membership.role, DmChannelRole::Admin);
         let message = f
             .actors
             .create_message(
@@ -2152,7 +2209,6 @@ mod tests {
             f.received().as_slice(),
             [
                 ClientWsUpdate::DmChannelUpserted(_),
-                ClientWsUpdate::DmMembershipUpserted(_),
                 ClientWsUpdate::MessageUpserted(_),
                 ClientWsUpdate::DmMembershipDeleted { .. },
                 ClientWsUpdate::DmMembershipUpserted(membership),
@@ -2195,7 +2251,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
-    async fn group_dm_channel_upserts_check_roles_and_the_member_limit() {
+    async fn group_dm_channel_memberships_check_roles_and_the_member_limit() {
         let f = fixture().await;
         let [ben, cat, dan] = [
             f.other_user("ben").await,
@@ -2225,46 +2281,44 @@ mod tests {
             )
             .await
             .unwrap();
-        let upsert = |user_ref: &UserRef, role, auth| {
-            f.actors.upsert_dm_membership(
+        let add = |user_ref: &UserRef, added_by: &UserRef| {
+            f.actors.create_dm_membership(
                 dm_channel.id,
                 user_ref.clone(),
-                role,
+                DmChannelRole::Member,
                 None,
-                auth,
+                Authorization::for_test_user(
+                    added_by.clone(),
+                    Requirement::DmChannelMember(dm_channel.to_ref()),
+                ),
             )
         };
-        let as_member = |user_ref: &UserRef| {
-            Authorization::for_test_user(
+        let update = |user_ref: &UserRef, role, updated_by: &UserRef| {
+            f.actors.update_dm_membership(
+                dm_channel.id,
                 user_ref.clone(),
-                Requirement::DmChannelMember(dm_channel.to_ref()),
+                DmChannelMembershipUpdate { role },
+                Authorization::for_test_user(
+                    updated_by.clone(),
+                    Requirement::DmChannelAdmin(dm_channel.to_ref()),
+                ),
             )
         };
-
-        // Members change no roles, not even their own.
-        for (user_ref, role) in [
-            (&f.user_ref, DmChannelRole::Member),
-            (&ben, DmChannelRole::Admin),
-        ] {
-            let result = upsert(user_ref, role, as_member(&ben)).await;
-            assert!(
-                matches!(result, Err(ApiError::AuthError(_))),
-                "{result:?}"
-            );
-        }
 
         // The only admin can't be demoted, not even by themselves.
         let result =
-            upsert(&f.user_ref, DmChannelRole::Member, as_member(&f.user_ref))
-                .await;
+            update(&f.user_ref, DmChannelRole::Member, &f.user_ref).await;
         assert!(matches!(result, Err(ApiError::BadRequest(_))), "{result:?}");
 
         // Members add members, up to the host's limit.
-        upsert(&cat, DmChannelRole::Member, as_member(&ben))
-            .await
-            .unwrap();
-        let result = upsert(&dan, DmChannelRole::Member, as_member(&ben)).await;
+        add(&cat, &ben).await.unwrap();
+        let result = add(&f.user_ref, &ben).await;
+        assert!(matches!(result, Err(ApiError::Conflict(_))), "{result:?}");
+        let result = add(&dan, &ben).await;
         assert!(matches!(result, Err(ApiError::BadRequest(_))), "{result:?}");
+        // Changing the role of someone who isn't a member doesn't add them.
+        let result = update(&dan, DmChannelRole::Member, &f.user_ref).await;
+        assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
 
         queries::dm_channels::delete(&*f.pool, dm_channel.id)
             .await
@@ -2272,6 +2326,78 @@ mod tests {
         for user_ref in [&ben, &cat, &dan] {
             f.cleanup_user(user_ref).await;
         }
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn settling_a_dm_membership_tells_the_user_whether_they_have_one() {
+        let mut f = fixture().await;
+        let other = f.other_user("other").await;
+        let now = crate::db::now();
+        let dm_channel = DmChannel {
+            id: DmChannelId::new(),
+            host: f.user_ref.host.clone(),
+            content: runelink_types::dm_channel::DmChannelContent::Group {
+                title: None,
+            },
+            text_channel_id: TextChannelId::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        f.actors
+            .create_dm_channel(
+                dm_channel.clone(),
+                vec![
+                    (f.user_ref.clone(), DmChannelRole::Admin),
+                    (other.clone(), DmChannelRole::Member),
+                ],
+                Vec::new(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.received();
+
+        // Newer than what their home host may have cached, and sent to no
+        // other member.
+        for user_ref in [&f.user_ref, &other] {
+            f.actors
+                .settle_dm_membership(dm_channel.id, user_ref.clone())
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            f.received().as_slice(),
+            [ClientWsUpdate::DmMembershipUpserted(membership)]
+                if membership.user.as_ref() == f.user_ref
+                    && membership.role == DmChannelRole::Admin
+                    && membership.updated_at > now
+        ));
+
+        f.actors
+            .delete_dm_membership(
+                dm_channel.id,
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.received();
+        f.actors
+            .settle_dm_membership(dm_channel.id, f.user_ref.clone())
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.received().as_slice(),
+            [ClientWsUpdate::DmMembershipDeleted { user_ref, .. }]
+                if *user_ref == f.user_ref
+        ));
+
+        queries::dm_channels::delete(&*f.pool, dm_channel.id)
+            .await
+            .unwrap();
+        f.cleanup_user(&other).await;
         f.cleanup().await;
     }
 

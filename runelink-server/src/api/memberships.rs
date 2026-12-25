@@ -6,7 +6,9 @@ use axum::{
 use log::debug;
 use runelink_types::{
     host::Host,
-    server::{NewServerMembership, ServerId, ServerRef},
+    server::{
+        NewServerMembership, ServerId, ServerMembershipUpdate, ServerRef,
+    },
     user::UserRef,
 };
 
@@ -59,14 +61,14 @@ pub async fn create(
             "Server in path does not match server in membership".into(),
         ));
     }
-    let mut session = authorize(
+    let session = authorize(
         &state,
         Principal::from_client_headers(&headers, &state)?,
         ops::memberships::auth::create(&new_membership),
     )
     .await?;
     let membership =
-        ops::memberships::upsert(&state, &mut session, &new_membership, None)
+        ops::memberships::create(&state, &session, &new_membership, None)
             .await?;
     Ok((StatusCode::CREATED, Json(membership)))
 }
@@ -80,6 +82,32 @@ pub async fn get_by_user(
     let user_ref = UserRef::new(name, host);
     let memberships = ops::memberships::get_by_user(&state, user_ref).await?;
     Ok((StatusCode::OK, Json(memberships)))
+}
+
+/// PATCH /servers/{host}/{id}/users/{user_host}/{name}
+pub async fn update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((host, id, user_host, name)): Path<(Host, ServerId, Host, String)>,
+    Json(membership_update): Json<ServerMembershipUpdate>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("PATCH /servers/{host}/{id}/users/{user_host}/{name}");
+    let server_ref = ServerRef::new(host, id);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::memberships::auth::update(server_ref.clone()),
+    )
+    .await?;
+    let membership = ops::memberships::update(
+        &state,
+        &session,
+        &server_ref,
+        UserRef::new(name, user_host),
+        membership_update,
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(membership)))
 }
 
 /// DELETE /servers/{host}/{id}/users/{user_host}/{name}

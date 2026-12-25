@@ -2,8 +2,8 @@ use runelink_client::requests;
 use runelink_types::{
     dm_channel::{
         DmChannel, DmChannelContent, DmChannelId, DmChannelMember,
-        DmChannelMembership, DmChannelRef, DmChannelRole, DmChannelUpdate,
-        NewDmChannel, NewDmChannelMembership,
+        DmChannelMembership, DmChannelMembershipUpdate, DmChannelRef,
+        DmChannelRole, DmChannelUpdate, NewDmChannel, NewDmChannelMembership,
     },
     user::UserRef,
 };
@@ -613,28 +613,6 @@ fn resolve_member<'a>(
     }
 }
 
-async fn upsert_member(
-    ctx: &mut CliContext<'_>,
-    dm_channel_ref: &DmChannelRef,
-    user_ref: UserRef,
-    role: DmChannelRole,
-) -> Result<DmChannelMember, CliError> {
-    let api_url = ctx.home_api_url().await?;
-    let access_token = ctx.get_access_token().await?;
-    let membership = requests::dm_channels::upsert_membership(
-        ctx.client,
-        &api_url,
-        &access_token,
-        &NewDmChannelMembership {
-            dm_channel_ref: dm_channel_ref.clone(),
-            user_ref,
-            role,
-        },
-    )
-    .await?;
-    Ok(DmChannelMember::from(membership))
-}
-
 async fn handle_member_commands(
     ctx: &mut CliContext<'_>,
     command: &DmMemberCommands,
@@ -713,24 +691,20 @@ async fn handle_member_commands(
                 parse_user_ref_arg(&add_args.user, ctx.strict_input)?;
             let dm_channel_ref =
                 resolve_dm_channel_ref(ctx, &add_args.dm_channel, true).await?;
-            // The same request changes a member's role
-            let members = fetch_members(ctx, &dm_channel_ref).await?;
-            if members
-                .iter()
-                .any(|member| member.user.as_ref() == user_ref)
-            {
-                return Err(CliError::NoActionPossible(format!(
-                    "{user_ref} is already a member. Use `rune dm member \
-                     edit` to change their role."
-                )));
-            }
-            let member = upsert_member(
-                ctx,
-                &dm_channel_ref,
-                user_ref,
-                add_args.role.into(),
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let membership = requests::dm_channels::create_membership(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &NewDmChannelMembership {
+                    dm_channel_ref: dm_channel_ref.clone(),
+                    user_ref,
+                    role: add_args.role.into(),
+                },
             )
             .await?;
+            let member = DmChannelMember::from(membership);
             let output = MemberOutput {
                 dm_channel_ref: &dm_channel_ref,
                 member: &member,
@@ -752,8 +726,7 @@ async fn handle_member_commands(
             let dm_channel_ref =
                 resolve_dm_channel_ref(ctx, &edit_args.member.dm_channel, true)
                     .await?;
-            // Fetched first so that editing a non-member fails instead of
-            // adding them, and for the current role
+            // Fetched for the member's current role
             let members = fetch_members(ctx, &dm_channel_ref).await?;
             let member =
                 resolve_member(&members, user_ref.as_ref(), ctx.user_names())?;
@@ -802,8 +775,18 @@ async fn handle_member_commands(
                     "DM channel",
                 )?;
             }
-            let member =
-                upsert_member(ctx, &dm_channel_ref, user_ref, role).await?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let membership = requests::dm_channels::update_membership(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &dm_channel_ref,
+                &user_ref,
+                &DmChannelMembershipUpdate { role },
+            )
+            .await?;
+            let member = DmChannelMember::from(membership);
             let output = MemberOutput {
                 dm_channel_ref: &dm_channel_ref,
                 member: &member,

@@ -18,9 +18,9 @@ use runelink_types::{
     channel::TextChannelId,
     dm_channel::{
         DmChannel, DmChannelContent, DmChannelId, DmChannelKind,
-        DmChannelMember, DmChannelMembership, DmChannelRef, DmChannelRole,
-        DmChannelUpdate, FullDmChannelMembership, NewDmChannel,
-        NewDmChannelMembership,
+        DmChannelMember, DmChannelMembership, DmChannelMembershipUpdate,
+        DmChannelRef, DmChannelRole, DmChannelUpdate, FullDmChannelMembership,
+        NewDmChannel, NewDmChannelMembership,
     },
     host::Host,
     user::{User, UserRef},
@@ -410,8 +410,8 @@ pub async fn get_members(
     }
 }
 
-/// Add a member to a group DM channel, or change a member's role.
-pub async fn upsert_membership(
+/// Add a member to a group DM channel.
+pub async fn create_membership(
     state: &AppState,
     session: &Session,
     new_membership: &NewDmChannelMembership,
@@ -424,12 +424,12 @@ pub async fn upsert_membership(
             state,
             host,
             Some(session),
-            FederationWsRequest::DmMembershipsUpsert {
+            FederationWsRequest::DmMembershipsCreate {
                 dm_channel_id: dm_channel_ref.id,
                 user_ref: user_ref.clone(),
                 role: new_membership.role,
             },
-            FederationWsReply::DmMembershipsUpsert(membership) => membership
+            FederationWsReply::DmMembershipsCreate(membership) => membership
         );
     }
     let dm_channel = queries::dm_channels::get_by_id(
@@ -439,38 +439,38 @@ pub async fn upsert_membership(
     )
     .await?;
     check_group(&dm_channel)?;
-    let joining = queries::dm_channels::find_role(
-        &*state.db_pool,
-        dm_channel.id,
-        user_ref,
-    )
-    .await?
-    .is_none();
-    let mut remote_user = None;
-    let mut hosts = BTreeSet::new();
-    let mut cached = Ok(());
-    if joining {
-        let user = users::get_by_ref(state, user_ref.clone()).await?;
-        if state.config.locality(&user.host).is_remote() {
-            remote_user = Some(user);
-            let now = crate::db::now();
-            let membership = DmChannelMembership {
-                dm_channel,
-                user_ref: user_ref.clone(),
-                role: new_membership.role,
-                joined_at: now,
-                updated_at: now,
-                synced_at: None,
-            };
-            (hosts, cached) =
-                cache_on_home_hosts(state, vec![membership]).await;
-        }
+    // The actor checks this again. Checking first keeps the user's home host
+    // from caching a new membership over the one they have.
+    if queries::dm_channels::find_role(&*state.db_pool, dm_channel.id, user_ref)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::Conflict(format!(
+            "{user_ref} is already a member of the group DM channel"
+        )));
     }
-    let upserted = match cached {
+    let mut remote_user = None;
+    let mut cached = Ok(());
+    let user = users::get_by_ref(state, user_ref.clone()).await?;
+    let is_remote = state.config.locality(&user.host).is_remote();
+    if is_remote {
+        remote_user = Some(user);
+        let now = crate::db::now();
+        let membership = DmChannelMembership {
+            dm_channel,
+            user_ref: user_ref.clone(),
+            role: new_membership.role,
+            joined_at: now,
+            updated_at: now,
+            synced_at: None,
+        };
+        (_, cached) = cache_on_home_hosts(state, vec![membership]).await;
+    }
+    let created = match cached {
         Ok(()) => {
             state
                 .actors
-                .upsert_dm_membership(
+                .create_dm_membership(
                     dm_channel_ref.id,
                     user_ref.clone(),
                     new_membership.role,
@@ -481,7 +481,7 @@ pub async fn upsert_membership(
         }
         Err(error) => Err(error),
     };
-    match upserted {
+    match created {
         Ok(membership) => {
             state
                 .presence
@@ -489,30 +489,60 @@ pub async fn upsert_membership(
             Ok(membership)
         }
         Err(error) => {
-            // Unless the user is a member after all, as when another request
-            // added them first.
-            let absent = matches!(
-                queries::dm_channels::find_role(
-                    &*state.db_pool,
-                    dm_channel_ref.id,
-                    user_ref,
-                )
-                .await,
-                Ok(None)
-            );
-            if absent {
-                let forget = FederationWsUpdate::DmMembershipDeleted {
-                    dm_channel_ref: dm_channel_ref.clone(),
-                    user_ref: user_ref.clone(),
-                };
-                state
-                    .federation_ws_manager
-                    .send_update_to_hosts(&hosts, forget)
-                    .await;
+            // Their home host may have cached a membership they don't have.
+            if is_remote
+                && let Err(error) = state
+                    .actors
+                    .settle_dm_membership(dm_channel_ref.id, user_ref.clone())
+                    .await
+            {
+                log::warn!(
+                    "Failed to settle {user_ref}'s membership in DM channel {dm_channel_ref}: {error}"
+                );
             }
             Err(error)
         }
     }
+}
+
+/// Change the role of a group DM channel's member.
+pub async fn update_membership(
+    state: &AppState,
+    session: &Session,
+    dm_channel_ref: &DmChannelRef,
+    user_ref: UserRef,
+    membership_update: DmChannelMembershipUpdate,
+) -> ApiResult<FullDmChannelMembership> {
+    if let Locality::Remote(host) = state.config.locality(&dm_channel_ref.host)
+    {
+        return federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::DmMembershipsUpdate {
+                dm_channel_id: dm_channel_ref.id,
+                user_ref,
+                membership_update,
+            },
+            FederationWsReply::DmMembershipsUpdate(membership) => membership
+        );
+    }
+    let dm_channel = queries::dm_channels::get_by_id(
+        &*state.db_pool,
+        &dm_channel_ref.host,
+        dm_channel_ref.id,
+    )
+    .await?;
+    check_group(&dm_channel)?;
+    state
+        .actors
+        .update_dm_membership(
+            dm_channel_ref.id,
+            user_ref,
+            membership_update,
+            session.authorization(),
+        )
+        .await
 }
 
 /// Remove a member from a group DM channel, which members may do to leave.
@@ -624,18 +654,20 @@ pub mod auth {
         Req::DmChannelMember(dm_channel_ref).client_only()
     }
 
-    pub fn upsert(new_membership: &NewDmChannelMembership) -> Req {
-        upsert_base(new_membership).client_only()
+    pub fn create_membership(new_membership: &NewDmChannelMembership) -> Req {
+        create_membership_base(new_membership).client_only()
+    }
+
+    pub fn update_membership(dm_channel_ref: DmChannelRef) -> Req {
+        Req::DmChannelAdmin(dm_channel_ref).client_only()
     }
 
     pub fn delete(dm_channel_ref: DmChannelRef, user_ref: UserRef) -> Req {
         delete_base(dm_channel_ref, user_ref).client_only()
     }
 
-    /// Members add members, and admins add admins. Changing an existing
-    /// member's role also takes an admin, which the DM channel's actor
-    /// checks.
-    fn upsert_base(new_membership: &NewDmChannelMembership) -> Req {
+    /// Members add members, and admins add admins.
+    fn create_membership_base(new_membership: &NewDmChannelMembership) -> Req {
         let dm_channel_ref = new_membership.dm_channel_ref.clone();
         match new_membership.role {
             DmChannelRole::Member => Req::DmChannelMember(dm_channel_ref),
@@ -677,8 +709,14 @@ pub mod auth {
             Req::DmChannelMember(dm_channel_ref).federated_only()
         }
 
-        pub fn upsert(new_membership: &NewDmChannelMembership) -> Req {
-            upsert_base(new_membership).federated_only()
+        pub fn create_membership(
+            new_membership: &NewDmChannelMembership,
+        ) -> Req {
+            create_membership_base(new_membership).federated_only()
+        }
+
+        pub fn update_membership(dm_channel_ref: DmChannelRef) -> Req {
+            Req::DmChannelAdmin(dm_channel_ref).federated_only()
         }
 
         pub fn delete(dm_channel_ref: DmChannelRef, user_ref: UserRef) -> Req {

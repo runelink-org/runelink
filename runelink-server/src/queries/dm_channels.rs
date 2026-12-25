@@ -210,8 +210,8 @@ pub async fn update(
     row.into_dm_channel(host.clone())
 }
 
-/// Add a member to a local DM channel, or change their role.
-pub async fn upsert_member(
+/// Add a member to a local DM channel.
+pub async fn insert_member(
     executor: impl PgExecutor<'_>,
     dm_channel_id: DmChannelId,
     user_ref: &UserRef,
@@ -224,8 +224,6 @@ pub async fn upsert_member(
             dm_channel_id, user_name, user_host, role, created_at, updated_at
         )
         VALUES ($1, $2, $3, $4, $5, $5)
-        ON CONFLICT (dm_channel_id, user_name, user_host) DO UPDATE
-            SET role = EXCLUDED.role
         "#,
         dm_channel_id.as_uuid(),
         user_ref.name,
@@ -235,6 +233,31 @@ pub async fn upsert_member(
     )
     .execute(executor)
     .await?;
+    Ok(())
+}
+
+/// Change the role of a member of a local DM channel.
+pub async fn update_member(
+    executor: impl PgExecutor<'_>,
+    dm_channel_id: DmChannelId,
+    user_ref: &UserRef,
+    role: DmChannelRole,
+) -> ApiResult<()> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE dm_channel_members SET role = $4
+        WHERE dm_channel_id = $1 AND user_name = $2 AND user_host = $3
+        "#,
+        dm_channel_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+        role as DmChannelRole,
+    )
+    .execute(executor)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
     Ok(())
 }
 

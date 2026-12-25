@@ -135,6 +135,7 @@ fn required_capability(
             required(Capability::MembershipsRead, memberships::READ_VERSIONS)
         }
         (&Method::POST, "/servers/{host}/{id}/users")
+        | (&Method::PATCH, "/servers/{host}/{id}/users/{user_host}/{name}")
         | (&Method::DELETE, "/servers/{host}/{id}/users/{user_host}/{name}") => {
             required(Capability::MembershipsWrite, memberships::WRITE_VERSIONS)
         }
@@ -154,7 +155,7 @@ fn required_capability(
         ),
         (&Method::POST, "/dm_channels/{host}/{id}/users")
         | (
-            &Method::DELETE,
+            &Method::PATCH | &Method::DELETE,
             "/dm_channels/{host}/{id}/users/{user_host}/{name}",
         ) => required(
             Capability::DmMembershipsWrite,
