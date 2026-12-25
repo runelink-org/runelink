@@ -11,7 +11,7 @@ use runelink_types::{
     user::{User, UserRef},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgConnection, PgExecutor, types::Json};
+use sqlx::{FromRow, PgExecutor, types::Json};
 use time::OffsetDateTime;
 
 use super::{channels, dm_channels};
@@ -95,31 +95,47 @@ impl ServerMembershipRow {
     }
 }
 
-pub async fn upsert_local(
-    conn: &mut PgConnection,
+pub async fn insert_local(
+    executor: impl PgExecutor<'_>,
     new_membership: &NewServerMembership,
-) -> ApiResult<ServerMember> {
+) -> ApiResult<()> {
     sqlx::query!(
         r#"
         INSERT INTO server_users (server_id, user_name, user_host, role)
         VALUES ($1, $2, $3, $4)
-        ON CONFLICT (server_id, user_name, user_host) DO UPDATE
-            SET role = EXCLUDED.role,
-                updated_at = NOW();
         "#,
         new_membership.server_ref.id.as_uuid(),
         new_membership.user_ref.name,
         new_membership.user_ref.host.as_str(),
         new_membership.role as ServerRole,
     )
-    .execute(&mut *conn)
+    .execute(executor)
     .await?;
-    get_local_member_by_user_and_server(
-        conn,
-        new_membership.server_ref.id,
-        new_membership.user_ref.clone(),
+    Ok(())
+}
+
+pub async fn update_local(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+    user_ref: &UserRef,
+    role: ServerRole,
+) -> ApiResult<()> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE server_users SET role = $4
+        WHERE server_id = $1 AND user_name = $2 AND user_host = $3
+        "#,
+        server_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+        role as ServerRole,
     )
-    .await
+    .execute(executor)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
 }
 
 /// Cache a local user's membership of a remote server. Returns whether it was

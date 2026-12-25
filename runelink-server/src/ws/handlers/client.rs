@@ -212,21 +212,43 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::MembershipsGetByUserAndServer(member))
         }
 
-        ClientWsRequest::MembershipsUpsert { new_membership } => {
-            let mut session = authorize_client(
+        ClientWsRequest::MembershipsCreate { new_membership } => {
+            let session = authorize_client(
                 state,
                 conn_id,
                 ops::memberships::auth::create(&new_membership),
             )
             .await?;
-            let membership = ops::memberships::upsert(
+            let membership = ops::memberships::create(
                 state,
-                &mut session,
+                &session,
                 &new_membership,
                 None,
             )
             .await?;
-            Ok(ClientWsReply::MembershipsUpsert(membership))
+            Ok(ClientWsReply::MembershipsCreate(membership))
+        }
+
+        ClientWsRequest::MembershipsUpdate {
+            server_ref,
+            user_ref,
+            membership_update,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::memberships::auth::update(server_ref.clone()),
+            )
+            .await?;
+            let membership = ops::memberships::update(
+                state,
+                &session,
+                &server_ref,
+                user_ref,
+                membership_update,
+            )
+            .await?;
+            Ok(ClientWsReply::MembershipsUpdate(membership))
         }
 
         ClientWsRequest::MembershipsDelete {
@@ -329,20 +351,44 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::DmMembershipsGetMembersByDmChannel(members))
         }
 
-        ClientWsRequest::DmMembershipsUpsert { new_membership } => {
+        ClientWsRequest::DmMembershipsCreate { new_membership } => {
             let session = authorize_client(
                 state,
                 conn_id,
-                ops::dm_channels::auth::upsert(&new_membership),
+                ops::dm_channels::auth::create_membership(&new_membership),
             )
             .await?;
-            let membership = ops::dm_channels::upsert_membership(
+            let membership = ops::dm_channels::create_membership(
                 state,
                 &session,
                 &new_membership,
             )
             .await?;
-            Ok(ClientWsReply::DmMembershipsUpsert(membership))
+            Ok(ClientWsReply::DmMembershipsCreate(membership))
+        }
+
+        ClientWsRequest::DmMembershipsUpdate {
+            dm_channel_ref,
+            user_ref,
+            membership_update,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::dm_channels::auth::update_membership(
+                    dm_channel_ref.clone(),
+                ),
+            )
+            .await?;
+            let membership = ops::dm_channels::update_membership(
+                state,
+                &session,
+                &dm_channel_ref,
+                user_ref,
+                membership_update,
+            )
+            .await?;
+            Ok(ClientWsReply::DmMembershipsUpdate(membership))
         }
 
         ClientWsRequest::DmMembershipsDelete {

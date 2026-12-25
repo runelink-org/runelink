@@ -3,9 +3,9 @@ use reqwest::Client;
 use runelink_types::{
     capability::Capability,
     dm_channel::{
-        DmChannel, DmChannelMember, DmChannelMembership, DmChannelRef,
-        DmChannelUpdate, FullDmChannelMembership, NewDmChannel,
-        NewDmChannelMembership,
+        DmChannel, DmChannelMember, DmChannelMembership,
+        DmChannelMembershipUpdate, DmChannelRef, DmChannelUpdate,
+        FullDmChannelMembership, NewDmChannel, NewDmChannelMembership,
     },
     host::Host,
     user::UserRef,
@@ -108,8 +108,8 @@ pub async fn fetch_members(
         .await
 }
 
-/// Add a member to a group DM channel, or change a member's role.
-pub async fn upsert_membership(
+/// Add a member to a group DM channel.
+pub async fn create_membership(
     client: &Client,
     api_url: &str,
     access_token: &str,
@@ -119,12 +119,38 @@ pub async fn upsert_membership(
         "{}/users",
         dm_channel_url(api_url, &new_membership.dm_channel_ref)
     );
-    info!("upserting DM channel membership: {url}");
+    info!("creating DM channel membership: {url}");
     post_json_authed(
         client,
         &url,
         access_token,
         new_membership,
+        Capability::DmMembershipsWrite,
+    )
+    .await
+}
+
+/// Change the role of a group DM channel's member.
+pub async fn update_membership(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    dm_channel_ref: &DmChannelRef,
+    user_ref: &UserRef,
+    membership_update: &DmChannelMembershipUpdate,
+) -> Result<FullDmChannelMembership> {
+    let url = format!(
+        "{}/users/{}/{}",
+        dm_channel_url(api_url, dm_channel_ref),
+        user_ref.host,
+        user_ref.name
+    );
+    info!("updating DM channel membership: {url}");
+    patch_json_authed(
+        client,
+        &url,
+        access_token,
+        membership_update,
         Capability::DmMembershipsWrite,
     )
     .await

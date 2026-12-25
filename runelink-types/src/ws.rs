@@ -16,8 +16,9 @@ use crate::{
     },
     dm_channel::{
         DmChannel, DmChannelId, DmChannelMember, DmChannelMembership,
-        DmChannelRef, DmChannelRole, DmChannelUpdate, FullDmChannelMembership,
-        NewDmChannel, NewDmChannelMembership,
+        DmChannelMembershipUpdate, DmChannelRef, DmChannelRole,
+        DmChannelUpdate, FullDmChannelMembership, NewDmChannel,
+        NewDmChannelMembership,
     },
     host::Host,
     message::{
@@ -32,7 +33,8 @@ use crate::{
     server::{
         FullServerMembership, NewServer, NewServerMembership,
         NewServerMembershipFull, Server, ServerId, ServerMember,
-        ServerMembership, ServerRef, ServerWithChannels,
+        ServerMembership, ServerMembershipUpdate, ServerRef,
+        ServerWithChannels,
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
@@ -126,8 +128,13 @@ pub enum ClientWsRequest {
         server_ref: ServerRef,
         user_ref: UserRef,
     },
-    MembershipsUpsert {
+    MembershipsCreate {
         new_membership: NewServerMembership,
+    },
+    MembershipsUpdate {
+        server_ref: ServerRef,
+        user_ref: UserRef,
+        membership_update: ServerMembershipUpdate,
     },
     MembershipsDelete {
         server_ref: ServerRef,
@@ -209,8 +216,13 @@ pub enum ClientWsRequest {
     DmMembershipsGetMembersByDmChannel {
         dm_channel_ref: DmChannelRef,
     },
-    DmMembershipsUpsert {
+    DmMembershipsCreate {
         new_membership: NewDmChannelMembership,
+    },
+    DmMembershipsUpdate {
+        dm_channel_ref: DmChannelRef,
+        user_ref: UserRef,
+        membership_update: DmChannelMembershipUpdate,
     },
     DmMembershipsDelete {
         dm_channel_ref: DmChannelRef,
@@ -321,9 +333,9 @@ impl ClientWsRequest {
             | Self::MembershipsGetByUserAndServer { .. } => {
                 Capability::MembershipsRead
             }
-            Self::MembershipsUpsert { .. } | Self::MembershipsDelete { .. } => {
-                Capability::MembershipsWrite
-            }
+            Self::MembershipsCreate { .. }
+            | Self::MembershipsUpdate { .. }
+            | Self::MembershipsDelete { .. } => Capability::MembershipsWrite,
             Self::ServersUpdate { .. } => Capability::ServersUpdate,
             Self::ServersCreate { .. } => Capability::ServersCreate,
             Self::ServersGetAll { .. }
@@ -349,7 +361,8 @@ impl ClientWsRequest {
             | Self::DmMembershipsGetMembersByDmChannel { .. } => {
                 Capability::DmMembershipsRead
             }
-            Self::DmMembershipsUpsert { .. }
+            Self::DmMembershipsCreate { .. }
+            | Self::DmMembershipsUpdate { .. }
             | Self::DmMembershipsDelete { .. } => {
                 Capability::DmMembershipsWrite
             }
@@ -410,8 +423,11 @@ impl ClientWsRequest {
             Self::MembershipsGetByUserAndServer { .. } => {
                 matches!(reply, Reply::MembershipsGetByUserAndServer(_))
             }
-            Self::MembershipsUpsert { .. } => {
-                matches!(reply, Reply::MembershipsUpsert(_))
+            Self::MembershipsCreate { .. } => {
+                matches!(reply, Reply::MembershipsCreate(_))
+            }
+            Self::MembershipsUpdate { .. } => {
+                matches!(reply, Reply::MembershipsUpdate(_))
             }
             Self::MembershipsDelete { .. } => {
                 matches!(reply, Reply::MembershipsDelete)
@@ -483,8 +499,11 @@ impl ClientWsRequest {
             Self::DmMembershipsGetMembersByDmChannel { .. } => {
                 matches!(reply, Reply::DmMembershipsGetMembersByDmChannel(_))
             }
-            Self::DmMembershipsUpsert { .. } => {
-                matches!(reply, Reply::DmMembershipsUpsert(_))
+            Self::DmMembershipsCreate { .. } => {
+                matches!(reply, Reply::DmMembershipsCreate(_))
+            }
+            Self::DmMembershipsUpdate { .. } => {
+                matches!(reply, Reply::DmMembershipsUpdate(_))
             }
             Self::DmMembershipsDelete { .. } => {
                 matches!(reply, Reply::DmMembershipsDelete)
@@ -552,7 +571,8 @@ pub enum ClientWsReply {
     MembershipsGetByUser(Vec<ServerMembership>),
     MembershipsGetMembersByServer(Vec<ServerMember>),
     MembershipsGetByUserAndServer(ServerMember),
-    MembershipsUpsert(FullServerMembership),
+    MembershipsCreate(FullServerMembership),
+    MembershipsUpdate(FullServerMembership),
     MembershipsDelete,
     ServersCreate(Server),
     ServersGetAll(Vec<Server>),
@@ -574,7 +594,8 @@ pub enum ClientWsReply {
     DmChannelsUpdate(DmChannel),
     DmMembershipsGetByUser(Vec<DmChannelMembership>),
     DmMembershipsGetMembersByDmChannel(Vec<DmChannelMember>),
-    DmMembershipsUpsert(FullDmChannelMembership),
+    DmMembershipsCreate(FullDmChannelMembership),
+    DmMembershipsUpdate(FullDmChannelMembership),
     DmMembershipsDelete,
     ReadPositionsGetAll(Vec<ReadPositionSummary>),
     ReadPositionsGetByTextChannel(ReadPositionSummary),
@@ -619,8 +640,13 @@ pub enum FederationWsRequest {
     UsersDelete {
         user_ref: UserRef,
     },
-    MembershipsUpsert {
+    MembershipsCreate {
         new_membership: NewServerMembershipFull,
+    },
+    MembershipsUpdate {
+        server_id: ServerId,
+        user_ref: UserRef,
+        membership_update: ServerMembershipUpdate,
     },
     MembershipsDelete {
         server_id: ServerId,
@@ -689,10 +715,15 @@ pub enum FederationWsRequest {
     DmMembershipsGetMembersByDmChannel {
         dm_channel_id: DmChannelId,
     },
-    DmMembershipsUpsert {
+    DmMembershipsCreate {
         dm_channel_id: DmChannelId,
         user_ref: UserRef,
         role: DmChannelRole,
+    },
+    DmMembershipsUpdate {
+        dm_channel_id: DmChannelId,
+        user_ref: UserRef,
+        membership_update: DmChannelMembershipUpdate,
     },
     DmMembershipsDelete {
         dm_channel_id: DmChannelId,
@@ -782,9 +813,9 @@ impl FederationWsRequest {
             | Self::MembershipsGetByUserAndServer { .. } => {
                 Capability::MembershipsRead
             }
-            Self::MembershipsUpsert { .. } | Self::MembershipsDelete { .. } => {
-                Capability::MembershipsWrite
-            }
+            Self::MembershipsCreate { .. }
+            | Self::MembershipsUpdate { .. }
+            | Self::MembershipsDelete { .. } => Capability::MembershipsWrite,
             Self::ServersUpdate { .. } => Capability::ServersUpdate,
             Self::ServersCreate(_) => Capability::ServersCreate,
             Self::ServersGetAll
@@ -809,7 +840,8 @@ impl FederationWsRequest {
             Self::DmMembershipsGetMembersByDmChannel { .. } => {
                 Capability::DmMembershipsRead
             }
-            Self::DmMembershipsUpsert { .. }
+            Self::DmMembershipsCreate { .. }
+            | Self::DmMembershipsUpdate { .. }
             | Self::DmMembershipsDelete { .. }
             | Self::DmMembershipsCache(_) => Capability::DmMembershipsWrite,
             Self::ReadPositionsLocate { .. }
@@ -841,7 +873,8 @@ pub enum FederationWsReply {
     UsersGetByRef(User),
     UsersGetAssociatedHosts(Vec<Host>),
     UsersDelete,
-    MembershipsUpsert(FullServerMembership),
+    MembershipsCreate(FullServerMembership),
+    MembershipsUpdate(FullServerMembership),
     MembershipsDelete,
     MembershipsGetMembersByServer(Vec<ServerMember>),
     MembershipsGetByUserAndServer(ServerMember),
@@ -864,7 +897,8 @@ pub enum FederationWsReply {
     DmChannelsGetById(DmChannel),
     DmChannelsUpdate(DmChannel),
     DmMembershipsGetMembersByDmChannel(Vec<DmChannelMember>),
-    DmMembershipsUpsert(FullDmChannelMembership),
+    DmMembershipsCreate(FullDmChannelMembership),
+    DmMembershipsUpdate(FullDmChannelMembership),
     DmMembershipsDelete,
     DmMembershipsCache,
     ReadPositionsLocate(OwnedReadPosition),
@@ -903,7 +937,8 @@ impl FederationWsReply {
                 server,
                 channels: list,
             }) => server.host == *host && channels(list),
-            Self::MembershipsUpsert(membership) => {
+            Self::MembershipsCreate(membership)
+            | Self::MembershipsUpdate(membership) => {
                 membership.server.host == *host
             }
             Self::ChannelsCreate(channel)
@@ -920,7 +955,8 @@ impl FederationWsReply {
             Self::DmChannelsCreate(dm_channel)
             | Self::DmChannelsGetById(dm_channel)
             | Self::DmChannelsUpdate(dm_channel) => dm_channel.host == *host,
-            Self::DmMembershipsUpsert(membership) => {
+            Self::DmMembershipsCreate(membership)
+            | Self::DmMembershipsUpdate(membership) => {
                 membership.dm_channel.host == *host
             }
             Self::ReadPositionsLocate(owned) => {
@@ -2000,11 +2036,11 @@ mod tests {
         );
         assert!(FederationWsReply::MessagesDelete(message(&a)).is_owned_by(&a));
         assert!(
-            FederationWsReply::MembershipsUpsert(membership(&a, &b))
+            FederationWsReply::MembershipsCreate(membership(&a, &b))
                 .is_owned_by(&a)
         );
         assert!(
-            !FederationWsReply::MembershipsUpsert(membership(&b, &a))
+            !FederationWsReply::MembershipsCreate(membership(&b, &a))
                 .is_owned_by(&a)
         );
         assert!(FederationWsReply::UsersGetByRef(user(&a)).is_owned_by(&a));

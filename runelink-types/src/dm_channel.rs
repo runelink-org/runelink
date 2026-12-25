@@ -134,11 +134,18 @@ pub struct DmChannelMember {
     pub updated_at: OffsetDateTime,
 }
 
-/// Adds a member to a group DM channel, or changes a member's role.
+/// Adds a member to a group DM channel.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewDmChannelMembership {
     pub dm_channel_ref: DmChannelRef,
     pub user_ref: UserRef,
+    pub role: DmChannelRole,
+}
+
+/// Changes to a member of a group DM channel.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DmChannelMembershipUpdate {
     pub role: DmChannelRole,
 }
 

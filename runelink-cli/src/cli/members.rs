@@ -1,9 +1,11 @@
-use reqwest::StatusCode;
 use runelink_client::requests;
 use runelink_types::{
     ServerMember,
     dm_channel::DmChannelRole,
-    server::{NewServerMembership, ServerId, ServerRef, ServerRole},
+    server::{
+        NewServerMembership, ServerId, ServerMembershipUpdate, ServerRef,
+        ServerRole,
+    },
     user::UserRef,
 };
 use serde::Serialize;
@@ -343,27 +345,6 @@ pub async fn handle_member_commands(
                 )));
             }
             let access_token = ctx.get_access_token().await?;
-            // Creating a membership for a member would change their role
-            match requests::memberships::fetch_member_by_user_and_server(
-                ctx.client,
-                &api_url,
-                &server_ref,
-                user_ref.clone(),
-            )
-            .await
-            {
-                Ok(_) => {
-                    return Err(CliError::NoActionPossible(format!(
-                        "{user_ref} is already a member. Use `rune server \
-                         member edit` to change their role."
-                    )));
-                }
-                Err(runelink_client::Error::Status(
-                    StatusCode::NOT_FOUND,
-                    _,
-                )) => {}
-                Err(error) => return Err(error.into()),
-            }
             let membership = requests::memberships::create(
                 ctx.client,
                 &api_url,
@@ -399,8 +380,7 @@ pub async fn handle_member_commands(
             let access_token = ctx.get_access_token().await?;
             let server_ref =
                 resolve_server_ref(ctx, &edit_args.member.server).await?;
-            // Fetched first so that editing a non-member fails instead of
-            // adding them, and for the current role
+            // Fetched for the member's current role
             let member =
                 resolve_member(ctx, &api_url, &server_ref, user_ref).await?;
             let role = match edit_args.role {
@@ -437,15 +417,13 @@ pub async fn handle_member_commands(
                     "server",
                 )?;
             }
-            let membership = requests::memberships::create(
+            let membership = requests::memberships::update(
                 ctx.client,
                 &api_url,
                 &access_token,
-                &NewServerMembership {
-                    user_ref,
-                    server_ref: server_ref.clone(),
-                    role,
-                },
+                &server_ref,
+                &user_ref,
+                &ServerMembershipUpdate { role },
             )
             .await?;
             let member = ServerMember::from(membership);

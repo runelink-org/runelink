@@ -95,6 +95,13 @@ pub struct NewServerMembership {
     pub role: ServerRole,
 }
 
+/// Changes to a server member.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerMembershipUpdate {
+    pub role: ServerRole,
+}
+
 /// A new membership sent to the server's own host, with the user's profile.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewServerMembershipFull {

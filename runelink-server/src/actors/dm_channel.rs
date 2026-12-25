@@ -3,8 +3,8 @@
 use runelink_types::{
     channel::TextChannelOwner,
     dm_channel::{
-        DmChannel, DmChannelId, DmChannelRole, DmChannelUpdate,
-        FullDmChannelMembership,
+        DmChannel, DmChannelId, DmChannelMembershipUpdate, DmChannelRef,
+        DmChannelRole, DmChannelUpdate, FullDmChannelMembership,
     },
     user::{User, UserRef},
     ws::{ClientWsUpdate, FederationWsUpdate},
@@ -17,7 +17,7 @@ use super::{
     OwnerState, Role, Update, begin_checked,
 };
 use crate::{
-    auth::{Authorization, Requirement},
+    auth::Authorization,
     auth_service::NAME_REUSE_DELAY,
     error::{ApiError, ApiResult},
     queries,
@@ -32,11 +32,19 @@ pub(super) enum DmChannelOp {
         remote_users: Vec<User>,
     },
     Update(DmChannelUpdate),
-    /// Add a member, or change a member's role, which only admins may do.
-    UpsertMember {
+    /// Add a member. The home host of a remote user already cached their
+    /// membership.
+    CreateMember {
         user_ref: UserRef,
         role: DmChannelRole,
         remote_user: Option<User>,
+    },
+    /// Tell the home host of a user who couldn't be added whether they are a
+    /// member, as it may have cached the membership they would have had.
+    SettleMember(UserRef),
+    UpdateMember {
+        user_ref: UserRef,
+        update: DmChannelMembershipUpdate,
     },
     /// Remove a member. When the last admin leaves, the member who joined
     /// first becomes one, and when the last member leaves, the DM channel is
@@ -77,88 +85,20 @@ impl OwnerActor for DmChannelActor {
         ctx: &ActorCtx,
         dm_channel_id: DmChannelId,
         state: &OwnerState,
-        mut op: DmChannelOp,
-        mut auth: Authorization,
+        op: DmChannelOp,
+        auth: Authorization,
     ) -> ApiResult<(Transaction<'static, Postgres>, Outcome<DmChannelOutput>)>
     {
         let owner = TextChannelOwner::DmChannel(dm_channel_id);
-        if let DmChannelOp::UpsertMember {
-            user_ref,
-            role,
-            remote_user,
-        } = &mut op
-        {
-            match state.members.get(user_ref) {
-                // Another request added them while this one had their home
-                // host cache the membership. Adding them again announces
-                // their membership as it is, which replaces what was cached.
-                Some(current) if remote_user.is_some() => {
-                    *role = (*current).into();
-                }
-                Some(current) if *current != Role::from(*role) => {
-                    auth = auth.and(Requirement::DmChannelAdmin(
-                        ctx.config.local_ref(dm_channel_id),
-                    ));
-                }
-                _ => {}
-            }
-        }
         let mut tx = begin_checked(ctx, owner, state, &auth).await?;
-        if let DmChannelOp::UpsertMember {
-            user_ref,
-            role,
-            remote_user,
-        } = &op
-        {
-            check_upsert(ctx, state, user_ref, *role, remote_user.is_some())?;
-        }
         let outcome = apply(ctx, dm_channel_id, state, &mut tx, op).await?;
         Ok((tx, outcome))
     }
 }
 
-/// Rules on adding members and changing roles that depend on the current
-/// members.
-fn check_upsert(
-    ctx: &ActorCtx,
-    state: &OwnerState,
-    user_ref: &UserRef,
-    role: DmChannelRole,
-    prepared: bool,
-) -> ApiResult<()> {
-    match state.members.get(user_ref) {
-        // The remote user's home host was not asked to cache the membership,
-        // since it was a member when this request started.
-        None if !prepared
-            && ctx.config.locality(&user_ref.host).is_remote() =>
-        {
-            Err(ApiError::Conflict(format!(
-                "{user_ref} is no longer a member of the group DM channel"
-            )))
-        }
-        None if state.members.len() >= ctx.config.max_group_dm_members => {
-            Err(ApiError::BadRequest(format!(
-                "Group DM channels on this host have at most {} members",
-                ctx.config.max_group_dm_members
-            )))
-        }
-        Some(Role::Admin)
-            if role == DmChannelRole::Member && admin_count(state) == 1 =>
-        {
-            Err(ApiError::BadRequest(
-                "A group DM channel's only admin cannot be demoted".into(),
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
-fn admin_count(state: &OwnerState) -> usize {
-    state
-        .members
-        .values()
-        .filter(|role| **role == Role::Admin)
-        .count()
+fn is_only_admin(state: &OwnerState, user_ref: &UserRef) -> bool {
+    let admins = state.members.values().filter(|role| **role == Role::Admin);
+    state.members.get(user_ref) == Some(&Role::Admin) && admins.count() == 1
 }
 
 async fn apply(
@@ -194,7 +134,7 @@ async fn apply(
                 vec![Change::AddTextChannel(dm_channel.text_channel_id)];
             for (user_ref, role) in members {
                 // Refuses home users deleted while this request waited.
-                queries::dm_channels::upsert_member(
+                queries::dm_channels::insert_member(
                     &mut *conn,
                     dm_channel_id,
                     &user_ref,
@@ -226,11 +166,22 @@ async fn apply(
             ))
         }
 
-        DmChannelOp::UpsertMember {
+        DmChannelOp::CreateMember {
             user_ref,
             role,
             remote_user,
         } => {
+            if state.members.contains_key(&user_ref) {
+                return Err(ApiError::Conflict(format!(
+                    "{user_ref} is already a member of the group DM channel"
+                )));
+            }
+            if state.members.len() >= ctx.config.max_group_dm_members {
+                return Err(ApiError::BadRequest(format!(
+                    "Group DM channels on this host have at most {} members",
+                    ctx.config.max_group_dm_members
+                )));
+            }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(
                     &mut *conn,
@@ -239,19 +190,16 @@ async fn apply(
                 )
                 .await?;
             }
-            let joined = !state.members.contains_key(&user_ref);
-            let membership =
-                upsert_member(ctx, conn, dm_channel_id, &user_ref, role)
-                    .await?;
-            let outcome = Outcome::new(
-                DmChannelOutput::Membership(Box::new(membership.clone())),
-                membership_upserted(membership),
+            queries::dm_channels::insert_member(
+                &mut *conn,
+                dm_channel_id,
+                &user_ref,
+                role,
+                OffsetDateTime::now_utc(),
             )
-            .with_change(Change::AddMember(user_ref.clone(), role.into()));
-            if !joined {
-                return Ok(outcome);
-            }
-            outcome
+            .await?;
+            membership_outcome(ctx, conn, dm_channel_id, &user_ref)
+                .await?
                 .with_seeded_read_positions(
                     ctx,
                     conn,
@@ -259,6 +207,48 @@ async fn apply(
                     user_ref,
                 )
                 .await
+        }
+
+        DmChannelOp::SettleMember(user_ref) => {
+            let update = if let Some(role) = state.members.get(&user_ref) {
+                // Saving their role again bumps `updated_at`, so that this
+                // replaces what was cached.
+                queries::dm_channels::update_member(
+                    &mut *conn,
+                    dm_channel_id,
+                    &user_ref,
+                    (*role).into(),
+                )
+                .await?;
+                membership_upserted(
+                    get_membership(ctx, conn, dm_channel_id, &user_ref).await?,
+                )
+            } else {
+                membership_deleted(
+                    ctx.config.local_ref(dm_channel_id),
+                    user_ref.clone(),
+                )
+            };
+            Ok(Outcome::unchanged(DmChannelOutput::Done)
+                .with_user_update(user_ref, update))
+        }
+
+        DmChannelOp::UpdateMember { user_ref, update } => {
+            if update.role == DmChannelRole::Member
+                && is_only_admin(state, &user_ref)
+            {
+                return Err(ApiError::BadRequest(
+                    "A group DM channel's only admin cannot be demoted".into(),
+                ));
+            }
+            queries::dm_channels::update_member(
+                &mut *conn,
+                dm_channel_id,
+                &user_ref,
+                update.role,
+            )
+            .await?;
+            membership_outcome(ctx, conn, dm_channel_id, &user_ref).await
         }
 
         DmChannelOp::DeleteMember(user_ref) => {
@@ -287,21 +277,10 @@ async fn apply(
             }
             let mut outcome = Outcome::new(
                 DmChannelOutput::Done,
-                Update {
-                    client: ClientWsUpdate::DmMembershipDeleted {
-                        dm_channel_ref: dm_channel_ref.clone(),
-                        user_ref: user_ref.clone(),
-                    },
-                    federation: FederationWsUpdate::DmMembershipDeleted {
-                        dm_channel_ref,
-                        user_ref: user_ref.clone(),
-                    },
-                },
+                membership_deleted(dm_channel_ref, user_ref.clone()),
             )
             .with_change(Change::RemoveMember(user_ref.clone()));
-            let last_admin = state.members.get(&user_ref) == Some(&Role::Admin)
-                && admin_count(state) == 1;
-            if last_admin
+            if is_only_admin(state, &user_ref)
                 && let Some(promoted) =
                     queries::dm_channels::get_longest_standing_member(
                         &mut *conn,
@@ -309,14 +288,15 @@ async fn apply(
                     )
                     .await?
             {
-                let membership = upsert_member(
-                    ctx,
-                    conn,
+                queries::dm_channels::update_member(
+                    &mut *conn,
                     dm_channel_id,
                     &promoted,
                     DmChannelRole::Admin,
                 )
                 .await?;
+                let membership =
+                    get_membership(ctx, conn, dm_channel_id, &promoted).await?;
                 outcome.updates.push(membership_upserted(membership));
                 outcome
                     .changes
@@ -327,21 +307,28 @@ async fn apply(
     }
 }
 
-async fn upsert_member(
+/// The outcome of adding a member or changing their role.
+async fn membership_outcome(
     ctx: &ActorCtx,
     conn: &mut PgConnection,
     dm_channel_id: DmChannelId,
     user_ref: &UserRef,
-    role: DmChannelRole,
-) -> ApiResult<FullDmChannelMembership> {
-    queries::dm_channels::upsert_member(
-        &mut *conn,
-        dm_channel_id,
-        user_ref,
-        role,
-        OffsetDateTime::now_utc(),
+) -> ApiResult<Outcome<DmChannelOutput>> {
+    let membership = get_membership(ctx, conn, dm_channel_id, user_ref).await?;
+    let change = Change::AddMember(user_ref.clone(), membership.role.into());
+    Ok(Outcome::new(
+        DmChannelOutput::Membership(Box::new(membership.clone())),
+        membership_upserted(membership),
     )
-    .await?;
+    .with_change(change))
+}
+
+async fn get_membership(
+    ctx: &ActorCtx,
+    conn: &mut PgConnection,
+    dm_channel_id: DmChannelId,
+    user_ref: &UserRef,
+) -> ApiResult<FullDmChannelMembership> {
     let member =
         queries::dm_channels::get_member(&mut *conn, dm_channel_id, user_ref)
             .await?;
@@ -372,5 +359,21 @@ fn membership_upserted(membership: FullDmChannelMembership) -> Update {
     Update {
         client: ClientWsUpdate::DmMembershipUpserted(membership.clone()),
         federation: FederationWsUpdate::DmMembershipUpserted(membership),
+    }
+}
+
+fn membership_deleted(
+    dm_channel_ref: DmChannelRef,
+    user_ref: UserRef,
+) -> Update {
+    Update {
+        client: ClientWsUpdate::DmMembershipDeleted {
+            dm_channel_ref: dm_channel_ref.clone(),
+            user_ref: user_ref.clone(),
+        },
+        federation: FederationWsUpdate::DmMembershipDeleted {
+            dm_channel_ref,
+            user_ref,
+        },
     }
 }
