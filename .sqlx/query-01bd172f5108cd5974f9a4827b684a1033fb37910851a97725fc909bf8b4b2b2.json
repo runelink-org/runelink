@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO logins (\n            id, user_name, user_host, kind, name, token_hash, expires_at\n        )\n        VALUES ($1, $2, $3, 'api_token', $4, $5, $6)\n        RETURNING id AS \"id: LoginId\", kind AS \"kind: LoginKind\", name,\n            created_at, last_used_at, expires_at\n        ",
+  "query": "\n        SELECT id AS \"id: LoginId\", kind AS \"kind: LoginKind\", name,\n            manager_name, created_at, last_used_at, expires_at\n        FROM logins\n        WHERE user_name = $1 AND user_host = $2\n            AND (expires_at IS NULL OR expires_at > NOW())\n        ORDER BY created_at, id\n        ",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "manager_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "logins",
+            "name": "manager_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -72,22 +83,19 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Text",
-        "Text",
-        "Text",
-        "Bytea",
-        "Timestamptz"
+        "Text"
       ]
     },
     "nullable": [
       false,
       false,
       true,
+      true,
       false,
       true,
       true
     ]
   },
-  "hash": "3a44a281b328371dc805f05e497c7151f4b820fb5ebe37f421fd0c724aacec74"
+  "hash": "01bd172f5108cd5974f9a4827b684a1033fb37910851a97725fc909bf8b4b2b2"
 }

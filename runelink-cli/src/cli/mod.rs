@@ -18,6 +18,7 @@ pub mod context;
 pub mod dms;
 pub mod input;
 pub mod invites;
+pub mod linked_accounts;
 pub mod logins;
 pub mod members;
 pub mod messages;

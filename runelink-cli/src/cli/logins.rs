@@ -1,6 +1,7 @@
 use runelink_client::requests;
 use runelink_types::login::{
     Login, LoginId, LoginKind, LoginSession, LoginSessionId, NewApiToken,
+    NewPassword,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -11,8 +12,25 @@ use crate::{
 };
 
 use super::{
-    context::CliContext, input::unwrap_or_prompt, select::select_inline,
+    context::CliContext,
+    input::{read_new_password, unwrap_or_prompt},
+    select::select_inline,
 };
+
+#[derive(clap::Subcommand, Debug)]
+pub enum PasswordCommands {
+    /// Create a password for an account without one, such as a linked account
+    Create(PasswordCreateArgs),
+    /// Delete a linked account's password, logging out the clients that used it
+    Delete,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PasswordCreateArgs {
+    /// Read the password from the first line of stdin
+    #[clap(long)]
+    pub password_stdin: bool,
+}
 
 #[derive(clap::Subcommand, Debug)]
 pub enum TokenCommands {
@@ -73,8 +91,9 @@ fn session_label(session: &LoginSession, show_ids: ShowIds) -> String {
     let name = session.name.as_deref().unwrap_or("Unknown client");
     let since = format_timestamp(session.created_at);
     let login = match session.login_kind {
-        LoginKind::Password => "a password",
-        LoginKind::ApiToken => "an API token",
+        LoginKind::Password => "with a password",
+        LoginKind::ApiToken => "with an API token",
+        LoginKind::Manager => "by its manager",
     };
     let used = match session.current {
         true => "this session".into(),
@@ -83,19 +102,26 @@ fn session_label(session: &LoginSession, show_ids: ShowIds) -> String {
         }
     };
     list_label(
-        format!("{name} (logged in with {login} on {since}, {used})"),
+        format!("{name} (logged in {login} on {since}, {used})"),
         show_ids.own(session.id),
+    )
+}
+
+async fn fetch_logins(
+    ctx: &mut CliContext<'_>,
+) -> Result<Vec<Login>, CliError> {
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    Ok(
+        requests::logins::fetch_all(ctx.client, &api_url, &access_token)
+            .await?,
     )
 }
 
 async fn fetch_tokens(
     ctx: &mut CliContext<'_>,
 ) -> Result<Vec<Login>, CliError> {
-    let api_url = ctx.home_api_url().await?;
-    let access_token = ctx.get_access_token().await?;
-    let mut logins =
-        requests::logins::fetch_all(ctx.client, &api_url, &access_token)
-            .await?;
+    let mut logins = fetch_logins(ctx).await?;
     logins.retain(|login| login.kind == LoginKind::ApiToken);
     Ok(logins)
 }
@@ -109,6 +135,68 @@ async fn fetch_sessions(
         requests::logins::fetch_sessions(ctx.client, &api_url, &access_token)
             .await?,
     )
+}
+
+/// Removes the account's stored credentials after its own session has ended.
+fn forget_session(ctx: &mut CliContext<'_>) -> Result<(), CliError> {
+    let account = ctx.account.ok_or(CliError::MissingAccount)?;
+    *ctx.auth_cache = AuthCache::load()?;
+    ctx.auth_cache.remove(&account.user_ref);
+    ctx.auth_cache.save()
+}
+
+pub async fn handle_password_commands(
+    ctx: &mut CliContext<'_>,
+    command: &PasswordCommands,
+) -> Result<(), CliError> {
+    match command {
+        PasswordCommands::Create(args) => {
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let password = read_new_password(args.password_stdin)?;
+            let login = requests::logins::create_password(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &NewPassword { password },
+            )
+            .await?;
+            ctx.output(&login, || println!("Created password."))?;
+        }
+
+        PasswordCommands::Delete => {
+            let logins = fetch_logins(ctx).await?;
+            let find = |kind| logins.iter().find(|login| login.kind == kind);
+            let password = find(LoginKind::Password).ok_or_else(|| {
+                CliError::NoActionPossible(
+                    "The account has no password.".into(),
+                )
+            })?;
+            if find(LoginKind::Manager).is_none() {
+                return Err(CliError::NoActionPossible(
+                    "Only linked accounts can be without a password.".into(),
+                ));
+            }
+            let sessions = fetch_sessions(ctx).await?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            requests::logins::delete(
+                ctx.client,
+                &api_url,
+                &access_token,
+                password.id,
+            )
+            .await?;
+            if sessions
+                .iter()
+                .any(|s| s.current && s.login_kind == LoginKind::Password)
+            {
+                forget_session(ctx)?;
+            }
+            ctx.message("Deleted password.");
+        }
+    }
+    Ok(())
 }
 
 pub async fn handle_token_commands(
@@ -230,11 +318,7 @@ pub async fn handle_session_commands(
             )
             .await?;
             if sessions.iter().any(|s| s.current && s.id == session_id) {
-                let user_ref =
-                    &ctx.account.ok_or(CliError::MissingAccount)?.user_ref;
-                *ctx.auth_cache = AuthCache::load()?;
-                ctx.auth_cache.remove(user_ref);
-                ctx.auth_cache.save()?;
+                forget_session(ctx)?;
             }
             ctx.message("Ended session.");
         }

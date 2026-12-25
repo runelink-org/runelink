@@ -1,10 +1,11 @@
 use log::info;
 use reqwest::Client;
 use runelink_types::{
+    TokenResponse, User,
     capability::Capability,
     login::{
-        CreatedApiToken, Login, LoginId, LoginSession, LoginSessionId,
-        NewApiToken,
+        CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginSession,
+        LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
     },
 };
 
@@ -40,7 +41,26 @@ pub async fn create_api_token(
     .await
 }
 
-/// Revoke an API token.
+/// Create a password for a user who has none.
+pub async fn create_password(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    new_password: &NewPassword,
+) -> Result<Login> {
+    let url = format!("{api_url}/logins/password");
+    info!("creating password: {url}");
+    post_json_authed(
+        client,
+        &url,
+        access_token,
+        new_password,
+        Capability::LoginsWrite,
+    )
+    .await
+}
+
+/// Delete an API token, or the password of a linked account.
 pub async fn delete(
     client: &Client,
     api_url: &str,
@@ -72,4 +92,46 @@ pub async fn delete_session(
     let url = format!("{api_url}/sessions/{session_id}");
     info!("deleting session: {url}");
     delete_authed(client, &url, access_token, Capability::LoginsWrite).await
+}
+
+/// List the accounts that the user manages.
+pub async fn fetch_linked_accounts(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+) -> Result<Vec<User>> {
+    let url = format!("{api_url}/linked_accounts");
+    info!("fetching linked accounts: {url}");
+    fetch_json_authed(client, &url, access_token, Capability::LoginsRead).await
+}
+
+pub async fn create_linked_account(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    new_account: &NewLinkedAccount,
+) -> Result<User> {
+    let url = format!("{api_url}/linked_accounts");
+    info!("creating linked account: {url}");
+    post_json_authed(
+        client,
+        &url,
+        access_token,
+        new_account,
+        Capability::LoginsWrite,
+    )
+    .await
+}
+
+/// Start a session as one of the user's linked accounts.
+pub async fn log_in_linked_account(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    login: &LinkedAccountLogin,
+) -> Result<TokenResponse> {
+    let url = format!("{api_url}/linked_accounts/sessions");
+    info!("logging in to linked account: {url}");
+    post_json_authed(client, &url, access_token, login, Capability::LoginsWrite)
+        .await
 }

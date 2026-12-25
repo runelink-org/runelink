@@ -6,7 +6,7 @@ use jsonwebtoken::{Algorithm, Header, Validation};
 use rand::{TryRng, rngs::SysRng};
 use runelink_client::validation::{validate_login_name, validate_username};
 use runelink_types::{
-    API_TOKEN_PREFIX, ClientAccessClaims, LoginSessionId, NewUser,
+    API_TOKEN_PREFIX, ClientAccessClaims, LoginId, LoginSessionId, NewUser,
     SignupRequest, TokenResponse, User, UserRef, UserRole,
     auth::{AuthTokenPasswordRequest, AuthTokenRefreshRequest},
 };
@@ -16,12 +16,15 @@ use time::{Duration, OffsetDateTime};
 use tokio::sync::Semaphore;
 
 use crate::{
+    actors::FirstLogin,
     auth::Authorization,
     bearer_auth::{ClientAuth, Credential},
+    db::DbPool,
     error::{ApiError, ApiResult},
     ids::ConnId,
     queries,
     state::AppState,
+    ws::ClientWsManager,
 };
 
 /// How long issued client access tokens are valid.
@@ -152,11 +155,20 @@ pub async fn run_expiry(state: AppState) {
 
 async fn delete_expired(state: &AppState) -> ApiResult<()> {
     queries::logins::delete_expired(&state.db_pool).await?;
-    let auths = state.client_ws_manager.all_authenticated().await;
-    for auth in queries::logins::find_inactive(&state.db_pool, &auths).await? {
-        state
-            .client_ws_manager
-            .revoke(&auth.user_ref, auth.credential, None)
+    close_inactive(&state.db_pool, &state.client_ws_manager, None).await
+}
+
+/// Closes the connections of those whose API token or session was deleted. The
+/// connection that asked, if any, is only logged out.
+pub async fn close_inactive(
+    pool: &DbPool,
+    clients: &ClientWsManager,
+    asking: Option<ConnId>,
+) -> ApiResult<()> {
+    let auths = clients.all_authenticated().await;
+    for auth in queries::logins::find_inactive(pool, &auths).await? {
+        clients
+            .revoke(&auth.user_ref, auth.credential, asking)
             .await;
     }
     Ok(())
@@ -179,6 +191,19 @@ async fn run_password_work<T: Send + 'static>(
     .await?)
 }
 
+pub async fn hash_password(password: String) -> ApiResult<String> {
+    if password.is_empty() {
+        return Err(ApiError::BadRequest("The password is empty".into()));
+    }
+    run_password_work(move || {
+        Argon2::default()
+            .hash_password(password.as_bytes())
+            .map(|hash| hash.to_string())
+    })
+    .await?
+    .map_err(|error| ApiError::Internal(format!("hashing error: {error}")))
+}
+
 pub async fn signup(
     state: &AppState,
     request: SignupRequest,
@@ -190,18 +215,15 @@ pub async fn signup(
         host: state.config.public_host().clone(),
         role: UserRole::User,
     };
-    let password = request.password;
-    let password_hash = run_password_work(move || {
-        Argon2::default()
-            .hash_password(password.as_bytes())
-            .map(|hash| hash.to_string())
-    })
-    .await?
-    .map_err(|error| ApiError::Internal(format!("hashing error: {error}")))?;
+    let hash = hash_password(request.password).await?;
     // The user and their password are created together.
     state
         .actors
-        .create_user(new_user, Some(password_hash), Authorization::host())
+        .create_user(
+            new_user,
+            Some(FirstLogin::Password { hash }),
+            Authorization::host(),
+        )
         .await
 }
 
@@ -211,15 +233,6 @@ pub async fn issue_password_token(
 ) -> ApiResult<IssuedClientToken> {
     let username = validate_username(&request.username)
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
-    let client_id = request.client_id.unwrap_or_else(|| "default".into());
-    let scope = request.scope.unwrap_or_else(|| "openid".into());
-
-    let session_name = request
-        .session_name
-        .map(|name| validate_login_name(&name))
-        .transpose()
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
-
     let user_ref = UserRef::new(username, state.config.public_host().clone());
     let login =
         queries::logins::get_password(&state.db_pool, &user_ref).await?;
@@ -231,13 +244,38 @@ pub async fn issue_password_token(
             .map_err(|_| ApiError::AuthError("invalid credentials".into()))
     })
     .await??;
+    start_session(
+        state,
+        user_ref,
+        login.id,
+        request.client_id,
+        request.session_name,
+        request.scope,
+    )
+    .await
+}
 
+/// Start a session for a client that logged in.
+pub async fn start_session(
+    state: &AppState,
+    user_ref: UserRef,
+    login_id: LoginId,
+    client_id: Option<String>,
+    session_name: Option<String>,
+    scope: Option<String>,
+) -> ApiResult<IssuedClientToken> {
+    let client_id = client_id.unwrap_or_else(|| "default".into());
+    let scope = scope.unwrap_or_else(|| "openid".into());
+    let session_name = session_name
+        .map(|name| validate_login_name(&name))
+        .transpose()
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let now = OffsetDateTime::now_utc();
     let mut tx = state.db_pool.begin().await?;
-    queries::logins::touch(&mut *tx, login.id).await?;
+    queries::logins::touch(&mut *tx, login_id).await?;
     let session_id = queries::logins::insert_session(
         &mut *tx,
-        login.id,
+        login_id,
         &client_id,
         session_name.as_deref(),
         now,
