@@ -1,6 +1,9 @@
+use std::collections::{HashMap, HashSet};
+
 use runelink_types::{
+    host::Host,
     server::{
-        FullServerMembership, NewServerMembership, ServerMember,
+        FullServerMembership, NewServerMembership, ServerId, ServerMember,
         ServerMembership, ServerMembershipUpdate, ServerRef,
     },
     user::{User, UserRef},
@@ -261,7 +264,7 @@ pub async fn delete(
         }
         // The peer's update for this change removes it from the cache.
         Locality::Remote(host) => {
-            let deleted = federation::request!(
+            federation::request!(
                 state,
                 host,
                 Some(&*session),
@@ -270,21 +273,7 @@ pub async fn delete(
                     user_ref: user_ref.clone(),
                 },
                 FederationWsReply::MembershipsDelete => ()
-            );
-            // If they had already left, an earlier update may have been lost.
-            if matches!(deleted, Err(ApiError::NotFound))
-                && queries::memberships::find_remote_role(
-                    &*state.db_pool,
-                    &user_ref,
-                    server_ref,
-                )
-                .await?
-                .is_some()
-            {
-                return forget_remote(state, server_ref.clone(), user_ref)
-                    .await;
-            }
-            deleted
+            )
         }
     }
 }
@@ -328,6 +317,27 @@ pub async fn forget_remote(
             },
         )
         .await;
+    Ok(())
+}
+
+/// Forget the cached memberships in `host`'s servers that aren't among the
+/// `members` it listed, which ended without this host hearing.
+pub async fn forget_unlisted(
+    state: &AppState,
+    host: &Host,
+    members: &HashMap<ServerId, HashSet<String>>,
+) -> ApiResult<()> {
+    let cached =
+        queries::memberships::get_remote_on(&*state.db_pool, host).await?;
+    for (server_id, user_ref) in cached {
+        let is_listed = members
+            .get(&server_id)
+            .is_some_and(|names| names.contains(&user_ref.name));
+        if !is_listed {
+            let server_ref = ServerRef::new(host.clone(), server_id);
+            forget_remote(state, server_ref, user_ref).await?;
+        }
+    }
     Ok(())
 }
 

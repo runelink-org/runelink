@@ -47,7 +47,10 @@ use super::{
         federation_socket_loop,
     },
 };
-use crate::{capabilities::federation_websocket, ids::ConnId, state::AppState};
+use crate::{
+    capabilities::federation_websocket, error::ApiResult, ids::ConnId, queries,
+    state::AppState,
+};
 
 type PendingFederationReplySender =
     oneshot::Sender<Result<FederationWsReply, WsError>>;
@@ -145,38 +148,50 @@ impl FederationWsManager {
         assert!(self.state.set(state).is_ok(), "state set twice");
     }
 
-    /// Registers a new connection with the manager.
-    pub async fn register_connection(
+    /// Adds an authenticated connection with a host, and sends the host its
+    /// users in this host's servers and DM channels and then the messages
+    /// waiting for a connection to it. If this errs, the socket must be closed.
+    /// Without the lists, the host could pass on updates to users who were
+    /// removed.
+    pub async fn add_connection(
         &self,
+        host: Host,
         sender: mpsc::UnboundedSender<FederationWsEnvelope>,
         capabilities: NegotiatedCapabilities,
-    ) -> ConnId {
-        let conn_id = ConnId::new();
-        self.pool
-            .register_connection(conn_id, sender, capabilities)
-            .await;
-        conn_id
-    }
-
-    /// Authenticates a connection for a given host, and sends the host the
-    /// messages waiting for a connection to it.
-    pub async fn authenticate_connection(
-        &self,
-        conn_id: ConnId,
-        host: Host,
-    ) -> bool {
+    ) -> ApiResult<ConnId> {
+        // Taken before the lock, so that the lock never waits for one
+        let mut db = match self.state.get() {
+            Some(state) => Some(state.db_pool.acquire().await?),
+            None => None,
+        };
+        let mut messages = Vec::new();
         let mut waiting = self.waiting.lock().await;
-        if !self
+        // Read under the lock, so that the updates for any later changes are
+        // sent after it
+        if let Some(db) = &mut db {
+            let server_members =
+                queries::memberships::get_local_members_from(&mut **db, &host)
+                    .await?;
+            let dm_members =
+                queries::dm_channels::get_local_members_from(&mut **db, &host)
+                    .await?;
+            for update in [
+                FederationWsUpdate::ServerMembersListed(server_members),
+                FederationWsUpdate::DmMembersListed(dm_members),
+            ] {
+                messages.push(FederationWsEnvelope::Update {
+                    event_id: EventId::new(),
+                    update,
+                });
+            }
+        }
+        let conn_id = self
             .pool
-            .authenticate_connection(conn_id, host.clone())
-            .await
-        {
-            return false;
-        }
-        if let Some(queue) = waiting.remove(&host) {
-            self.send_queue(&host, queue).await;
-        }
-        true
+            .add_connection(host.clone(), sender, capabilities)
+            .await;
+        messages.extend(waiting.remove(&host).unwrap_or_default());
+        self.send_queue(&host, messages).await;
+        Ok(conn_id)
     }
 
     /// Sends messages that waited for `host`, in order, or drops them if it
@@ -407,7 +422,7 @@ impl FederationWsManager {
 
     /// Connects to `host` and sends it the messages waiting for it, or drops
     /// them if it can't be reached. A connection that authenticates meanwhile
-    /// is given them first (see [`Self::authenticate_connection`]).
+    /// is given them first (see [`Self::add_connection`]).
     async fn connect_waiting(self, state: AppState, host: Host) {
         self.ensure_connection(&state, &host).await;
         let mut waiting = self.waiting.lock().await;
@@ -416,17 +431,14 @@ impl FederationWsManager {
         }
     }
 
-    /// Sends a reply to a request from `host` that arrived on `conn_id`, on
-    /// the connection the host is sent messages on.
+    /// Sends a reply to a request from `host`.
     pub async fn send_reply(
         &self,
-        conn_id: ConnId,
-        host: Option<&Host>,
+        host: &Host,
         request_id: RequestId,
         reply: FederationWsReply,
     ) -> bool {
         self.send_response(
-            conn_id,
             host,
             FederationWsEnvelope::Reply {
                 request_id,
@@ -437,17 +449,14 @@ impl FederationWsManager {
         .await
     }
 
-    /// Sends an error for a request from `host` that arrived on `conn_id`, on
-    /// the connection the host is sent messages on.
+    /// Sends an error for a request from `host`.
     pub async fn send_error(
         &self,
-        conn_id: ConnId,
-        host: Option<&Host>,
+        host: &Host,
         request_id: Option<RequestId>,
         error: WsError,
     ) -> bool {
         self.send_response(
-            conn_id,
             host,
             FederationWsEnvelope::Error {
                 request_id,
@@ -458,20 +467,20 @@ impl FederationWsManager {
         .await
     }
 
-    /// Sends a response to a request from `host` behind any updates waiting
-    /// for the host, since it may follow from them.
+    /// Sends a response to a request from `host` on the connection it is sent
+    /// updates on, behind any updates waiting for it, since the response may
+    /// follow from them. The request's own connection may have closed since.
     async fn send_response(
         &self,
-        conn_id: ConnId,
-        host: Option<&Host>,
+        host: &Host,
         envelope: FederationWsEnvelope,
     ) -> bool {
         let mut waiting = self.waiting.lock().await;
-        if let Some(queue) = host.and_then(|host| waiting.get_mut(host)) {
+        if let Some(queue) = waiting.get_mut(host) {
             queue.push(envelope);
             return true;
         }
-        self.pool.send_response(conn_id, host, envelope).await
+        self.pool.send_to_host(host, envelope).await == HostSend::Sent
     }
 
     /// Resolves a response envelope into a request ID and outcome.
@@ -701,8 +710,16 @@ impl FederationWsManager {
 
             let (sender, outbound_rx) =
                 mpsc::unbounded_channel::<FederationWsEnvelope>();
-            let conn_id = self.register_connection(sender, capabilities).await;
-            let _ = self.authenticate_connection(conn_id, host.clone()).await;
+            let conn_id = match self
+                .add_connection(host.clone(), sender, capabilities)
+                .await
+            {
+                Ok(conn_id) => conn_id,
+                Err(error) => {
+                    warn!("Closing federation websocket to {host}: {error}");
+                    return;
+                }
+            };
             let state = state.clone();
             let host = host.clone();
 
@@ -749,8 +766,6 @@ mod tests {
         let manager = FederationWsManager::new();
         let host = Host::parse("example.com").unwrap();
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let conn_id =
-            manager.register_connection(sender, BTreeMap::new()).await;
         manager.waiting.lock().await.insert(
             host.clone(),
             vec![FederationWsEnvelope::Error {
@@ -760,13 +775,12 @@ mod tests {
             }],
         );
         // A response waits behind the waiting messages.
+        manager.send_error(&host, None, error("queued")).await;
         manager
-            .send_error(conn_id, Some(&host), None, error("queued"))
-            .await;
-        manager.authenticate_connection(conn_id, host.clone()).await;
-        manager
-            .send_error(conn_id, Some(&host), None, error("direct"))
-            .await;
+            .add_connection(host.clone(), sender, BTreeMap::new())
+            .await
+            .unwrap();
+        manager.send_error(&host, None, error("direct")).await;
         for code in ["waiting", "queued", "direct"] {
             let Ok(FederationWsEnvelope::Error { error, .. }) =
                 receiver.try_recv()

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use runelink_types::{
     channel::TextChannelId,
     dm_channel::{
@@ -720,6 +722,53 @@ pub async fn get_remote_members(
         .collect())
 }
 
+/// The names of `host`'s users in each local DM channel they are in.
+pub async fn get_local_members_from(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+) -> ApiResult<HashMap<DmChannelId, HashSet<String>>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT dm_channel_id, array_agg(user_name) AS "names!"
+        FROM dm_channel_members
+        WHERE user_host = $1
+        GROUP BY dm_channel_id
+        "#,
+        host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.dm_channel_id.into(), row.names.into_iter().collect()))
+        .collect())
+}
+
+/// The announced memberships cached in `host`'s DM channels. `host` may not
+/// have stored the others yet.
+pub async fn get_remote_on(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+) -> ApiResult<Vec<(DmChannelId, UserRef)>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT remote_dm_channel_id, user_name, user_host AS "user_host: Host"
+        FROM user_remote_dm_channel_memberships
+        WHERE remote_dm_channel_host = $1 AND announced
+        "#,
+        host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let user_ref = UserRef::new(row.user_name, row.user_host);
+            (row.remote_dm_channel_id.into(), user_ref)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +904,8 @@ mod tests {
                 .is_empty()
         );
         assert!(get_by_user(&pool, &local, &ana).await.unwrap().is_empty());
+        let on_host = get_remote_on(&pool, &dm_channel.host).await.unwrap();
+        assert!(on_host.is_empty());
         // Added later, so only its own update announces it, not one about
         // the DM channel.
         let added = DmChannelMembership {
@@ -885,6 +936,10 @@ mod tests {
             std::slice::from_ref(&ana)
         );
         assert_eq!(get_by_user(&pool, &local, &ana).await.unwrap().len(), 1);
+        assert_eq!(
+            get_remote_on(&pool, &dm_channel.host).await.unwrap(),
+            [(dm_channel.id, ana.clone())]
+        );
 
         // Caching again or announcing again keeps it announced, and is not new.
         for announced in [false, true] {
