@@ -927,6 +927,50 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::ChannelsUpdate(resource))
         }
 
+        FederationWsRequest::ChannelsGetDocument { channel_id } => {
+            let requirement =
+                ops::channels::auth::federated::get_by_id(state, channel_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let document = ops::channels::get_document(
+                state,
+                &session,
+                &state.config.local_ref(channel_id),
+            )
+            .await?;
+            Ok(FederationWsReply::ChannelsGetDocument(document))
+        }
+
+        FederationWsRequest::ChannelsUpdateDocument {
+            channel_id,
+            document_update,
+        } => {
+            let requirement =
+                ops::channels::auth::federated::update(state, channel_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let document = ops::channels::update_document(
+                state,
+                &session,
+                &state.config.local_ref(channel_id),
+                &document_update,
+            )
+            .await?;
+            Ok(FederationWsReply::ChannelsUpdateDocument(document))
+        }
+
         FederationWsRequest::ChannelsDelete { channel_id } => {
             let requirement =
                 ops::channels::auth::federated::delete(state, channel_id)

@@ -4,11 +4,13 @@ use runelink_types::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
         ServerChannelKind, ServerChannelMove,
     },
+    document::DocumentUpdate,
     message::{MessageId, MessageIdempotencyKey},
     server::{ServerId, ServerRef},
     thread::{ServerThread, ServerThreadId, ServerThreadRef},
 };
 use serde::Serialize;
+use std::path::PathBuf;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
@@ -35,6 +37,7 @@ fn label(kind: ServerChannelKind) -> &'static str {
         ServerChannelKind::Text => "Channel",
         ServerChannelKind::Forum => "Forum",
         ServerChannelKind::Category => "Category",
+        ServerChannelKind::Document => "Document",
     }
 }
 
@@ -107,6 +110,8 @@ pub enum ChannelCommands {
     Create(ChannelCreateArgs),
     /// List a forum's open posts, latest activity first, or others with flags
     Posts(PostListArgs),
+    /// Show the text of a document channel, or replace it
+    Document(DocumentArgs),
     /// Delete a channel, an empty category, or a thread and its messages
     Delete(ChannelDeleteArgs),
     /// Move a channel or category within its server
@@ -169,14 +174,17 @@ pub struct ChannelCreateArgs {
     #[clap(long, conflicts_with = "thread")]
     pub no_description: bool,
     /// Create a text channel
-    #[clap(long, conflicts_with_all = ["category", "forum", "thread"])]
+    #[clap(long, conflicts_with_all = ["category", "forum", "document", "thread"])]
     pub text: bool,
     /// Create a category
-    #[clap(long, conflicts_with_all = ["forum", "thread"])]
+    #[clap(long, conflicts_with_all = ["forum", "document", "thread"])]
     pub category: bool,
     /// Create a forum, where each post is a thread with a title
-    #[clap(long, conflicts_with = "thread")]
+    #[clap(long, conflicts_with_all = ["document", "thread"])]
     pub forum: bool,
+    /// Create a document, which holds a single text instead of messages
+    #[clap(long, conflicts_with = "thread")]
+    pub document: bool,
     /// Start a thread from a message, or a post in a forum
     #[clap(long)]
     pub thread: bool,
@@ -264,6 +272,29 @@ pub struct PostListArgs {
 fn parse_time(input: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(input, &Rfc3339)
         .map_err(|error| format!("Invalid RFC 3339 time {input:?}: {error}"))
+}
+
+#[derive(clap::Args, Debug)]
+pub struct DocumentArgs {
+    /// The server to select a document from
+    #[clap(long, conflicts_with = "channel_id")]
+    pub server_id: Option<ServerId>,
+    /// The ID of the document channel
+    #[clap(long)]
+    pub channel_id: Option<ServerChannelId>,
+    /// The host of the server
+    #[clap(long)]
+    pub host: Option<String>,
+    /// Replace the text with this
+    #[clap(long, group = "new_text")]
+    pub body: Option<String>,
+    /// Replace the text with that of a file, or of the standard input for -
+    #[clap(long, value_name = "PATH", group = "new_text")]
+    pub body_file: Option<PathBuf>,
+    /// Refuse to replace the text if it changed since this time, which is the
+    /// `updated_at` of the JSON output
+    #[clap(long, value_parser = parse_time, requires = "new_text")]
+    pub expected_updated_at: Option<OffsetDateTime>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -542,6 +573,7 @@ pub async fn handle_channel_commands(
                     ServerChannelContent::Text { .. } => "text",
                     ServerChannelContent::Forum { .. } => "forum",
                     ServerChannelContent::Category => "category",
+                    ServerChannelContent::Document => "document",
                 };
                 println!("Kind: {kind}");
                 println!("ID: {}", channel.id);
@@ -589,10 +621,12 @@ pub async fn handle_channel_commands(
                 create_args.text,
                 create_args.category,
                 create_args.forum,
+                create_args.document,
             ) {
-                (true, _, _) => ServerChannelKind::Text,
-                (_, true, _) => ServerChannelKind::Category,
-                (_, _, true) => ServerChannelKind::Forum,
+                (true, _, _, _) => ServerChannelKind::Text,
+                (_, true, _, _) => ServerChannelKind::Category,
+                (_, _, true, _) => ServerChannelKind::Forum,
+                (_, _, _, true) => ServerChannelKind::Document,
                 _ => {
                     // Flags for channels and categories rule out threads
                     let is_channel = create_args.description.is_some()
@@ -600,14 +634,14 @@ pub async fn handle_channel_commands(
                         || create_args.parent_id.is_some()
                         || create_args.root;
                     let kinds: &[&str] = if is_channel {
-                        &["Text", "Forum", "Category"]
+                        &["Text", "Forum", "Document", "Category"]
                     } else {
-                        &["Text", "Forum", "Category", "Thread"]
+                        &["Text", "Forum", "Document", "Category", "Thread"]
                     };
                     let kind = *select_inline(
                         kinds,
                         "Select type",
-                        "--text, --forum, --category, or --thread",
+                        "--text, --forum, --document, --category, or --thread",
                         |kind| (*kind).to_string(),
                     )?
                     .ok_or(CliError::Cancellation)?;
@@ -615,6 +649,7 @@ pub async fn handle_channel_commands(
                     match kind {
                         "Text" => ServerChannelKind::Text,
                         "Forum" => ServerChannelKind::Forum,
+                        "Document" => ServerChannelKind::Document,
                         "Category" => ServerChannelKind::Category,
                         _ => {
                             return threads::create(
@@ -683,6 +718,10 @@ pub async fn handle_channel_commands(
 
         ChannelCommands::Posts(list_args) => {
             threads::list_posts(ctx, list_args).await?;
+        }
+
+        ChannelCommands::Document(document_args) => {
+            document(ctx, document_args).await?;
         }
 
         ChannelCommands::Delete(delete_args) => {
@@ -818,6 +857,72 @@ pub async fn handle_channel_commands(
         }
     };
     Ok(())
+}
+
+/// Show a document, or replace its text.
+async fn document(
+    ctx: &mut CliContext<'_>,
+    args: &DocumentArgs,
+) -> Result<(), CliError> {
+    ctx.account.ok_or(CliError::MissingAccount)?;
+    let Selection::Channel(channel) = get_channel_selection_with_inputs(
+        ctx,
+        args.channel_id,
+        None,
+        args.server_id,
+        args.host.as_deref(),
+        Choices::Documents,
+        "--channel-id",
+    )
+    .await?
+    else {
+        return Err(CliError::InvalidArgument("Choose a document.".into()));
+    };
+    if !channel.is_document() {
+        return Err(CliError::InvalidArgument("That isn't a document.".into()));
+    }
+    let body = match &args.body_file {
+        Some(path) if path.as_os_str() == "-" => {
+            Some(std::io::read_to_string(std::io::stdin())?)
+        }
+        Some(path) => Some(std::fs::read_to_string(path)?),
+        None => args.body.clone(),
+    };
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    let document = requests::channels::fetch_document(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &channel.to_ref(),
+    )
+    .await?;
+    let Some(body) = body else {
+        // Files end with a newline already, which another one would add to
+        let body = document.body.strip_suffix('\n');
+        return ctx.output(&document, || {
+            println!("{}", body.unwrap_or(&document.body));
+        });
+    };
+    let document = requests::channels::update_document(
+        ctx.client,
+        &api_url,
+        &access_token,
+        &channel.to_ref(),
+        &DocumentUpdate {
+            expected_updated_at: args
+                .expected_updated_at
+                .unwrap_or(document.updated_at),
+            body,
+        },
+    )
+    .await?;
+    ctx.output(&document, || {
+        println!(
+            "Updated document: {}",
+            channel_label(&channel, ctx.show_ids)
+        )
+    })
 }
 
 async fn select_thread(

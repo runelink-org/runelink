@@ -6,6 +6,7 @@ use axum::{
 use log::debug;
 use runelink_types::{
     channel::{NewServerChannel, ServerChannelMove, ServerChannelRef},
+    document::DocumentUpdate,
     host::Host,
     server::ServerRef,
 };
@@ -164,4 +165,40 @@ pub async fn update(
     let resource =
         ops::channels::update(&state, &session, &channel_ref, &update).await?;
     Ok((StatusCode::OK, Json(resource)))
+}
+
+/// GET /channels/{host}/{id}/document
+pub async fn get_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_ref): Path<ServerChannelRef>,
+) -> ApiResult<impl IntoResponse> {
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::channels::auth::get_by_id(&state, &channel_ref).await?,
+    )
+    .await?;
+    let document =
+        ops::channels::get_document(&state, &session, &channel_ref).await?;
+    Ok((StatusCode::OK, Json(document)))
+}
+
+/// PATCH /channels/{host}/{id}/document
+pub async fn update_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_ref): Path<ServerChannelRef>,
+    Json(update): Json<DocumentUpdate>,
+) -> ApiResult<impl IntoResponse> {
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::channels::auth::update(&state, &channel_ref).await?,
+    )
+    .await?;
+    let document =
+        ops::channels::update_document(&state, &session, &channel_ref, &update)
+            .await?;
+    Ok((StatusCode::OK, Json(document)))
 }

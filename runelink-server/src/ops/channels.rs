@@ -3,6 +3,7 @@ use runelink_types::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
         ServerChannelRef,
     },
+    document::{Document, DocumentUpdate},
     host::Host,
     server::ServerRef,
     ws::{FederationWsReply, FederationWsRequest},
@@ -121,6 +122,66 @@ pub async fn get_by_id(
                 channel_id: channel_ref.id,
             },
             FederationWsReply::ChannelsGetById(channel) => channel
+        ),
+    }
+}
+
+/// Get the text of a document channel.
+pub async fn get_document(
+    state: &AppState,
+    session: &Session,
+    channel_ref: &ServerChannelRef,
+) -> ApiResult<Document> {
+    match state.config.locality(&channel_ref.host) {
+        Locality::Local => {
+            queries::channels::get_document(&*state.db_pool, channel_ref.id)
+                .await
+        }
+        Locality::Remote(host) => federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::ChannelsGetDocument {
+                channel_id: channel_ref.id,
+            },
+            FederationWsReply::ChannelsGetDocument(document) => document
+        ),
+    }
+}
+
+/// Replace the text of a document channel.
+pub async fn update_document(
+    state: &AppState,
+    session: &Session,
+    channel_ref: &ServerChannelRef,
+    document_update: &DocumentUpdate,
+) -> ApiResult<Document> {
+    match state.config.locality(&channel_ref.host) {
+        Locality::Local => {
+            let server_id = queries::channels::get_server_id(
+                &*state.db_pool,
+                channel_ref.id,
+            )
+            .await?;
+            state
+                .actors
+                .update_document(
+                    server_id,
+                    channel_ref.id,
+                    document_update.clone(),
+                    session.authorization(),
+                )
+                .await
+        }
+        Locality::Remote(host) => federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::ChannelsUpdateDocument {
+                channel_id: channel_ref.id,
+                document_update: document_update.clone(),
+            },
+            FederationWsReply::ChannelsUpdateDocument(document) => document
         ),
     }
 }

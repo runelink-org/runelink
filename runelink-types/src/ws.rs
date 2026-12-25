@@ -22,6 +22,7 @@ use crate::{
         DmChannelUpdate, FullDmChannelMembership, NewDmChannel,
         NewDmChannelMembership,
     },
+    document::{Document, DocumentUpdate},
     host::Host,
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     login::{
@@ -232,6 +233,13 @@ pub enum ClientWsRequest {
     ChannelsGetById {
         channel_ref: ServerChannelRef,
     },
+    ChannelsGetDocument {
+        channel_ref: ServerChannelRef,
+    },
+    ChannelsUpdateDocument {
+        channel_ref: ServerChannelRef,
+        document_update: DocumentUpdate,
+    },
     ChannelsDelete {
         channel_ref: ServerChannelRef,
     },
@@ -423,11 +431,13 @@ impl ClientWsRequest {
             Self::BansCreate { .. } | Self::BansDelete { .. } => {
                 Capability::ServerBansWrite
             }
-            Self::ChannelsUpdate { .. } => Capability::ChannelsUpdate,
+            Self::ChannelsUpdate { .. }
+            | Self::ChannelsUpdateDocument { .. } => Capability::ChannelsUpdate,
             Self::ChannelsCreate { .. } => Capability::ChannelsCreate,
             Self::ChannelsGetAll { .. }
             | Self::ChannelsGetByServer { .. }
-            | Self::ChannelsGetById { .. } => Capability::ChannelsRead,
+            | Self::ChannelsGetById { .. }
+            | Self::ChannelsGetDocument { .. } => Capability::ChannelsRead,
             Self::ChannelsDelete { .. } => Capability::ChannelsDelete,
             Self::ChannelsMove { .. } => Capability::ChannelsMove,
             Self::MessagesUpdate { .. } => Capability::MessagesUpdate,
@@ -584,6 +594,12 @@ impl ClientWsRequest {
             Self::ChannelsGetById { .. } => {
                 matches!(reply, Reply::ChannelsGetById(_))
             }
+            Self::ChannelsGetDocument { .. } => {
+                matches!(reply, Reply::ChannelsGetDocument(_))
+            }
+            Self::ChannelsUpdateDocument { .. } => {
+                matches!(reply, Reply::ChannelsUpdateDocument(_))
+            }
             Self::ChannelsDelete { .. } => {
                 matches!(reply, Reply::ChannelsDelete)
             }
@@ -720,6 +736,8 @@ pub enum ClientWsReply {
     ChannelsGetAll(Vec<ServerChannel>),
     ChannelsGetByServer(Vec<ServerChannel>),
     ChannelsGetById(ServerChannel),
+    ChannelsGetDocument(Document),
+    ChannelsUpdateDocument(Document),
     ChannelsDelete,
     ChannelsMove(Vec<ServerChannel>),
     MessagesCreate(Message),
@@ -851,6 +869,13 @@ pub enum FederationWsRequest {
     },
     ChannelsGetById {
         channel_id: ServerChannelId,
+    },
+    ChannelsGetDocument {
+        channel_id: ServerChannelId,
+    },
+    ChannelsUpdateDocument {
+        channel_id: ServerChannelId,
+        document_update: DocumentUpdate,
     },
     ChannelsDelete {
         channel_id: ServerChannelId,
@@ -1000,11 +1025,13 @@ impl FederationWsRequest {
             Self::BansCreate { .. } | Self::BansDelete { .. } => {
                 Capability::ServerBansWrite
             }
-            Self::ChannelsUpdate { .. } => Capability::ChannelsUpdate,
+            Self::ChannelsUpdate { .. }
+            | Self::ChannelsUpdateDocument { .. } => Capability::ChannelsUpdate,
             Self::ChannelsCreate { .. } => Capability::ChannelsCreate,
             Self::ChannelsGetAll
             | Self::ChannelsGetByServer { .. }
-            | Self::ChannelsGetById { .. } => Capability::ChannelsRead,
+            | Self::ChannelsGetById { .. }
+            | Self::ChannelsGetDocument { .. } => Capability::ChannelsRead,
             Self::ChannelsDelete { .. } => Capability::ChannelsDelete,
             Self::ChannelsMove { .. } => Capability::ChannelsMove,
             Self::MessagesUpdate { .. } => Capability::MessagesUpdate,
@@ -1071,6 +1098,8 @@ pub enum FederationWsReply {
     ChannelsGetAll(Vec<ServerChannel>),
     ChannelsGetByServer(Vec<ServerChannel>),
     ChannelsGetById(ServerChannel),
+    ChannelsGetDocument(Document),
+    ChannelsUpdateDocument(Document),
     ChannelsDelete,
     ChannelsMove(Vec<ServerChannel>),
     MessagesCreate(Message),
@@ -1201,6 +1230,8 @@ impl FederationWsReply {
             | Self::BansGetByServer(_)
             | Self::BansDelete
             | Self::ChannelsDelete
+            | Self::ChannelsGetDocument(_)
+            | Self::ChannelsUpdateDocument(_)
             | Self::DmMembershipsGetMembersByDmChannel(_)
             | Self::DmMembershipsDelete
             | Self::DmMembershipsCache
