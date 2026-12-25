@@ -20,8 +20,8 @@ use super::{
     context::CliContext,
     linked_accounts::{LinkedAccountCommands, handle_linked_account_commands},
     logins::{
-        PasswordCommands, SessionCommands, TokenCommands,
-        handle_password_commands, handle_session_commands,
+        AppCommands, PasswordCommands, SessionCommands, TokenCommands,
+        handle_app_commands, handle_password_commands, handle_session_commands,
         handle_token_commands,
     },
     select::select_inline,
@@ -58,6 +58,9 @@ pub enum AccountCommands {
     /// Manage API tokens, which log in without a password
     #[clap(subcommand)]
     Token(TokenCommands),
+    /// Manage connected apps, such as Claude or ChatGPT
+    #[clap(subcommand)]
+    App(AppCommands),
     /// Manage the clients that are logged in to the account
     #[clap(subcommand)]
     Session(SessionCommands),
@@ -574,6 +577,10 @@ pub async fn handle_account_commands(
 
         AccountCommands::Password(command) => {
             handle_password_commands(ctx, command).await?;
+        }
+
+        AccountCommands::App(command) => {
+            handle_app_commands(ctx, command).await?;
         }
 
         AccountCommands::Token(command) => {

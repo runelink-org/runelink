@@ -118,13 +118,15 @@ fn required_capability(
         }
         (&Method::GET, "/logins")
         | (&Method::GET, "/sessions")
-        | (&Method::GET, "/linked_accounts") => {
+        | (&Method::GET, "/linked_accounts")
+        | (&Method::POST, "/apps/authorizations/preview") => {
             required(Capability::LoginsRead, logins::READ_VERSIONS)
         }
         (&Method::POST, "/logins/api_tokens")
         | (&Method::POST, "/logins/password")
         | (&Method::POST, "/linked_accounts")
         | (&Method::POST, "/linked_accounts/sessions")
+        | (&Method::POST, "/apps/authorizations")
         | (&Method::DELETE, "/logins/{id}")
         | (&Method::DELETE, "/sessions/{id}") => {
             required(Capability::LoginsWrite, logins::WRITE_VERSIONS)

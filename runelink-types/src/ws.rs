@@ -7,6 +7,10 @@ use std::collections::{HashMap, HashSet};
 use time::OffsetDateTime;
 
 use crate::{
+    app::{
+        AppAuthorization, AppAuthorizationPreview, AppAuthorizationRequest,
+        NewAppAuthorization,
+    },
     auth::{
         AuthTokenPasswordRequest, AuthTokenRefreshRequest, JwksResponse,
         OidcDiscoveryDocument, SignupRequest, TokenResponse,
@@ -113,9 +117,9 @@ pub enum ClientWsRequest {
     LoginsCreateApiToken(NewApiToken),
     /// Fails if the user already has a password.
     LoginsCreatePassword(NewPassword),
-    /// Deletes an API token, or the password of a linked account, along with
-    /// its sessions and connections. This connection is only logged out, so
-    /// that it gets the reply.
+    /// Deletes an API token, a connected app, or the password of a linked
+    /// account, along with its sessions and connections. This connection is
+    /// only logged out, so that it gets the reply.
     LoginsDelete {
         login_id: LoginId,
     },
@@ -132,6 +136,9 @@ pub enum ClientWsRequest {
     /// Replies with tokens for the linked account. This connection stays
     /// logged in as the user.
     LinkedAccountsLogIn(LinkedAccountLogin),
+    /// Checks an app's request to be connected, before the user decides.
+    AppsPreviewAuthorization(AppAuthorizationRequest),
+    AppsAuthorize(NewAppAuthorization),
     UsersCreate(NewUser),
     UsersGetAll,
     UsersGetByRef {
@@ -395,11 +402,13 @@ impl ClientWsRequest {
             Self::AuthRegisterClient => Capability::AuthRegisterClient,
             Self::LoginsGetAll
             | Self::LoginSessionsGetAll
-            | Self::LinkedAccountsGetAll => Capability::LoginsRead,
+            | Self::LinkedAccountsGetAll
+            | Self::AppsPreviewAuthorization(_) => Capability::LoginsRead,
             Self::LoginsCreateApiToken(_)
             | Self::LoginsCreatePassword(_)
             | Self::LinkedAccountsCreate(_)
             | Self::LinkedAccountsLogIn(_)
+            | Self::AppsAuthorize(_)
             | Self::LoginsDelete { .. }
             | Self::LoginSessionsDelete { .. } => Capability::LoginsWrite,
             Self::UsersCreate(_) => Capability::UsersCreate,
@@ -518,6 +527,10 @@ impl ClientWsRequest {
             Self::LinkedAccountsLogIn(_) => {
                 matches!(reply, Reply::LinkedAccountsLogIn(_))
             }
+            Self::AppsPreviewAuthorization(_) => {
+                matches!(reply, Reply::AppsPreviewAuthorization(_))
+            }
+            Self::AppsAuthorize(_) => matches!(reply, Reply::AppsAuthorize(_)),
             Self::UsersCreate(_) => matches!(reply, Reply::UsersCreate(_)),
             Self::UsersGetAll => matches!(reply, Reply::UsersGetAll(_)),
             Self::UsersGetByRef { .. } => {
@@ -708,6 +721,8 @@ pub enum ClientWsReply {
     LinkedAccountsGetAll(Vec<User>),
     LinkedAccountsCreate(User),
     LinkedAccountsLogIn(TokenResponse),
+    AppsPreviewAuthorization(AppAuthorizationPreview),
+    AppsAuthorize(AppAuthorization),
     UsersCreate(User),
     UsersGetAll(Vec<User>),
     UsersGetByRef(User),

@@ -22,6 +22,7 @@ use crate::{
     db::DbPool,
     error::{ApiError, ApiResult},
     ids::ConnId,
+    oauth::Approval,
     queries,
     state::AppState,
     ws::ClientWsManager,
@@ -53,7 +54,7 @@ pub struct IssuedClientToken {
     pub response: TokenResponse,
 }
 
-fn generate_token() -> String {
+pub fn generate_token() -> String {
     let mut bytes = [0u8; 32];
     SysRng
         .try_fill_bytes(&mut bytes)
@@ -289,6 +290,36 @@ pub async fn start_session(
     Ok(issued)
 }
 
+/// Start a session for an app that exchanged its code, connecting the app if it
+/// wasn't already.
+pub async fn issue_app_token(
+    state: &AppState,
+    approval: Approval,
+) -> ApiResult<IssuedClientToken> {
+    let approved_by = [approval.approved_by];
+    let inactive =
+        queries::logins::find_inactive(&state.db_pool, &approved_by).await?;
+    if !inactive.is_empty() {
+        return Err(ApiError::AuthError("The approval was revoked".into()));
+    }
+    let login_id = queries::logins::upsert_app(
+        &state.db_pool,
+        &approval.user_ref,
+        &approval.request.client_id,
+        &approval.app_name,
+    )
+    .await?;
+    start_session(
+        state,
+        approval.user_ref,
+        login_id,
+        Some(approval.request.client_id),
+        Some(approval.app_name),
+        None,
+    )
+    .await
+}
+
 pub async fn issue_refresh_token(
     state: &AppState,
     request: AuthTokenRefreshRequest,
@@ -296,11 +327,12 @@ pub async fn issue_refresh_token(
     let scope = request.scope.unwrap_or_else(|| "openid".into());
     let now = OffsetDateTime::now_utc();
     let mut tx = state.db_pool.begin().await?;
-    // The client ID isn't checked, as the web client may send another one than
-    // it logged in with.
-    let (session_id, user_ref) = queries::logins::extend_session(
+    // The client ID is only checked for apps, as the web client may send another
+    // one than it logged in with.
+    let (session_id, login_id, user_ref) = queries::logins::extend_session(
         &mut *tx,
         &request.refresh_token,
+        request.client_id.as_deref(),
         now,
         now + REFRESH_TOKEN_LIFETIME,
     )
@@ -318,6 +350,13 @@ pub async fn issue_refresh_token(
         issue_client_tokens(state, &mut tx, user_ref, session_id, scope, now)
             .await?;
     tx.commit().await?;
+    // Deleting a login locks it before its sessions, so this would deadlock with
+    // that while the session is locked. The client needs its new tokens anyway.
+    if let Err(error) =
+        queries::logins::touch(state.db_pool.as_ref(), login_id).await
+    {
+        log::warn!("Failed noting that login {login_id} was used: {error}");
+    }
     Ok(issued)
 }
 

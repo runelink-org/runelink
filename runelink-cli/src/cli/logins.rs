@@ -60,6 +60,21 @@ pub struct TokenRevokeArgs {
 }
 
 #[derive(clap::Subcommand, Debug)]
+pub enum AppCommands {
+    /// List connected apps
+    List,
+    /// Disconnect an app, logging it out
+    Disconnect(AppDisconnectArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct AppDisconnectArgs {
+    /// The ID of the app's login
+    #[clap(long)]
+    pub app_id: Option<LoginId>,
+}
+
+#[derive(clap::Subcommand, Debug)]
 pub enum SessionCommands {
     /// List the clients that are logged in
     List,
@@ -74,17 +89,24 @@ pub struct SessionEndArgs {
     pub session_id: Option<LoginSessionId>,
 }
 
-fn token_label(token: &Login, show_ids: ShowIds) -> String {
-    let name = token.name.as_deref().unwrap_or("Unnamed");
-    let used = match token.last_used_at {
+fn login_label(login: &Login, show_ids: ShowIds) -> String {
+    let name = login.name.as_deref().unwrap_or("Unnamed");
+    let app = match &login.client_id {
+        Some(client_id) => format!("{client_id}, "),
+        None => String::new(),
+    };
+    let used = match login.last_used_at {
         Some(used) => format!("last used {}", format_timestamp(used)),
         None => "never used".into(),
     };
-    let expires = match token.expires_at {
+    let expires = match login.expires_at {
         Some(expires) => format!(", expires {}", format_timestamp(expires)),
         None => String::new(),
     };
-    list_label(format!("{name} ({used}{expires})"), show_ids.own(token.id))
+    list_label(
+        format!("{name} ({app}{used}{expires})"),
+        show_ids.own(login.id),
+    )
 }
 
 fn session_label(session: &LoginSession, show_ids: ShowIds) -> String {
@@ -94,6 +116,7 @@ fn session_label(session: &LoginSession, show_ids: ShowIds) -> String {
         LoginKind::Password => "with a password",
         LoginKind::ApiToken => "with an API token",
         LoginKind::Manager => "by its manager",
+        LoginKind::App => "as a connected app",
     };
     let used = match session.current {
         true => "this session".into(),
@@ -118,12 +141,50 @@ async fn fetch_logins(
     )
 }
 
-async fn fetch_tokens(
+async fn fetch_logins_of_kind(
     ctx: &mut CliContext<'_>,
+    kind: LoginKind,
 ) -> Result<Vec<Login>, CliError> {
     let mut logins = fetch_logins(ctx).await?;
-    logins.retain(|login| login.kind == LoginKind::ApiToken);
+    logins.retain(|login| login.kind == kind);
     Ok(logins)
+}
+
+/// The login with the given ID, or that the user selects, among `logins`, which
+/// are all of one kind.
+fn select_login(
+    ctx: &CliContext<'_>,
+    logins: &[Login],
+    login_id: Option<LoginId>,
+    noun: &str,
+    flag: &str,
+) -> Result<LoginId, CliError> {
+    if let Some(login_id) = login_id {
+        return if logins.iter().any(|login| login.id == login_id) {
+            Ok(login_id)
+        } else {
+            Err(CliError::NotFound(format!("No {noun} has ID {login_id}.")))
+        };
+    }
+    if logins.is_empty() {
+        return Err(CliError::NoActionPossible(format!("No {noun}s.")));
+    }
+    let selected =
+        select_inline(logins, &format!("Select {noun}"), flag, |login| {
+            login_label(login, ctx.show_ids)
+        })?;
+    Ok(selected.ok_or(CliError::Cancellation)?.id)
+}
+
+async fn delete_login(
+    ctx: &mut CliContext<'_>,
+    login_id: LoginId,
+) -> Result<(), CliError> {
+    let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
+    requests::logins::delete(ctx.client, &api_url, &access_token, login_id)
+        .await?;
+    Ok(())
 }
 
 async fn fetch_sessions(
@@ -178,15 +239,7 @@ pub async fn handle_password_commands(
                 ));
             }
             let sessions = fetch_sessions(ctx).await?;
-            let api_url = ctx.home_api_url().await?;
-            let access_token = ctx.get_access_token().await?;
-            requests::logins::delete(
-                ctx.client,
-                &api_url,
-                &access_token,
-                password.id,
-            )
-            .await?;
+            delete_login(ctx, password.id).await?;
             if sessions
                 .iter()
                 .any(|s| s.current && s.login_kind == LoginKind::Password)
@@ -205,13 +258,13 @@ pub async fn handle_token_commands(
 ) -> Result<(), CliError> {
     match command {
         TokenCommands::List => {
-            let tokens = fetch_tokens(ctx).await?;
+            let tokens = fetch_logins_of_kind(ctx, LoginKind::ApiToken).await?;
             ctx.output(&tokens, || {
                 if tokens.is_empty() {
                     println!("No API tokens.");
                 }
                 for token in &tokens {
-                    println!("{}", token_label(token, ctx.show_ids));
+                    println!("{}", login_label(token, ctx.show_ids));
                 }
             })?;
         }
@@ -237,35 +290,48 @@ pub async fn handle_token_commands(
         }
 
         TokenCommands::Revoke(args) => {
-            let token_id = match args.token_id {
-                Some(token_id) => token_id,
-                None => {
-                    let tokens = fetch_tokens(ctx).await?;
-                    if tokens.is_empty() {
-                        return Err(CliError::NoActionPossible(
-                            "No API tokens.".into(),
-                        ));
-                    }
-                    select_inline(
-                        &tokens,
-                        "Select API token",
-                        "--token-id",
-                        |token| token_label(token, ctx.show_ids),
-                    )?
-                    .ok_or(CliError::Cancellation)?
-                    .id
-                }
-            };
-            let api_url = ctx.home_api_url().await?;
-            let access_token = ctx.get_access_token().await?;
-            requests::logins::delete(
-                ctx.client,
-                &api_url,
-                &access_token,
-                token_id,
-            )
-            .await?;
+            let tokens = fetch_logins_of_kind(ctx, LoginKind::ApiToken).await?;
+            let token_id = select_login(
+                ctx,
+                &tokens,
+                args.token_id,
+                "API token",
+                "--token-id",
+            )?;
+            delete_login(ctx, token_id).await?;
             ctx.message("Revoked API token.");
+        }
+    }
+    Ok(())
+}
+
+pub async fn handle_app_commands(
+    ctx: &mut CliContext<'_>,
+    command: &AppCommands,
+) -> Result<(), CliError> {
+    let apps = fetch_logins_of_kind(ctx, LoginKind::App).await?;
+    match command {
+        AppCommands::List => {
+            ctx.output(&apps, || {
+                if apps.is_empty() {
+                    println!("No connected apps.");
+                }
+                for app in &apps {
+                    println!("{}", login_label(app, ctx.show_ids));
+                }
+            })?;
+        }
+
+        AppCommands::Disconnect(args) => {
+            let app_id = select_login(
+                ctx,
+                &apps,
+                args.app_id,
+                "connected app",
+                "--app-id",
+            )?;
+            delete_login(ctx, app_id).await?;
+            ctx.message("Disconnected app.");
         }
     }
     Ok(())
