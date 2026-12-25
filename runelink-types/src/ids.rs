@@ -96,6 +96,19 @@ impl<Id: fmt::Display> fmt::Display for ResourceRef<Id> {
     }
 }
 
+/// Parses the `id@host` that it is displayed as.
+impl<Id: FromStr> FromStr for ResourceRef<Id> {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (id, host) = s.split_once('@').ok_or("expected id@host")?;
+        Ok(Self {
+            host: Host::parse(host).map_err(|_| "invalid host")?,
+            id: id.parse().map_err(|_| "invalid ID")?,
+        })
+    }
+}
+
 impl ServerId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
