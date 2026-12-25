@@ -195,6 +195,15 @@ pub struct ChannelCreateArgs {
     /// The body of the thread's first message, or of the post
     #[clap(long, requires = "thread", conflicts_with = "no_body")]
     pub body: Option<String>,
+    /// Metadata of that message as a JSON object, or null for none
+    #[clap(
+        long,
+        requires = "thread",
+        conflicts_with = "no_body",
+        value_name = "JSON",
+        value_parser = super::metadata::parse_metadata
+    )]
+    pub message_metadata: Option<String>,
     /// Start the thread without a first message
     #[clap(long, requires = "thread")]
     pub no_body: bool,
