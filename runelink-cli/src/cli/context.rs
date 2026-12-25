@@ -1,6 +1,8 @@
 use reqwest::{Client, StatusCode};
 use runelink_client::requests;
-use runelink_types::{API_TOKEN_PREFIX, Host, UserRef};
+use runelink_types::{
+    API_TOKEN_PREFIX, Host, LinkedAccountLogin, TokenResponse, UserRef,
+};
 use serde::Serialize;
 use std::io::{ErrorKind, Write};
 use time::OffsetDateTime;
@@ -16,6 +18,10 @@ const MAX_PASSWORD_ATTEMPTS: u32 = 3;
 
 /// What the user sees in their list of sessions
 const SESSION_NAME: &str = "Runelink CLI";
+
+/// Linked accounts often have no password.
+const LINKED_LOGIN_HINT: &str = "To log in to a linked account, run `rune \
+    account linked login` with the account that manages it.";
 
 pub struct CliContext<'a> {
     pub client: &'a Client,
@@ -233,7 +239,7 @@ impl<'a> CliContext<'a> {
             return Err(CliError::AuthenticationFailed(format!(
                 "Cannot prompt for the password of {user_ref} without a \
                  terminal or with --non-interactive. Run `rune login \
-                 --account {user_ref} --password-stdin`."
+                 --account {user_ref} --password-stdin`. {LINKED_LOGIN_HINT}"
             )));
         }
 
@@ -283,7 +289,8 @@ impl<'a> CliContext<'a> {
                     _,
                 )) => {
                     return Err(CliError::NotFound(format!(
-                        "Account not found on host: {user_ref}"
+                        "Account not found on host, or it has no password: \
+                         {user_ref}. {LINKED_LOGIN_HINT}"
                     )));
                 }
                 Err(e) => return Err(e.into()),
@@ -297,24 +304,54 @@ impl<'a> CliContext<'a> {
             })
         })?;
 
-        let access_token = token_response.access_token;
+        let access_token = token_response.access_token.clone();
+        self.store_session(user_ref, token_response, client_id)?;
+        Ok(access_token)
+    }
+
+    /// Logs in to an account that is linked to the current one.
+    pub async fn login_with_link(
+        &mut self,
+        user_ref: &UserRef,
+    ) -> Result<(), CliError> {
+        let api_url = self.home_api_url().await?;
+        let access_token = self.get_access_token().await?;
+        let client_id = Uuid::new_v4().to_string();
+        let token_response = requests::logins::log_in_linked_account(
+            self.client,
+            &api_url,
+            &access_token,
+            &LinkedAccountLogin {
+                name: user_ref.name.clone(),
+                client_id: Some(client_id.clone()),
+                session_name: Some(SESSION_NAME.into()),
+            },
+        )
+        .await?;
+        self.store_session(user_ref, token_response, client_id)
+    }
+
+    fn store_session(
+        &mut self,
+        user_ref: &UserRef,
+        tokens: TokenResponse,
+        client_id: String,
+    ) -> Result<(), CliError> {
         *self.auth_cache = AuthCache::load()?;
         self.auth_cache.set(
             user_ref,
             AccountAuth {
-                refresh_token: Some(token_response.refresh_token),
-                access_token: Some(access_token.clone()),
+                refresh_token: Some(tokens.refresh_token),
+                access_token: Some(tokens.access_token),
                 expires_at: Some(
                     OffsetDateTime::now_utc().unix_timestamp()
-                        + token_response.expires_in,
+                        + tokens.expires_in,
                 ),
                 client_id: Some(client_id),
                 scope: None,
             },
         );
-        self.auth_cache.save()?;
-
-        Ok(access_token)
+        self.auth_cache.save()
     }
 
     /// Logs in with an API token, which is stored after checking that it

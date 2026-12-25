@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
-use runelink_client::validation::validate_login_name;
+use runelink_client::validation::{validate_login_name, validate_username};
+use runelink_types::auth::TokenResponse;
 use runelink_types::login::{
-    CreatedApiToken, Login, LoginId, LoginSession, LoginSessionId, NewApiToken,
+    CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginKind,
+    LoginSession, LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
 };
-use runelink_types::user::UserRef;
+use runelink_types::user::{NewUser, User, UserRef, UserRole};
 use time::OffsetDateTime;
 
 use crate::{
+    actors::FirstLogin,
     auth::Session,
     auth_service,
     bearer_auth::Credential,
@@ -74,10 +77,91 @@ pub async fn create_api_token(
     Ok(CreatedApiToken { login, token })
 }
 
-/// Revoke one of the user's API tokens, closing its connections. The connection
-/// that asked, if any, stays open and is only logged out, so that the client
-/// gets its reply. Passwords can't be deleted, as there is no way to add one
-/// again yet.
+/// Create a password for a user who has none, such as a linked account.
+pub async fn create_password(
+    state: &AppState,
+    session: &Session,
+    new_password: NewPassword,
+) -> ApiResult<Login> {
+    let auth = session.client_auth()?;
+    let hash = auth_service::hash_password(new_password.password).await?;
+    queries::logins::insert_password(&*state.db_pool, &auth.user_ref, &hash)
+        .await
+        .map_err(|error| match error {
+            ApiError::UniqueViolation => {
+                ApiError::Conflict("The user already has a password".into())
+            }
+            error => error,
+        })
+}
+
+/// List the accounts that the user manages.
+pub async fn get_linked_accounts(
+    state: &AppState,
+    session: &Session,
+) -> ApiResult<Vec<User>> {
+    let auth = session.client_auth()?;
+    queries::logins::get_users_by_manager(&state.db_pool, &auth.user_ref).await
+}
+
+/// Create a user that the user manages. Only their manager can log in as them,
+/// until they are given other logins.
+pub async fn create_linked_account(
+    state: &AppState,
+    session: &Session,
+    new_account: NewLinkedAccount,
+) -> ApiResult<User> {
+    let manager = &session.client_auth()?.user_ref;
+    let name = validate_username(&new_account.name)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let new_user = NewUser {
+        name,
+        host: state.config.public_host().clone(),
+        role: UserRole::User,
+    };
+    state
+        .actors
+        .create_user(
+            new_user,
+            Some(FirstLogin::Manager {
+                name: manager.name.clone(),
+            }),
+            session.authorization(),
+        )
+        .await
+}
+
+/// Start a session as one of the user's linked accounts.
+pub async fn log_in_linked_account(
+    state: &AppState,
+    session: &Session,
+    login: LinkedAccountLogin,
+) -> ApiResult<TokenResponse> {
+    let manager = &session.client_auth()?.user_ref;
+    let name = validate_username(&login.name)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let user_ref = UserRef::new(name, manager.host.clone());
+    let login_id = queries::logins::get_manager_login(
+        &state.db_pool,
+        &user_ref,
+        &manager.name,
+    )
+    .await?;
+    let issued = auth_service::start_session(
+        state,
+        user_ref,
+        login_id,
+        login.client_id,
+        login.session_name,
+        None,
+    )
+    .await?;
+    Ok(issued.response)
+}
+
+/// Delete one of the user's API tokens, or the password of a linked account,
+/// closing its connections. The connection that asked, if any, stays open and
+/// is only logged out, so that the client gets its reply.
 pub async fn delete(
     state: &AppState,
     session: &Session,
@@ -85,12 +169,11 @@ pub async fn delete(
     asking: Option<ConnId>,
 ) -> ApiResult<()> {
     let user_ref = session.client_auth()?.user_ref.clone();
-    let credential = Credential::ApiToken(login_id);
     revoke(
         &state.db_pool,
         &state.client_ws_manager,
         user_ref,
-        credential,
+        Revoked::Login(login_id),
         asking,
     )
     .await
@@ -104,40 +187,58 @@ pub async fn delete_session(
     asking: Option<ConnId>,
 ) -> ApiResult<()> {
     let user_ref = session.client_auth()?.user_ref.clone();
-    let credential = Credential::Session(session_id);
     revoke(
         &state.db_pool,
         &state.client_ws_manager,
         user_ref,
-        credential,
+        Revoked::Session(session_id),
         asking,
     )
     .await
 }
 
-/// Deletes one of the user's credentials and closes its connections. This runs
-/// in its own task, as a request is dropped when its client disconnects, which
-/// could be after the deletion but before the connections are closed.
+enum Revoked {
+    /// Along with the sessions it started
+    Login(LoginId),
+    Session(LoginSessionId),
+}
+
+/// Deletes one of the user's logins or sessions and closes its connections.
+/// This runs in its own task, as a request is dropped when its client
+/// disconnects, which could be after the deletion but before the connections
+/// are closed.
 async fn revoke(
     pool: &Arc<DbPool>,
     clients: &ClientWsManager,
     user_ref: UserRef,
-    credential: Credential,
+    revoked: Revoked,
     asking: Option<ConnId>,
 ) -> ApiResult<()> {
     let (pool, clients) = (pool.clone(), clients.clone());
     tokio::spawn(async move {
-        let deleted = match credential {
-            Credential::ApiToken(id) => {
-                queries::logins::delete_api_token(&pool, &user_ref, id).await?
+        let credential = match revoked {
+            Revoked::Login(id) => {
+                match queries::logins::delete(&pool, &user_ref, id).await? {
+                    Some(LoginKind::ApiToken) => Credential::ApiToken(id),
+                    // Its sessions, however many, were deleted with it.
+                    Some(_) => {
+                        return auth_service::close_inactive(
+                            &pool, &clients, asking,
+                        )
+                        .await;
+                    }
+                    None => return Err(ApiError::NotFound),
+                }
             }
-            Credential::Session(id) => {
-                queries::logins::delete_session(&pool, &user_ref, id).await?
+            Revoked::Session(id) => {
+                if !queries::logins::delete_session(&pool, &user_ref, id)
+                    .await?
+                {
+                    return Err(ApiError::NotFound);
+                }
+                Credential::Session(id)
             }
         };
-        if !deleted {
-            return Err(ApiError::NotFound);
-        }
         clients.revoke(&user_ref, credential, asking).await;
         Ok(())
     })
@@ -190,15 +291,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let credential = Credential::ApiToken(token.id);
-
         let clients = ClientWsManager::new(Presence::new().0);
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let conn_id =
             clients.register_connection(sender, BTreeMap::new()).await;
         let auth = ClientAuth {
             user_ref: user_ref.clone(),
-            credential,
+            credential: Credential::ApiToken(token.id),
         };
         clients.authenticate_connection(conn_id, auth).await;
 
@@ -209,8 +308,13 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        let request =
-            revoke(&pool, &clients, user_ref.clone(), credential, None);
+        let request = revoke(
+            &pool,
+            &clients,
+            user_ref.clone(),
+            Revoked::Login(token.id),
+            None,
+        );
         let dropped = timeout(Duration::from_millis(200), request).await;
         assert!(dropped.is_err());
         tx.rollback().await.unwrap();

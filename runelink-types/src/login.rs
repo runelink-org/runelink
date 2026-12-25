@@ -20,6 +20,9 @@ pub enum LoginKind {
     /// A token that clients send in place of an access token, without a
     /// session
     ApiToken,
+    /// Lets the manager of a linked account, another user of the same host,
+    /// start sessions as it
+    Manager,
 }
 
 /// One of the ways that a user can log in to their home host. All of them give
@@ -30,6 +33,8 @@ pub struct Login {
     pub kind: LoginKind,
     /// Chosen by the user, for API tokens
     pub name: Option<String>,
+    /// The manager who can log in with it, who is always on the same host
+    pub manager_name: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     /// Approximate, and not updated while a connection stays open
@@ -57,6 +62,35 @@ pub struct LoginSession {
     pub expires_at: OffsetDateTime,
     /// Whether this is the session that asked
     pub current: bool,
+}
+
+/// A password for a user who has none yet.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewPassword {
+    pub password: String,
+}
+
+impl std::fmt::Debug for NewPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewPassword")
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// A new user that the user who creates it manages.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewLinkedAccount {
+    pub name: String,
+}
+
+/// Starts a session as one of the user's linked accounts.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkedAccountLogin {
+    pub name: String,
+    pub client_id: Option<String>,
+    /// Names the new session for the user
+    pub session_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,6 +127,7 @@ mod tests {
                 id: LoginId::new(),
                 kind: LoginKind::ApiToken,
                 name: Some("agent".into()),
+                manager_name: None,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 last_used_at: None,
                 expires_at: None,

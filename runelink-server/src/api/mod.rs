@@ -57,9 +57,19 @@ pub fn router() -> Router<AppState> {
         .route("/ping", get(ping))
         .route("/logins", get(logins::get_all))
         .route("/logins/api_tokens", post(logins::create_api_token))
+        .route("/logins/password", post(logins::create_password))
         .route("/logins/{id}", delete(logins::delete))
         .route("/sessions", get(logins::get_sessions))
         .route("/sessions/{id}", delete(logins::delete_session))
+        .route(
+            "/linked_accounts",
+            get(logins::get_linked_accounts)
+                .post(logins::create_linked_account),
+        )
+        .route(
+            "/linked_accounts/sessions",
+            post(logins::log_in_linked_account),
+        )
         .route("/users", get(users::get_all).post(users::create))
         .route(
             "/users/{host}/{name}",

@@ -30,12 +30,24 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// new ones keep appearing meanwhile.
 const DELETE_ATTEMPTS: usize = 3;
 
+/// How a new home user can log in.
+#[derive(Debug)]
+pub enum FirstLogin {
+    Password {
+        hash: String,
+    },
+    /// Another user of this host can log in as the new one.
+    Manager {
+        name: String,
+    },
+}
+
 #[derive(Debug)]
 pub(super) enum UserOp {
-    /// Create a home user, who can log in if a password hash is given.
+    /// Create a home user, who can't log in without a first login.
     Create {
         new_user: NewUser,
-        password_hash: Option<String>,
+        first_login: Option<FirstLogin>,
     },
     /// Change a home user, telling every host that knows them.
     UpdateHome(UserUpdate),
@@ -125,19 +137,31 @@ async fn execute(
     match op {
         UserOp::Create {
             new_user,
-            password_hash,
+            first_login,
         } => {
             let mut tx = ctx.db_pool.begin().await?;
             let user =
                 queries::users::insert(&mut tx, &new_user, NAME_REUSE_DELAY)
+                    .await
+                    .map_err(|error| match error {
+                        ApiError::UniqueViolation => ApiError::Conflict(
+                            "The name is already taken".into(),
+                        ),
+                        error => error,
+                    })?;
+            let user_ref = user.as_ref();
+            match first_login {
+                Some(FirstLogin::Password { hash }) => {
+                    queries::logins::insert_password(
+                        &mut *tx, &user_ref, &hash,
+                    )
                     .await?;
-            if let Some(password_hash) = password_hash {
-                queries::logins::insert_password(
-                    &mut *tx,
-                    &user.as_ref(),
-                    &password_hash,
-                )
-                .await?;
+                }
+                Some(FirstLogin::Manager { name }) => {
+                    queries::logins::insert_manager(&mut *tx, &user_ref, &name)
+                        .await?;
+                }
+                None => {}
             }
             tx.commit().await?;
             let _ = ctx
@@ -237,6 +261,19 @@ async fn execute(
 async fn delete(actors: &Actors, user_ref: &UserRef) -> ApiResult<()> {
     let ctx = &actors.ctx;
     for _ in 0..DELETE_ATTEMPTS {
+        // The database refuses this too, but only after the memberships are
+        // gone.
+        let linked =
+            queries::logins::get_users_by_manager(&ctx.db_pool, user_ref)
+                .await?;
+        if !linked.is_empty() {
+            let names: Vec<_> =
+                linked.iter().map(|user| user.name.as_str()).collect();
+            return Err(ApiError::Conflict(format!(
+                "The user has linked accounts, which must be deleted first: {}",
+                names.join(", ")
+            )));
+        }
         let server_ids = queries::memberships::get_local_server_ids_for_user(
             &*ctx.db_pool,
             user_ref,

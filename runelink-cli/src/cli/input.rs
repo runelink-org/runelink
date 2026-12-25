@@ -43,6 +43,20 @@ pub fn read_input_preserving_whitespace(
     read_input_internal(prompt, false)
 }
 
+/// Reads a password to set from the first line of stdin, or prompts for it.
+pub fn read_new_password(from_stdin: bool) -> Result<String, CliError> {
+    if from_stdin {
+        return read_secret_stdin("--password-stdin");
+    }
+    read_password("Password: ")?.ok_or_else(|| {
+        CliError::InvalidArgument(
+            "Password is required. Pass --password-stdin to read it from \
+             stdin."
+                .into(),
+        )
+    })
+}
+
 /// Reads a password or token from the first line of stdin, for `flag`.
 pub fn read_secret_stdin(flag: &str) -> Result<String, CliError> {
     if io::stdin().is_terminal() {

@@ -25,8 +25,8 @@ use crate::{
     host::Host,
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     login::{
-        CreatedApiToken, Login, LoginId, LoginSession, LoginSessionId,
-        NewApiToken,
+        CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginSession,
+        LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
     },
     message::{
         Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
@@ -110,8 +110,11 @@ pub enum ClientWsRequest {
     /// The user's own logins
     LoginsGetAll,
     LoginsCreateApiToken(NewApiToken),
-    /// Revokes one of the user's API tokens, closing its connections. This
-    /// connection is only logged out, so that it gets the reply.
+    /// Fails if the user already has a password.
+    LoginsCreatePassword(NewPassword),
+    /// Deletes an API token, or the password of a linked account, along with
+    /// its sessions and connections. This connection is only logged out, so
+    /// that it gets the reply.
     LoginsDelete {
         login_id: LoginId,
     },
@@ -122,6 +125,12 @@ pub enum ClientWsRequest {
     LoginSessionsDelete {
         session_id: LoginSessionId,
     },
+    /// The accounts that the user manages
+    LinkedAccountsGetAll,
+    LinkedAccountsCreate(NewLinkedAccount),
+    /// Replies with tokens for the linked account. This connection stays
+    /// logged in as the user.
+    LinkedAccountsLogIn(LinkedAccountLogin),
     UsersCreate(NewUser),
     UsersGetAll,
     UsersGetByRef {
@@ -376,10 +385,13 @@ impl ClientWsRequest {
             Self::AuthTokenAccess(_) => Capability::AuthAuthenticate,
             Self::AuthUserinfo => Capability::AuthUserinfo,
             Self::AuthRegisterClient => Capability::AuthRegisterClient,
-            Self::LoginsGetAll | Self::LoginSessionsGetAll => {
-                Capability::LoginsRead
-            }
+            Self::LoginsGetAll
+            | Self::LoginSessionsGetAll
+            | Self::LinkedAccountsGetAll => Capability::LoginsRead,
             Self::LoginsCreateApiToken(_)
+            | Self::LoginsCreatePassword(_)
+            | Self::LinkedAccountsCreate(_)
+            | Self::LinkedAccountsLogIn(_)
             | Self::LoginsDelete { .. }
             | Self::LoginSessionsDelete { .. } => Capability::LoginsWrite,
             Self::UsersCreate(_) => Capability::UsersCreate,
@@ -477,12 +489,24 @@ impl ClientWsRequest {
             Self::LoginsCreateApiToken(_) => {
                 matches!(reply, Reply::LoginsCreateApiToken(_))
             }
+            Self::LoginsCreatePassword(_) => {
+                matches!(reply, Reply::LoginsCreatePassword(_))
+            }
             Self::LoginsDelete { .. } => matches!(reply, Reply::LoginsDelete),
             Self::LoginSessionsGetAll => {
                 matches!(reply, Reply::LoginSessionsGetAll(_))
             }
             Self::LoginSessionsDelete { .. } => {
                 matches!(reply, Reply::LoginSessionsDelete)
+            }
+            Self::LinkedAccountsGetAll => {
+                matches!(reply, Reply::LinkedAccountsGetAll(_))
+            }
+            Self::LinkedAccountsCreate(_) => {
+                matches!(reply, Reply::LinkedAccountsCreate(_))
+            }
+            Self::LinkedAccountsLogIn(_) => {
+                matches!(reply, Reply::LinkedAccountsLogIn(_))
             }
             Self::UsersCreate(_) => matches!(reply, Reply::UsersCreate(_)),
             Self::UsersGetAll => matches!(reply, Reply::UsersGetAll(_)),
@@ -661,9 +685,13 @@ pub enum ClientWsReply {
     AuthTokenAccess(ClientWsConnectionState),
     LoginsGetAll(Vec<Login>),
     LoginsCreateApiToken(CreatedApiToken),
+    LoginsCreatePassword(Login),
     LoginsDelete,
     LoginSessionsGetAll(Vec<LoginSession>),
     LoginSessionsDelete,
+    LinkedAccountsGetAll(Vec<User>),
+    LinkedAccountsCreate(User),
+    LinkedAccountsLogIn(TokenResponse),
     UsersCreate(User),
     UsersGetAll(Vec<User>),
     UsersGetByRef(User),

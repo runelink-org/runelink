@@ -1,5 +1,6 @@
 use runelink_types::{
-    Host, Login, LoginId, LoginKind, LoginSession, LoginSessionId, UserRef,
+    Host, Login, LoginId, LoginKind, LoginSession, LoginSessionId, User,
+    UserRef, UserRole,
 };
 use std::collections::HashSet;
 
@@ -17,16 +18,40 @@ pub async fn insert_password(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
     password_hash: &str,
-) -> ApiResult<()> {
-    sqlx::query!(
+) -> ApiResult<Login> {
+    let login = sqlx::query_as!(
+        Login,
         r#"
         INSERT INTO logins (id, user_name, user_host, kind, password_hash)
         VALUES ($1, $2, $3, 'password', $4)
+        RETURNING id AS "id: LoginId", kind AS "kind: LoginKind", name,
+            manager_name, created_at, last_used_at, expires_at
         "#,
         LoginId::new() as LoginId,
         user_ref.name,
         user_ref.host.as_str(),
         password_hash,
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(login)
+}
+
+/// Let another user of the same host log in as a user.
+pub async fn insert_manager(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    manager_name: &str,
+) -> ApiResult<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO logins (id, user_name, user_host, kind, manager_name)
+        VALUES ($1, $2, $3, 'manager', $4)
+        "#,
+        LoginId::new() as LoginId,
+        user_ref.name,
+        user_ref.host.as_str(),
+        manager_name,
     )
     .execute(executor)
     .await?;
@@ -48,7 +73,7 @@ pub async fn insert_api_token(
         )
         VALUES ($1, $2, $3, 'api_token', $4, $5, $6)
         RETURNING id AS "id: LoginId", kind AS "kind: LoginKind", name,
-            created_at, last_used_at, expires_at
+            manager_name, created_at, last_used_at, expires_at
         "#,
         LoginId::new() as LoginId,
         user_ref.name,
@@ -86,6 +111,50 @@ pub async fn get_password(
     Ok(login)
 }
 
+/// Get the login that lets another user of the same host log in as a user.
+pub async fn get_manager_login(
+    pool: &DbPool,
+    user_ref: &UserRef,
+    manager_name: &str,
+) -> ApiResult<LoginId> {
+    let login_id = sqlx::query_scalar!(
+        r#"
+        SELECT id AS "id: LoginId"
+        FROM logins
+        WHERE user_name = $1 AND user_host = $2 AND manager_name = $3
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        manager_name,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(login_id)
+}
+
+/// Get the users that `manager` can log in as, oldest first.
+pub async fn get_users_by_manager(
+    pool: &DbPool,
+    manager: &UserRef,
+) -> ApiResult<Vec<User>> {
+    let users = sqlx::query_as!(
+        User,
+        r#"
+        SELECT u.name, u.host AS "host: Host", u.display_name,
+            u.role AS "role: UserRole", u.created_at, u.updated_at, u.synced_at
+        FROM users u
+        JOIN logins l ON l.user_name = u.name AND l.user_host = u.host
+        WHERE l.manager_name = $1 AND l.user_host = $2
+        ORDER BY l.created_at, l.id
+        "#,
+        manager.name,
+        manager.host.as_str(),
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(users)
+}
+
 /// Get a user's logins that haven't expired, oldest first.
 pub async fn get_by_user(
     pool: &DbPool,
@@ -95,7 +164,7 @@ pub async fn get_by_user(
         Login,
         r#"
         SELECT id AS "id: LoginId", kind AS "kind: LoginKind", name,
-            created_at, last_used_at, expires_at
+            manager_name, created_at, last_used_at, expires_at
         FROM logins
         WHERE user_name = $1 AND user_host = $2
             AND (expires_at IS NULL OR expires_at > NOW())
@@ -346,25 +415,35 @@ pub async fn delete_expired(pool: &DbPool) -> ApiResult<()> {
     Ok(())
 }
 
-/// Delete one of a user's API tokens, returning whether it existed.
-pub async fn delete_api_token(
+/// Delete one of a user's API tokens or their password, returning which it was
+/// if it existed. Only linked accounts can lose their password, as their
+/// manager can still log in.
+pub async fn delete(
     pool: &DbPool,
     user_ref: &UserRef,
     login_id: LoginId,
-) -> ApiResult<bool> {
-    let result = sqlx::query!(
+) -> ApiResult<Option<LoginKind>> {
+    let kind = sqlx::query_scalar!(
         r#"
         DELETE FROM logins
         WHERE id = $1 AND user_name = $2 AND user_host = $3
-            AND kind = 'api_token'
+            AND (
+                kind = 'api_token'
+                OR kind = 'password' AND EXISTS (
+                    SELECT 1 FROM logins
+                    WHERE user_name = $2 AND user_host = $3
+                        AND kind = 'manager'
+                )
+            )
+        RETURNING kind AS "kind: LoginKind"
         "#,
         login_id as LoginId,
         user_ref.name,
         user_ref.host.as_str(),
     )
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(result.rows_affected() > 0)
+    Ok(kind)
 }
 
 /// Delete one of a user's sessions, returning whether it existed.
@@ -477,10 +556,11 @@ mod tests {
         let inactive = find_inactive(&pool, &auths).await.unwrap();
         assert_eq!(inactive, [&auths[1], &auths[3]]);
 
-        // Only the user themselves can delete them, and not the password.
-        assert!(!delete_api_token(&pool, &bob, valid.id).await.unwrap());
+        // Only the user themselves can delete them, and not the password, as
+        // nobody manages alice.
+        assert_eq!(delete(&pool, &bob, valid.id).await.unwrap(), None);
         assert!(!delete_session(&pool, &bob, live).await.unwrap());
-        assert!(!delete_api_token(&pool, &alice, password.id).await.unwrap());
+        assert_eq!(delete(&pool, &alice, password.id).await.unwrap(), None);
         insert_refresh_token(&pool, &alice.name, live, now, now + hour)
             .await
             .unwrap();
@@ -491,7 +571,10 @@ mod tests {
         };
         assert_eq!(extend(now + hour).await, None);
         assert_eq!(extend(now).await, Some((live, alice.clone())));
-        assert!(delete_api_token(&pool, &alice, valid.id).await.unwrap());
+        assert_eq!(
+            delete(&pool, &alice, valid.id).await.unwrap(),
+            Some(LoginKind::ApiToken)
+        );
         assert!(delete_session(&pool, &alice, live).await.unwrap());
         let inactive = find_inactive(&pool, &auths).await.unwrap();
         assert_eq!(inactive.len(), auths.len());

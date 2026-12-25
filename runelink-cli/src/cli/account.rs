@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use crate::{
     cli::input::{
         is_non_interactive, missing_argument, read_input_preserving_whitespace,
-        read_password, read_secret_stdin,
+        read_new_password, read_secret_stdin,
     },
     error::CliError,
     storage::{AccountConfig, resolve_api_url},
@@ -18,8 +18,10 @@ use crate::{
 
 use super::{
     context::CliContext,
+    linked_accounts::{LinkedAccountCommands, handle_linked_account_commands},
     logins::{
-        SessionCommands, TokenCommands, handle_session_commands,
+        PasswordCommands, SessionCommands, TokenCommands,
+        handle_password_commands, handle_session_commands,
         handle_token_commands,
     },
     select::select_inline,
@@ -50,12 +52,18 @@ pub enum AccountCommands {
     Delete(DeleteAccountArgs),
     /// Switch the active account
     Switch(SwitchArgs),
+    /// Manage the account's password
+    #[clap(subcommand)]
+    Password(PasswordCommands),
     /// Manage API tokens, which log in without a password
     #[clap(subcommand)]
     Token(TokenCommands),
     /// Manage the clients that are logged in to the account
     #[clap(subcommand)]
     Session(SessionCommands),
+    /// Manage linked accounts, which this account can log in to
+    #[clap(subcommand)]
+    Linked(LinkedAccountCommands),
 }
 
 #[derive(clap::Args, Debug)]
@@ -122,7 +130,7 @@ struct AccountListEntry<'a> {
 
 /// The local authentication state of an account, for `--json`.
 #[derive(Serialize)]
-struct AccountStatus<'a> {
+pub(super) struct AccountStatus<'a> {
     #[serde(flatten)]
     user_ref: &'a UserRef,
     active: bool,
@@ -136,7 +144,7 @@ struct AccountStatus<'a> {
 }
 
 impl<'a> AccountStatus<'a> {
-    fn new(
+    pub(super) fn new(
         user_ref: &'a UserRef,
         auth: Option<&'a AccountAuth>,
         active: bool,
@@ -290,34 +298,14 @@ pub async fn handle_account_commands(
             };
             let api_url =
                 resolve_api_url(ctx.client, ctx.config, &host).await?;
-            let password = if create_args.password_stdin {
-                read_secret_stdin("--password-stdin")?
-            } else {
-                read_password("Password: ")?.ok_or_else(|| {
-                    CliError::InvalidArgument(
-                        "Password is required. Pass --password-stdin to read \
-                         it from stdin."
-                            .into(),
-                    )
-                })?
-            };
-            let user_display = format!("{name}@{host}");
+            let password = read_new_password(create_args.password_stdin)?;
             let signup_req = SignupRequest {
                 name,
                 password: password.clone(),
             };
             let user =
                 requests::auth::signup(ctx.client, &api_url, &signup_req)
-                    .await
-                    .map_err(|error| match error {
-                        runelink_client::Error::Status(
-                            StatusCode::CONFLICT,
-                            _,
-                        ) => CliError::InvalidArgument(format!(
-                            "Name already taken: {user_display}"
-                        )),
-                        error => error.into(),
-                    })?;
+                    .await?;
             let user_ref = user.as_ref();
             ctx.config.get_or_create_account_config(user_ref.clone());
             if ctx.config.accounts.len() == 1 {
@@ -584,12 +572,20 @@ pub async fn handle_account_commands(
             ctx.message(format!("Deleted account/user: {user_ref}"));
         }
 
+        AccountCommands::Password(command) => {
+            handle_password_commands(ctx, command).await?;
+        }
+
         AccountCommands::Token(command) => {
             handle_token_commands(ctx, command).await?;
         }
 
         AccountCommands::Session(command) => {
             handle_session_commands(ctx, command).await?;
+        }
+
+        AccountCommands::Linked(command) => {
+            handle_linked_account_commands(ctx, command).await?;
         }
 
         AccountCommands::Switch(switch_args) => {

@@ -125,6 +125,16 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::LoginsCreateApiToken(created))
         }
 
+        ClientWsRequest::LoginsCreatePassword(new_password) => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let login =
+                ops::logins::create_password(state, &session, new_password)
+                    .await?;
+            Ok(ClientWsReply::LoginsCreatePassword(login))
+        }
+
         ClientWsRequest::LoginsDelete { login_id } => {
             let session =
                 authorize_client(state, conn_id, ops::logins::auth::manage())
@@ -154,6 +164,38 @@ pub(super) async fn handle_client_request(
             )
             .await?;
             Ok(ClientWsReply::LoginSessionsDelete)
+        }
+
+        ClientWsRequest::LinkedAccountsGetAll => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let users =
+                ops::logins::get_linked_accounts(state, &session).await?;
+            Ok(ClientWsReply::LinkedAccountsGetAll(users))
+        }
+
+        ClientWsRequest::LinkedAccountsCreate(new_account) => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let user = ops::logins::create_linked_account(
+                state,
+                &session,
+                new_account,
+            )
+            .await?;
+            Ok(ClientWsReply::LinkedAccountsCreate(user))
+        }
+
+        ClientWsRequest::LinkedAccountsLogIn(login) => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let tokens =
+                ops::logins::log_in_linked_account(state, &session, login)
+                    .await?;
+            Ok(ClientWsReply::LinkedAccountsLogIn(tokens))
         }
 
         ClientWsRequest::UsersCreate(new_user) => {

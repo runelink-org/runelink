@@ -79,6 +79,7 @@ use crate::{
 use channel::ChannelOp;
 use dm_channel::{DmChannelActor, DmChannelOp, DmChannelOutput};
 use server::{ServerActor, ServerOp, ServerOutput};
+pub use user::FirstLogin;
 use user::{UserOp, UserOutput};
 
 /// Callers wait for room once this many operations are queued for an actor.
@@ -1056,18 +1057,18 @@ impl Actors {
         send(mailbox, ChannelOp::Delete(message_id), auth).await
     }
 
-    /// Create a home user, who can log in if a password hash is given.
+    /// Create a home user, who can't log in without a first login.
     pub async fn create_user(
         &self,
         new_user: NewUser,
-        password_hash: Option<String>,
+        first_login: Option<FirstLogin>,
         auth: Authorization,
     ) -> ApiResult<User> {
         let user_ref =
             UserRef::new(new_user.name.clone(), new_user.host.clone());
         let op = UserOp::Create {
             new_user,
-            password_hash,
+            first_login,
         };
         match self.user_op(user_ref, op, auth).await? {
             UserOutput::User(user) => Ok(user),
@@ -2384,6 +2385,66 @@ mod tests {
             names.collect::<Vec<_>>(),
             [Some("Alice K".to_string()), None, None]
         );
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn only_managers_log_in_to_linked_accounts_and_cant_be_deleted_first()
+    {
+        let f = fixture().await;
+        let manager = f.user_ref.clone();
+        let bot =
+            UserRef::new(format!("{}-bot", manager.name), manager.host.clone());
+        f.actors
+            .create_user(
+                NewUser {
+                    name: bot.name.clone(),
+                    host: bot.host.clone(),
+                    role: runelink_types::user::UserRole::User,
+                },
+                Some(FirstLogin::Manager {
+                    name: manager.name.clone(),
+                }),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let can_log_in = async |manager: &UserRef, user_ref| {
+            queries::logins::get_manager_login(&f.pool, user_ref, &manager.name)
+                .await
+                .is_ok()
+        };
+        assert!(can_log_in(&manager, &bot).await);
+        assert!(!can_log_in(&bot, &manager).await);
+        assert!(!can_log_in(&bot, &bot).await);
+
+        // Only those whose manager can still log in can lose their password.
+        for (user_ref, deletable) in [(&bot, true), (&manager, false)] {
+            let password =
+                queries::logins::insert_password(&*f.pool, user_ref, "hash")
+                    .await
+                    .unwrap();
+            let deleted =
+                queries::logins::delete(&f.pool, user_ref, password.id).await;
+            assert_eq!(deleted.unwrap().is_some(), deletable);
+        }
+
+        let delete = async |user_ref: &UserRef| {
+            f.actors
+                .delete_home_user(user_ref.clone(), Authorization::host())
+                .await
+        };
+        let refused = delete(&manager).await;
+        assert!(matches!(refused, Err(ApiError::Conflict(_))), "{refused:?}");
+        delete(&bot).await.unwrap();
+        delete(&manager).await.unwrap();
+
+        sqlx::query("DELETE FROM deleted_users WHERE name = $1")
+            .bind(&bot.name)
+            .execute(&*f.pool)
+            .await
+            .unwrap();
         f.cleanup().await;
     }
 

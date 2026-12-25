@@ -4,7 +4,10 @@ use axum::{
     response::IntoResponse,
 };
 use log::debug;
-use runelink_types::login::{LoginId, LoginSessionId, NewApiToken};
+use runelink_types::login::{
+    LinkedAccountLogin, LoginId, LoginSessionId, NewApiToken, NewLinkedAccount,
+    NewPassword,
+};
 
 use crate::{api::authorize_client, error::ApiResult, ops, state::AppState};
 
@@ -32,6 +35,20 @@ pub async fn create_api_token(
     let created =
         ops::logins::create_api_token(&state, &session, new_token).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// POST /logins/password
+pub async fn create_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(new_password): Json<NewPassword>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("POST /logins/password");
+    let session =
+        authorize_client(&state, &headers, ops::logins::auth::manage()).await?;
+    let login =
+        ops::logins::create_password(&state, &session, new_password).await?;
+    Ok((StatusCode::CREATED, Json(login)))
 }
 
 /// DELETE /logins/{id}
@@ -70,4 +87,45 @@ pub async fn delete_session(
         authorize_client(&state, &headers, ops::logins::auth::manage()).await?;
     ops::logins::delete_session(&state, &session, session_id, None).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// GET /linked_accounts
+pub async fn get_linked_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    debug!("GET /linked_accounts");
+    let session =
+        authorize_client(&state, &headers, ops::logins::auth::manage()).await?;
+    let users = ops::logins::get_linked_accounts(&state, &session).await?;
+    Ok((StatusCode::OK, Json(users)))
+}
+
+/// POST /linked_accounts
+pub async fn create_linked_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(new_account): Json<NewLinkedAccount>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("POST /linked_accounts\nnew_account = {new_account:#?}");
+    let session =
+        authorize_client(&state, &headers, ops::logins::auth::manage()).await?;
+    let user =
+        ops::logins::create_linked_account(&state, &session, new_account)
+            .await?;
+    Ok((StatusCode::CREATED, Json(user)))
+}
+
+/// POST /linked_accounts/sessions
+pub async fn log_in_linked_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(login): Json<LinkedAccountLogin>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("POST /linked_accounts/sessions\nlogin = {login:#?}");
+    let session =
+        authorize_client(&state, &headers, ops::logins::auth::manage()).await?;
+    let tokens =
+        ops::logins::log_in_linked_account(&state, &session, login).await?;
+    Ok((StatusCode::CREATED, Json(tokens)))
 }

@@ -116,10 +116,15 @@ fn required_capability(
         (&Method::POST, "/auth/token") => {
             required(Capability::AuthToken, auth::TOKEN_VERSIONS)
         }
-        (&Method::GET, "/logins") | (&Method::GET, "/sessions") => {
+        (&Method::GET, "/logins")
+        | (&Method::GET, "/sessions")
+        | (&Method::GET, "/linked_accounts") => {
             required(Capability::LoginsRead, logins::READ_VERSIONS)
         }
         (&Method::POST, "/logins/api_tokens")
+        | (&Method::POST, "/logins/password")
+        | (&Method::POST, "/linked_accounts")
+        | (&Method::POST, "/linked_accounts/sessions")
         | (&Method::DELETE, "/logins/{id}")
         | (&Method::DELETE, "/sessions/{id}") => {
             required(Capability::LoginsWrite, logins::WRITE_VERSIONS)
