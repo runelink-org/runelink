@@ -118,8 +118,8 @@ pub async fn get_sessions_by_user(
     let sessions = sqlx::query_as!(
         LoginSession,
         r#"
-        SELECT s.id AS "id: LoginSessionId", s.name, s.created_at,
-            s.last_used_at, s.expires_at,
+        SELECT s.id AS "id: LoginSessionId", l.kind AS "login_kind: LoginKind",
+            s.name, s.created_at, s.last_used_at, s.expires_at,
             s.id IS NOT DISTINCT FROM $3 AS "current!"
         FROM sessions s
         JOIN logins l ON l.id = s.login_id
