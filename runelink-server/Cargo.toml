@@ -6,12 +6,14 @@ repository.workspace = true
 
 [dependencies]
 runelink-client = { path = "../runelink-client" }
+runelink-tools = { path = "../runelink-tools" }
 runelink-types = { path = "../runelink-types", features = [ "sqlx" ] }
 axum = { version = "0.8.9", features = ["ws"] }
 clap = { version = "4.6.7", features = ["derive"] }
 toml = "1.1.8"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 url = { version = "2.5.8", features = ["serde"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["transport-streamable-http-server"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sqlx = { version = "0.9.0", features = [

@@ -4,6 +4,7 @@ members = [
     "runelink-client",
     "runelink-perf",
     "runelink-server",
+    "runelink-tools",
     "runelink-types",
 ]
 resolver = "2"

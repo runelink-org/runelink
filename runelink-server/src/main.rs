@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use axum::serve::ListenerExt;
+use axum::serve::{Listener, ListenerExt};
 use clap::Parser;
 use sqlx::migrate::Migrator;
 use tokio::{net::TcpListener, sync::RwLock, task::JoinSet};
@@ -28,6 +28,7 @@ mod error;
 mod ids;
 mod jwks_resolver;
 mod key_manager;
+mod mcp;
 mod oauth;
 mod ops;
 mod peer_policy;
@@ -122,8 +123,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         tokio::spawn(auth_service::run_expiry(app_state.clone()));
 
-        let app = api::router().with_state(app_state);
-
         let bind_addr = config.bind_addr();
         // Nagle's algorithm can delay a small write while earlier data is
         // unacknowledged, which stalls back-to-back WebSocket frames.
@@ -133,6 +132,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     log::warn!("Failed setting TCP_NODELAY: {error}");
                 }
             });
+        let app = api::router()
+            .merge(mcp::router(app_state.clone(), listener.local_addr()?)?)
+            .with_state(app_state);
         let host = config.public_host().clone();
 
         log::info!("Starting host {host} on {bind_addr}");

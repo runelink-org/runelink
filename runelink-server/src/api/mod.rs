@@ -10,7 +10,7 @@ use axum::{
     middleware,
     routing::{delete, get, post},
 };
-use tower_http::cors;
+use tower_http::cors::{self, CorsLayer};
 
 mod apps;
 mod auth;
@@ -41,13 +41,17 @@ async fn authorize_client(
     .await
 }
 
-/// Creates a router for all API endpoints.
-pub fn router() -> Router<AppState> {
-    let cors = cors::CorsLayer::new()
+/// Clients authenticate with tokens rather than cookies, so any page may use a
+/// host.
+pub fn cors() -> CorsLayer {
+    CorsLayer::new()
         .allow_origin(cors::Any)
         .allow_methods(cors::Any)
-        .allow_headers(cors::Any);
+        .allow_headers(cors::Any)
+}
 
+/// Creates a router for all API endpoints.
+pub fn router() -> Router<AppState> {
     Router::new()
         // Mount auth router (includes OIDC discovery and auth endpoints)
         .merge(auth::router())
@@ -204,7 +208,7 @@ pub fn router() -> Router<AppState> {
             axum::routing::delete(bans::delete),
         )
         .route_layer(middleware::from_fn(capabilities::require_capability))
-        .layer(cors)
+        .layer(cors())
 }
 
 pub async fn ping() -> &'static str {

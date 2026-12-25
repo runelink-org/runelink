@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{fmt, str::FromStr};
 use time::OffsetDateTime;
 
 use crate::host::Host;
@@ -95,6 +95,14 @@ impl From<&User> for UserRef {
             name: user.name.clone(),
             host: user.host.clone(),
         }
+    }
+}
+
+impl FromStr for UserRef {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse_subject(s).ok_or("expected name@host")
     }
 }
 
