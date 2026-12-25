@@ -131,14 +131,15 @@ pub async fn create_linked_account(
         .await
 }
 
-/// Start a session as one of the user's linked accounts.
-pub async fn log_in_linked_account(
+/// Get one of the user's linked accounts, and the login that the user can log in
+/// to it with.
+pub async fn get_linked_account(
     state: &AppState,
     session: &Session,
-    login: LinkedAccountLogin,
-) -> ApiResult<TokenResponse> {
+    name: &str,
+) -> ApiResult<(UserRef, LoginId)> {
     let manager = &session.client_auth()?.user_ref;
-    let name = validate_username(&login.name)
+    let name = validate_username(name)
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let user_ref = UserRef::new(name, manager.host.clone());
     let login_id = queries::logins::get_manager_login(
@@ -147,6 +148,17 @@ pub async fn log_in_linked_account(
         &manager.name,
     )
     .await?;
+    Ok((user_ref, login_id))
+}
+
+/// Start a session as one of the user's linked accounts.
+pub async fn log_in_linked_account(
+    state: &AppState,
+    session: &Session,
+    login: LinkedAccountLogin,
+) -> ApiResult<TokenResponse> {
+    let (user_ref, login_id) =
+        get_linked_account(state, session, &login.name).await?;
     let issued = auth_service::start_session(
         state,
         user_ref,
@@ -159,9 +171,9 @@ pub async fn log_in_linked_account(
     Ok(issued.response)
 }
 
-/// Delete one of the user's API tokens, or the password of a linked account,
-/// closing its connections. The connection that asked, if any, stays open and
-/// is only logged out, so that the client gets its reply.
+/// Delete one of the user's API tokens or connected apps, or the password of a
+/// linked account, closing its connections. The connection that asked, if any,
+/// stays open and is only logged out, so that the client gets its reply.
 pub async fn delete(
     state: &AppState,
     session: &Session,

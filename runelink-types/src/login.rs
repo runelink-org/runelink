@@ -23,6 +23,8 @@ pub enum LoginKind {
     /// Lets the manager of a linked account, another user of the same host,
     /// start sessions as it
     Manager,
+    /// Starts a session each time that the user connects the app with OAuth
+    App,
 }
 
 /// One of the ways that a user can log in to their home host. All of them give
@@ -31,10 +33,12 @@ pub enum LoginKind {
 pub struct Login {
     pub id: LoginId,
     pub kind: LoginKind,
-    /// Chosen by the user, for API tokens
+    /// Chosen by the user for API tokens, and by the app for apps
     pub name: Option<String>,
     /// The manager who can log in with it, who is always on the same host
     pub manager_name: Option<String>,
+    /// The URL of the client ID metadata document that identifies an app
+    pub client_id: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     /// Approximate, and not updated while a connection stays open
@@ -128,6 +132,7 @@ mod tests {
                 kind: LoginKind::ApiToken,
                 name: Some("agent".into()),
                 manager_name: None,
+                client_id: None,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 last_used_at: None,
                 expires_at: None,

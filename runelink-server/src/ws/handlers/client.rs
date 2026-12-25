@@ -198,6 +198,24 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::LinkedAccountsLogIn(tokens))
         }
 
+        ClientWsRequest::AppsPreviewAuthorization(request) => {
+            authorize_client(state, conn_id, ops::logins::auth::manage())
+                .await?;
+            let preview =
+                ops::apps::preview_authorization(state, request).await?;
+            Ok(ClientWsReply::AppsPreviewAuthorization(preview))
+        }
+
+        ClientWsRequest::AppsAuthorize(new_authorization) => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let authorization =
+                ops::apps::authorize(state, &session, new_authorization)
+                    .await?;
+            Ok(ClientWsReply::AppsAuthorize(authorization))
+        }
+
         ClientWsRequest::UsersCreate(new_user) => {
             let session =
                 authorize_client(state, conn_id, ops::users::auth::create())
