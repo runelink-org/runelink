@@ -43,12 +43,12 @@ pub fn read_input_preserving_whitespace(
     read_input_internal(prompt, false)
 }
 
-/// Reads a password from the first line of stdin, for `--password-stdin`.
-pub fn read_password_stdin() -> Result<String, CliError> {
+/// Reads a password or token from the first line of stdin, for `flag`.
+pub fn read_secret_stdin(flag: &str) -> Result<String, CliError> {
     if io::stdin().is_terminal() {
-        return Err(CliError::InvalidArgument(
-            "--password-stdin needs the password piped to stdin.".into(),
-        ));
+        return Err(CliError::InvalidArgument(format!(
+            "{flag} needs its value piped to stdin."
+        )));
     }
     let mut buf = String::new();
     io::stdin().read_line(&mut buf)?;
@@ -56,7 +56,7 @@ pub fn read_password_stdin() -> Result<String, CliError> {
     let password = line.strip_suffix('\r').unwrap_or(line);
     if password.is_empty() {
         return Err(CliError::InvalidArgument(
-            "No password provided on stdin.".into(),
+            "Nothing provided on stdin.".into(),
         ));
     }
     Ok(password.into())

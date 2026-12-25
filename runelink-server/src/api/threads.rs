@@ -33,7 +33,7 @@ pub async fn create(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::create(&state, &channel_ref).await?,
     )
     .await?;
@@ -56,7 +56,7 @@ pub async fn get_by_channel(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::get_by_id(&state, &channel_ref).await?,
     )
     .await?;
@@ -80,7 +80,7 @@ pub async fn get_by_server(
     debug!("GET /servers/{}/{}/threads", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::get_by_server(&server_ref),
     )
     .await?;
@@ -98,7 +98,7 @@ pub async fn get_by_id(
     debug!("GET /threads/{}/{}", thread_ref.host, thread_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::get_by_id(&state, &thread_ref).await?,
     )
     .await?;
@@ -116,7 +116,7 @@ pub async fn update(
     debug!("PATCH /threads/{}/{}", thread_ref.host, thread_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::update(&state, &thread_ref).await?,
     )
     .await?;
@@ -134,7 +134,7 @@ pub async fn delete(
     debug!("DELETE /threads/{}/{}", thread_ref.host, thread_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::delete(&state, &thread_ref).await?,
     )
     .await?;
@@ -151,7 +151,7 @@ pub async fn join(
     debug!("POST /threads/{}/{}/join", thread_ref.host, thread_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::join(&state, &thread_ref).await?,
     )
     .await?;
@@ -168,7 +168,7 @@ pub async fn leave(
     debug!("POST /threads/{}/{}/leave", thread_ref.host, thread_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::threads::auth::leave(),
     )
     .await?;

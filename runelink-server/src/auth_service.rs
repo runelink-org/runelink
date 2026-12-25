@@ -1,19 +1,23 @@
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier, password_hash::phc::PasswordHash,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, Header, Validation};
-use runelink_client::validation::validate_username;
+use rand::{TryRng, rngs::SysRng};
+use runelink_client::validation::{validate_login_name, validate_username};
 use runelink_types::{
-    ClientAccessClaims, NewUser, RefreshToken, SignupRequest, TokenResponse,
-    User, UserRef, UserRole,
+    API_TOKEN_PREFIX, ClientAccessClaims, LoginSessionId, NewUser,
+    SignupRequest, TokenResponse, User, UserRef, UserRole,
     auth::{AuthTokenPasswordRequest, AuthTokenRefreshRequest},
 };
+use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::Semaphore;
 
 use crate::{
     auth::Authorization,
-    bearer_auth::ClientAuth,
+    bearer_auth::{ClientAuth, Credential},
     error::{ApiError, ApiResult},
     ids::ConnId,
     queries,
@@ -33,20 +37,55 @@ const REFRESH_TOKEN_LIFETIME: Duration = Duration::days(30);
 /// replacement instead of all but one being logged out.
 const REFRESH_TOKEN_REUSE_GRACE: Duration = Duration::minutes(2);
 
-/// How long a deleted user's name stays reserved: longer than any token
-/// issued to the deleted user stays valid, plus validator leeway and skew.
-pub const NAME_REUSE_DELAY: Duration =
-    Duration::minutes(ACCESS_TOKEN_LIFETIME.whole_minutes() + 5);
+/// How long a deleted user's name stays reserved, so that nothing still in
+/// flight for the deleted user can reach a new one. Their tokens stop working
+/// at once.
+pub const NAME_REUSE_DELAY: Duration = Duration::hours(1);
+
+/// How often expired logins and sessions are deleted.
+const EXPIRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct IssuedClientToken {
-    pub user_ref: UserRef,
+    pub auth: ClientAuth,
     pub response: TokenResponse,
 }
 
-pub fn authenticate_access_token(
+fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("failed to obtain token entropy from the OS");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn generate_api_token() -> String {
+    format!("{API_TOKEN_PREFIX}{}", generate_token())
+}
+
+pub fn hash_api_token(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+/// Authenticate an access token or an API token, whose session or login must
+/// not have been revoked.
+pub async fn authenticate_access_token(
     state: &AppState,
     access_token: &str,
 ) -> ApiResult<ClientAuth> {
+    let auth = if access_token.starts_with(API_TOKEN_PREFIX) {
+        let token_hash = hash_api_token(access_token);
+        queries::logins::use_api_token(&state.db_pool, &token_hash).await?
+    } else {
+        let session_id = decode_access_token(state, access_token)?.session_id;
+        queries::logins::find_session(&state.db_pool, session_id).await?
+    };
+    auth.ok_or_else(|| ApiError::AuthError("Expired or revoked token".into()))
+}
+
+fn decode_access_token(
+    state: &AppState,
+    access_token: &str,
+) -> ApiResult<ClientAccessClaims> {
     let server_id = state.config.api_url();
     let mut validation = Validation::new(Algorithm::EdDSA);
     validation.set_audience(std::slice::from_ref(&server_id));
@@ -58,45 +97,67 @@ pub fn authenticate_access_token(
         &validation,
     )
     .map_err(|_| ApiError::AuthError("Invalid or expired token".into()))?;
-
-    Ok(ClientAuth {
-        claims: data.claims,
-    })
+    Ok(data.claims)
 }
 
-/// Authenticate a client websocket connection as a user that still exists.
+/// Authenticate a client websocket connection as a user that is still logged
+/// in.
 ///
-/// Unlike single requests, a connection can outlive many requests, so it is
-/// checked against the database once. The check runs after registering the
-/// connection: a concurrent deletion either deauthenticates it afterwards or
-/// is seen by the check.
+/// Requests on a connection aren't checked against the database again, so
+/// revoking or expiring its credential closes it. The check here runs
+/// after registering the connection: a concurrent revocation or user deletion
+/// either ends it afterwards or is seen by the check.
 pub async fn authenticate_connection(
     state: &AppState,
     conn_id: ConnId,
-    user_ref: UserRef,
+    auth: ClientAuth,
 ) -> ApiResult<()> {
     let authenticated = state
         .client_ws_manager
-        .authenticate_connection(conn_id, user_ref.clone())
+        .authenticate_connection(conn_id, auth.clone())
         .await;
     if !authenticated {
         return Err(ApiError::Internal(
             "Client websocket connection not registered".into(),
         ));
     }
-    if let Err(error) =
-        queries::users::get_by_ref(&*state.db_pool, user_ref).await
+    // Logins are deleted with their user.
+    let result = match queries::logins::find_inactive(
+        &state.db_pool,
+        std::slice::from_ref(&auth),
+    )
+    .await
     {
+        Ok(inactive) if inactive.is_empty() => return Ok(()),
+        Ok(_) => ApiError::AuthError("No longer logged in".into()),
+        Err(error) => error,
+    };
+    state
+        .client_ws_manager
+        .deauthenticate_connection(conn_id)
+        .await;
+    Err(result)
+}
+
+/// Deletes logins and sessions soon after they expire and closes their
+/// connections, for as long as the host runs.
+pub async fn run_expiry(state: AppState) {
+    loop {
+        tokio::time::sleep(EXPIRY_INTERVAL).await;
+        if let Err(error) = delete_expired(&state).await {
+            log::warn!("Failed to delete expired logins: {error}");
+        }
+    }
+}
+
+async fn delete_expired(state: &AppState) -> ApiResult<()> {
+    queries::logins::delete_expired(&state.db_pool).await?;
+    let auths = state.client_ws_manager.all_authenticated().await;
+    for auth in queries::logins::find_inactive(&state.db_pool, &auths).await? {
         state
             .client_ws_manager
-            .deauthenticate_connection(conn_id)
+            .revoke(&auth.user_ref, auth.credential, None)
             .await;
-        return Err(match error {
-            ApiError::NotFound => {
-                ApiError::AuthError("User no longer exists".into())
-            }
-            error => error,
-        });
     }
     Ok(())
 }
@@ -137,7 +198,7 @@ pub async fn signup(
     })
     .await?
     .map_err(|error| ApiError::Internal(format!("hashing error: {error}")))?;
-    // The user and their account are created together.
+    // The user and their password are created together.
     state
         .actors
         .create_user(new_user, Some(password_hash), Authorization::host())
@@ -153,18 +214,17 @@ pub async fn issue_password_token(
     let client_id = request.client_id.unwrap_or_else(|| "default".into());
     let scope = request.scope.unwrap_or_else(|| "openid".into());
 
-    let user = queries::users::get_by_ref(
-        &*state.db_pool,
-        UserRef::new(username, state.config.public_host().clone()),
-    )
-    .await?;
+    let session_name = request
+        .session_name
+        .map(|name| validate_login_name(&name))
+        .transpose()
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
 
-    let user_ref = user.as_ref();
-    let account =
-        queries::accounts::get_by_user(&state.db_pool, user_ref.clone())
-            .await?;
+    let user_ref = UserRef::new(username, state.config.public_host().clone());
+    let login =
+        queries::logins::get_password(&state.db_pool, &user_ref).await?;
     run_password_work(move || {
-        let parsed_hash = PasswordHash::new(&account.password_hash)
+        let parsed_hash = PasswordHash::new(&login.password_hash)
             .map_err(|_| ApiError::AuthError("invalid password hash".into()))?;
         Argon2::default()
             .verify_password(request.password.as_bytes(), &parsed_hash)
@@ -172,56 +232,71 @@ pub async fn issue_password_token(
     })
     .await??;
 
-    issue_client_token_response(state, user_ref, client_id, scope).await
+    let now = OffsetDateTime::now_utc();
+    let mut tx = state.db_pool.begin().await?;
+    queries::logins::touch(&mut *tx, login.id).await?;
+    let session_id = queries::logins::insert_session(
+        &mut *tx,
+        login.id,
+        &client_id,
+        session_name.as_deref(),
+        now,
+        now + REFRESH_TOKEN_LIFETIME,
+    )
+    .await?;
+    let issued =
+        issue_client_tokens(state, &mut tx, user_ref, session_id, scope, now)
+            .await?;
+    tx.commit().await?;
+    Ok(issued)
 }
 
 pub async fn issue_refresh_token(
     state: &AppState,
     request: AuthTokenRefreshRequest,
 ) -> ApiResult<IssuedClientToken> {
-    let refresh_token =
-        queries::tokens::get_refresh(&state.db_pool, &request.refresh_token)
-            .await?;
-
-    let now = OffsetDateTime::now_utc();
-    if refresh_token.revoked || refresh_token.expires_at <= now {
-        return Err(ApiError::AuthError(
-            "refresh token expired or revoked".into(),
-        ));
-    }
-
-    let user_ref = UserRef::new(
-        refresh_token.user_name.clone(),
-        refresh_token.user_host.clone(),
-    );
-    let client_id =
-        request.client_id.unwrap_or(refresh_token.client_id.clone());
     let scope = request.scope.unwrap_or_else(|| "openid".into());
-
-    let issued =
-        issue_client_token_response(state, user_ref, client_id, scope).await?;
-    queries::tokens::expire_refresh_by(
-        &state.db_pool,
-        &refresh_token.token,
+    let now = OffsetDateTime::now_utc();
+    let mut tx = state.db_pool.begin().await?;
+    // The client ID isn't checked, as the web client may send another one than
+    // it logged in with.
+    let (session_id, user_ref) = queries::logins::extend_session(
+        &mut *tx,
+        &request.refresh_token,
+        now,
+        now + REFRESH_TOKEN_LIFETIME,
+    )
+    .await?
+    .ok_or_else(|| {
+        ApiError::AuthError("Expired or revoked refresh token".into())
+    })?;
+    queries::logins::expire_refresh_token_by(
+        &mut *tx,
+        &request.refresh_token,
         now + REFRESH_TOKEN_REUSE_GRACE,
     )
     .await?;
+    let issued =
+        issue_client_tokens(state, &mut tx, user_ref, session_id, scope, now)
+            .await?;
+    tx.commit().await?;
     Ok(issued)
 }
 
-async fn issue_client_token_response(
+async fn issue_client_tokens(
     state: &AppState,
+    connection: &mut PgConnection,
     user_ref: UserRef,
-    client_id: String,
+    session_id: LoginSessionId,
     scope: String,
+    now: OffsetDateTime,
 ) -> ApiResult<IssuedClientToken> {
-    let lifetime = ACCESS_TOKEN_LIFETIME;
     let claims = ClientAccessClaims::new(
         &user_ref,
-        client_id.clone(),
+        session_id,
         state.config.api_url(),
         scope,
-        lifetime,
+        ACCESS_TOKEN_LIFETIME,
     );
     let access_token = jsonwebtoken::encode(
         &Header::new(Algorithm::EdDSA),
@@ -229,25 +304,26 @@ async fn issue_client_token_response(
         &state.key_manager.private_key,
     )
     .map_err(|error| ApiError::Internal(format!("jwt error: {error}")))?;
-
-    let refresh_token =
-        RefreshToken::new(user_ref.clone(), client_id, REFRESH_TOKEN_LIFETIME);
-    // Issuing is when a user's tokens grow, so their stale ones go then.
-    queries::tokens::delete_stale_refresh(
-        &state.db_pool,
-        &user_ref,
-        refresh_token.issued_at,
+    let refresh_token = generate_token();
+    queries::logins::insert_refresh_token(
+        connection,
+        &refresh_token,
+        session_id,
+        now,
+        now + REFRESH_TOKEN_LIFETIME,
     )
     .await?;
-    queries::tokens::insert_refresh(&state.db_pool, &refresh_token).await?;
 
     Ok(IssuedClientToken {
-        user_ref,
+        auth: ClientAuth {
+            user_ref,
+            credential: Credential::Session(session_id),
+        },
         response: TokenResponse {
             access_token,
             token_type: "Bearer".into(),
-            expires_in: lifetime.whole_seconds(),
-            refresh_token: refresh_token.token,
+            expires_in: ACCESS_TOKEN_LIFETIME.whole_seconds(),
+            refresh_token,
             scope: claims.scope,
         },
     })

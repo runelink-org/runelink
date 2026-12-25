@@ -34,7 +34,7 @@ pub async fn create(
     debug!("POST /servers/{}/{}/bans", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::manage(&server_ref),
     )
     .await?;
@@ -51,7 +51,7 @@ pub async fn get_by_server(
     debug!("GET /servers/{}/{}/bans", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::manage(&server_ref),
     )
     .await?;
@@ -74,7 +74,7 @@ pub async fn delete(
     };
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::manage(&server_ref),
     )
     .await?;

@@ -10,8 +10,8 @@ use runelink_types::capability::{
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
         NEGOTIATION_VERSION, auth, channels, dm_channels, dm_memberships,
-        memberships, messages, read_positions, server_bans, server_invites,
-        servers, threads, users,
+        logins, memberships, messages, read_positions, server_bans,
+        server_invites, servers, threads, users,
     },
 };
 use runelink_types::host::Host;
@@ -115,6 +115,14 @@ fn required_capability(
         }
         (&Method::POST, "/auth/token") => {
             required(Capability::AuthToken, auth::TOKEN_VERSIONS)
+        }
+        (&Method::GET, "/logins") | (&Method::GET, "/sessions") => {
+            required(Capability::LoginsRead, logins::READ_VERSIONS)
+        }
+        (&Method::POST, "/logins/api_tokens")
+        | (&Method::DELETE, "/logins/{id}")
+        | (&Method::DELETE, "/sessions/{id}") => {
+            required(Capability::LoginsWrite, logins::WRITE_VERSIONS)
         }
         (&Method::GET, "/users") | (&Method::GET, "/users/{host}/{name}") => {
             required(Capability::UsersRead, users::READ_VERSIONS)

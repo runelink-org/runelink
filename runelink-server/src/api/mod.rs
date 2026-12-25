@@ -1,7 +1,14 @@
-use crate::{state::AppState, ws};
+use crate::{
+    auth::{Principal, Requirement, Session, authorize},
+    error::ApiResult,
+    state::AppState,
+    ws,
+};
 use axum::{
-    Router, middleware,
-    routing::{get, post},
+    Router,
+    http::HeaderMap,
+    middleware,
+    routing::{delete, get, post},
 };
 use tower_http::cors;
 
@@ -11,12 +18,26 @@ mod capabilities;
 mod channels;
 mod dm_channels;
 mod invites;
+mod logins;
 mod memberships;
 mod messages;
 mod read_positions;
 mod servers;
 mod threads;
 mod users;
+
+async fn authorize_client(
+    state: &AppState,
+    headers: &HeaderMap,
+    requirement: Requirement,
+) -> ApiResult<Session> {
+    authorize(
+        state,
+        Principal::from_client_headers(headers, state).await?,
+        requirement,
+    )
+    .await
+}
 
 /// Creates a router for all API endpoints.
 pub fn router() -> Router<AppState> {
@@ -34,6 +55,11 @@ pub fn router() -> Router<AppState> {
         .route("/ws/federation", get(ws::federation_ws))
         // API routes
         .route("/ping", get(ping))
+        .route("/logins", get(logins::get_all))
+        .route("/logins/api_tokens", post(logins::create_api_token))
+        .route("/logins/{id}", delete(logins::delete))
+        .route("/sessions", get(logins::get_sessions))
+        .route("/sessions/{id}", delete(logins::delete_session))
         .route("/users", get(users::get_all).post(users::create))
         .route(
             "/users/{host}/{name}",

@@ -10,9 +10,9 @@ const AUTH_CACHE_FILENAME: &str = "auth.json";
 /// Cached authentication data for a single account.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct AccountAuth {
-    /// Long-lived refresh token (required)
-    pub refresh_token: String,
-    /// Optional cached access token
+    /// Long-lived refresh token, unless logged in with an API token
+    pub refresh_token: Option<String>,
+    /// Optional cached access token, or the API token
     pub access_token: Option<String>,
     /// Optional expiration timestamp (Unix timestamp)
     pub expires_at: Option<i64>,

@@ -1,12 +1,12 @@
 use crate::{
+    auth_service,
     error::{ApiError, ApiResult},
     jwks_resolver,
     state::AppState,
 };
 use axum::http::HeaderMap;
 use axum::http::header;
-use jsonwebtoken::{Algorithm, Validation};
-use runelink_types::{ClientAccessClaims, Host, UserRef};
+use runelink_types::{Host, LoginId, LoginSessionId, UserRef};
 
 fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
     let auth_header = headers
@@ -24,33 +24,35 @@ fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
     Ok(token.into())
 }
 
-#[derive(Clone, Debug)]
+/// What a client authenticated with, which must still exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credential {
+    ApiToken(LoginId),
+    Session(LoginSessionId),
+}
+
+/// A user of this host, and how they are logged in.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientAuth {
-    pub claims: ClientAccessClaims,
+    pub user_ref: UserRef,
+    pub credential: Credential,
 }
 
 impl ClientAuth {
-    pub fn from_headers(
+    pub async fn from_headers(
         headers: &HeaderMap,
         state: &AppState,
     ) -> ApiResult<Self> {
         let token = extract_bearer_token(headers)?;
-        let server_id = state.config.api_url();
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        // Avoid using &[server_id.clone()] for performance
-        validation.set_audience(std::slice::from_ref(&server_id));
-        validation.set_issuer(std::slice::from_ref(&server_id));
+        auth_service::authenticate_access_token(state, &token).await
+    }
 
-        let data = jsonwebtoken::decode::<ClientAccessClaims>(
-            &token,
-            &state.key_manager.decoding_key,
-            &validation,
-        )
-        .map_err(|_| ApiError::AuthError("Invalid or expired token".into()))?;
-
-        Ok(Self {
-            claims: data.claims,
-        })
+    #[cfg(test)]
+    pub fn for_test(user_ref: UserRef) -> Self {
+        Self {
+            user_ref,
+            credential: Credential::Session(LoginSessionId::new()),
+        }
     }
 }
 

@@ -51,6 +51,18 @@ pub struct ServerThreadId(Uuid);
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx", sqlx(transparent))]
+pub struct LoginId(Uuid);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx", sqlx(transparent))]
+pub struct LoginSessionId(Uuid);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId(Uuid);
 
 #[repr(transparent)]
@@ -154,6 +166,26 @@ impl ServerThreadId {
     }
 }
 
+impl LoginId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl LoginSessionId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
 impl RequestId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
@@ -216,6 +248,18 @@ impl Default for ServerThreadId {
     }
 }
 
+impl Default for LoginId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Default for LoginSessionId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for RequestId {
     fn default() -> Self {
         Self::new()
@@ -265,6 +309,18 @@ impl From<Uuid> for DmChannelId {
 }
 
 impl From<Uuid> for ServerThreadId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl From<Uuid> for LoginId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl From<Uuid> for LoginSessionId {
     fn from(value: Uuid) -> Self {
         Self(value)
     }
@@ -320,6 +376,18 @@ impl From<DmChannelId> for Uuid {
 
 impl From<ServerThreadId> for Uuid {
     fn from(value: ServerThreadId) -> Self {
+        value.0
+    }
+}
+
+impl From<LoginId> for Uuid {
+    fn from(value: LoginId) -> Self {
+        value.0
+    }
+}
+
+impl From<LoginSessionId> for Uuid {
+    fn from(value: LoginSessionId) -> Self {
         value.0
     }
 }
@@ -408,6 +476,18 @@ impl fmt::Display for ServerThreadId {
     }
 }
 
+impl fmt::Display for LoginId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Display for LoginSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl fmt::Debug for DmChannelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -415,6 +495,18 @@ impl fmt::Debug for DmChannelId {
 }
 
 impl fmt::Debug for ServerThreadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Debug for LoginId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Debug for LoginSessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }
@@ -493,6 +585,22 @@ impl FromStr for DmChannelId {
 }
 
 impl FromStr for ServerThreadId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+}
+
+impl FromStr for LoginId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+}
+
+impl FromStr for LoginSessionId {
     type Err = uuid::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {

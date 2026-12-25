@@ -4,7 +4,6 @@ use log::debug;
 use runelink_types::{
     auth::{JwksResponse, OidcDiscoveryDocument},
     presence::MAX_TYPING_CHANNELS,
-    user::UserRef,
     ws::{
         AuthTokenAccessRequest, ClientWsConnectionState, ClientWsReply,
         ClientWsRequest,
@@ -15,6 +14,7 @@ use super::shared::authorize_client;
 use crate::{
     auth::Requirement,
     auth_service,
+    bearer_auth::ClientAuth,
     error::{ApiError, ApiResult},
     ids::ConnId,
     ops,
@@ -55,16 +55,13 @@ pub(super) async fn handle_client_request(
         }
 
         ClientWsRequest::ConnectionState => {
-            let state = match state
-                .client_ws_manager
-                .authenticated_user_ref(conn_id)
-                .await
-            {
-                Some(user_ref) => {
-                    ClientWsConnectionState::Authenticated { user_ref }
-                }
-                None => ClientWsConnectionState::Unauthenticated,
-            };
+            let state =
+                match state.client_ws_manager.authenticated(conn_id).await {
+                    Some(ClientAuth { user_ref, .. }) => {
+                        ClientWsConnectionState::Authenticated { user_ref }
+                    }
+                    None => ClientWsConnectionState::Unauthenticated,
+                };
             Ok(ClientWsReply::ConnectionState(state))
         }
 
@@ -72,19 +69,10 @@ pub(super) async fn handle_client_request(
             access_token,
         }) => {
             let auth =
-                auth_service::authenticate_access_token(state, &access_token)?;
-            let user_ref = UserRef::parse_subject(&auth.claims.sub)
-                .ok_or_else(|| {
-                    ApiError::AuthError(
-                        "Invalid token subject (expected name@host)".into(),
-                    )
-                })?;
-            auth_service::authenticate_connection(
-                state,
-                conn_id,
-                user_ref.clone(),
-            )
-            .await?;
+                auth_service::authenticate_access_token(state, &access_token)
+                    .await?;
+            let user_ref = auth.user_ref.clone();
+            auth_service::authenticate_connection(state, conn_id, auth).await?;
             Ok(ClientWsReply::AuthTokenAccess(
                 ClientWsConnectionState::Authenticated { user_ref },
             ))
@@ -99,12 +87,8 @@ pub(super) async fn handle_client_request(
             let issued =
                 auth_service::issue_password_token(state, password_request)
                     .await?;
-            auth_service::authenticate_connection(
-                state,
-                conn_id,
-                issued.user_ref,
-            )
-            .await?;
+            auth_service::authenticate_connection(state, conn_id, issued.auth)
+                .await?;
             Ok(ClientWsReply::AuthToken(issued.response))
         }
 
@@ -112,12 +96,8 @@ pub(super) async fn handle_client_request(
             let issued =
                 auth_service::issue_refresh_token(state, refresh_request)
                     .await?;
-            auth_service::authenticate_connection(
-                state,
-                conn_id,
-                issued.user_ref,
-            )
-            .await?;
+            auth_service::authenticate_connection(state, conn_id, issued.auth)
+                .await?;
             Ok(ClientWsReply::AuthToken(issued.response))
         }
 
@@ -125,6 +105,55 @@ pub(super) async fn handle_client_request(
             Err(ApiError::BadRequest(
                 "This auth operation is not implemented over websocket".into(),
             ))
+        }
+
+        ClientWsRequest::LoginsGetAll => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let logins = ops::logins::get_all(state, &session).await?;
+            Ok(ClientWsReply::LoginsGetAll(logins))
+        }
+
+        ClientWsRequest::LoginsCreateApiToken(new_token) => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let created =
+                ops::logins::create_api_token(state, &session, new_token)
+                    .await?;
+            Ok(ClientWsReply::LoginsCreateApiToken(created))
+        }
+
+        ClientWsRequest::LoginsDelete { login_id } => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            ops::logins::delete(state, &session, login_id, Some(conn_id))
+                .await?;
+            Ok(ClientWsReply::LoginsDelete)
+        }
+
+        ClientWsRequest::LoginSessionsGetAll => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let sessions = ops::logins::get_sessions(state, &session).await?;
+            Ok(ClientWsReply::LoginSessionsGetAll(sessions))
+        }
+
+        ClientWsRequest::LoginSessionsDelete { session_id } => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            ops::logins::delete_session(
+                state,
+                &session,
+                session_id,
+                Some(conn_id),
+            )
+            .await?;
+            Ok(ClientWsReply::LoginSessionsDelete)
         }
 
         ClientWsRequest::UsersCreate(new_user) => {

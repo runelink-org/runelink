@@ -1056,7 +1056,7 @@ impl Actors {
         send(mailbox, ChannelOp::Delete(message_id), auth).await
     }
 
-    /// Create a home user, with a local account if a password hash is given.
+    /// Create a home user, who can log in if a password hash is given.
     pub async fn create_user(
         &self,
         new_user: NewUser,
@@ -1359,7 +1359,7 @@ mod tests {
     use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
     use super::*;
-    use crate::auth::Requirement;
+    use crate::{auth::Requirement, bearer_auth::ClientAuth};
 
     struct Fixture {
         actors: Actors,
@@ -1415,7 +1415,10 @@ mod tests {
         .collect();
         let conn_id = clients.register_connection(sender, capabilities).await;
         clients
-            .authenticate_connection(conn_id, user_ref.clone())
+            .authenticate_connection(
+                conn_id,
+                ClientAuth::for_test(user_ref.clone()),
+            )
             .await;
 
         let actors = Actors::new(ActorCtx::new(

@@ -1,10 +1,9 @@
-use runelink_types::{ClientAccessClaims, UserRef};
-use time::Duration;
+use runelink_types::UserRef;
 
 use crate::{
     admission,
     auth::{Principal, Requirement, Session, authorize},
-    bearer_auth::{ClientAuth, FederationAuth},
+    bearer_auth::FederationAuth,
     error::{ApiError, ApiResult},
     ids::ConnId,
     state::AppState,
@@ -15,9 +14,9 @@ pub(super) async fn authorize_client(
     conn_id: ConnId,
     requirement: Requirement,
 ) -> ApiResult<Session> {
-    let user_ref = state
+    let auth = state
         .client_ws_manager
-        .authenticated_user_ref(conn_id)
+        .authenticated(conn_id)
         .await
         .ok_or_else(|| {
             ApiError::AuthError(
@@ -29,15 +28,7 @@ pub(super) async fn authorize_client(
         admission::admit();
     }
 
-    let claims = ClientAccessClaims::new(
-        &user_ref,
-        "ws".into(),
-        state.config.api_url(),
-        "openid".into(),
-        Duration::hours(1),
-    );
-    let principal = Principal::Client(ClientAuth { claims });
-    authorize(state, principal, requirement).await
+    authorize(state, Principal::Client(auth), requirement).await
 }
 
 pub(super) async fn authorize_federation(

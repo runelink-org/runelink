@@ -79,6 +79,8 @@ define_capabilities! {
     DmMembershipsEvents => "dm-memberships.events",
     DmMembershipsRead => "dm-memberships.read",
     DmMembershipsWrite => "dm-memberships.write",
+    LoginsRead => "logins.read",
+    LoginsWrite => "logins.write",
     MembershipsEvents => "memberships.events",
     MembershipsRead => "memberships.read",
     MembershipsWrite => "memberships.write",

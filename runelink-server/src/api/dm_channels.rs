@@ -15,7 +15,7 @@ use runelink_types::{
 use serde::Deserialize;
 
 use crate::{
-    auth::{Principal, Requirement, authorize},
+    api::authorize_client,
     error::{ApiError, ApiResult},
     ops,
     state::AppState,
@@ -24,19 +24,6 @@ use crate::{
 #[derive(Deserialize, Debug)]
 pub struct DmChannelQueryParams {
     pub target_host: Option<Host>,
-}
-
-async fn authorize_client(
-    state: &AppState,
-    headers: &HeaderMap,
-    requirement: Requirement,
-) -> ApiResult<crate::auth::Session> {
-    authorize(
-        state,
-        Principal::from_client_headers(headers, state)?,
-        requirement,
-    )
-    .await
 }
 
 /// POST /dm_channels

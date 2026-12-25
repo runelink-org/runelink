@@ -28,7 +28,7 @@ pub async fn get_members_by_server(
     debug!("GET /servers/{}/{}/users", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::look_up(&state, &server_ref).await?,
     )
     .await?;
@@ -48,7 +48,7 @@ pub async fn get_by_user_and_server(
     let server_ref = ServerRef::new(host, id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::look_up(&state, &server_ref).await?,
     )
     .await?;
@@ -80,7 +80,7 @@ pub async fn create(
     }
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::memberships::auth::create(&new_membership),
     )
     .await?;
@@ -100,7 +100,7 @@ pub async fn get_by_user(
     let user_ref = UserRef::new(name, host);
     authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::memberships::auth::get_by_user(user_ref.clone()),
     )
     .await?;
@@ -119,7 +119,7 @@ pub async fn update(
     let server_ref = ServerRef::new(host, id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::memberships::auth::update(server_ref.clone()),
     )
     .await?;
@@ -145,7 +145,7 @@ pub async fn delete(
     let user_ref = UserRef::new(name, user_host);
     let mut session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::memberships::auth::delete(&server_ref, user_ref.clone()),
     )
     .await?;

@@ -116,6 +116,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         MIGRATOR.run(db_pool.as_ref()).await?;
         log::info!("Migrations are up to date for {}.", config.public_host());
 
+        tokio::spawn(auth_service::run_expiry(app_state.clone()));
+
         let app = api::router().with_state(app_state);
 
         let bind_addr = config.bind_addr();

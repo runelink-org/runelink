@@ -36,7 +36,7 @@ pub async fn create(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::create(&server_ref),
     )
     .await?;
@@ -55,7 +55,7 @@ pub async fn get_all(
     debug!("GET /channels?target_host={:?}", params.target_host);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::get_all(),
     )
     .await?;
@@ -77,7 +77,7 @@ pub async fn get_by_server(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::get_by_server(&server_ref),
     )
     .await?;
@@ -95,7 +95,7 @@ pub async fn get_by_id(
     debug!("GET /channels/{}/{}", channel_ref.host, channel_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::get_by_id(&state, &channel_ref).await?,
     )
     .await?;
@@ -113,7 +113,7 @@ pub async fn delete(
     debug!("DELETE /channels/{}/{}", channel_ref.host, channel_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::delete(&state, &channel_ref).await?,
     )
     .await?;
@@ -134,7 +134,7 @@ pub async fn move_channel(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::move_channel(&state, &channel_ref).await?,
     )
     .await?;
@@ -157,7 +157,7 @@ pub async fn update(
 ) -> ApiResult<impl IntoResponse> {
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::channels::auth::update(&state, &channel_ref).await?,
     )
     .await?;

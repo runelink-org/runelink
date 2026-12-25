@@ -21,7 +21,7 @@ pub async fn get_all(
     debug!("GET /read_positions");
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::read_positions::auth::get(),
     )
     .await?;
@@ -41,7 +41,7 @@ pub async fn get_by_text_channel(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::read_positions::auth::get(),
     )
     .await?;
@@ -68,7 +68,7 @@ pub async fn set(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::read_positions::auth::set(&state, &message_ref).await?,
     )
     .await?;
@@ -89,7 +89,7 @@ pub async fn mark(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::read_positions::auth::set(&state, &message_ref).await?,
     )
     .await?;

@@ -2,12 +2,13 @@ use reqwest::StatusCode;
 use runelink_client::requests;
 use runelink_types::{SignupRequest, UserRef};
 use serde::Serialize;
+use std::time::Duration;
 use time::OffsetDateTime;
 
 use crate::{
     cli::input::{
         is_non_interactive, missing_argument, read_input_preserving_whitespace,
-        read_password, read_password_stdin,
+        read_password, read_secret_stdin,
     },
     error::CliError,
     storage::{AccountConfig, resolve_api_url},
@@ -15,7 +16,17 @@ use crate::{
     util::{self, parse_user_ref_input},
 };
 
-use super::{context::CliContext, select::select_inline};
+use super::{
+    context::CliContext,
+    logins::{
+        SessionCommands, TokenCommands, handle_session_commands,
+        handle_token_commands,
+    },
+    select::select_inline,
+};
+
+/// How long to wait for the host when logging out
+const END_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(clap::Args, Debug)]
 pub struct AccountArgs {
@@ -39,6 +50,12 @@ pub enum AccountCommands {
     Delete(DeleteAccountArgs),
     /// Switch the active account
     Switch(SwitchArgs),
+    /// Manage API tokens, which log in without a password
+    #[clap(subcommand)]
+    Token(TokenCommands),
+    /// Manage the clients that are logged in to the account
+    #[clap(subcommand)]
+    Session(SessionCommands),
 }
 
 #[derive(clap::Args, Debug)]
@@ -65,6 +82,9 @@ pub struct LoginArgs {
     /// Read the password from the first line of stdin
     #[clap(long)]
     pub password_stdin: bool,
+    /// Log in with an API token, read from the first line of stdin
+    #[clap(long, conflicts_with = "password_stdin")]
+    pub token_stdin: bool,
     /// Make this the active account. A login always does when there is no
     /// active account.
     #[clap(long)]
@@ -106,8 +126,8 @@ struct AccountStatus<'a> {
     #[serde(flatten)]
     user_ref: &'a UserRef,
     active: bool,
-    /// Whether a refresh token is stored locally. The host may still reject
-    /// it.
+    /// Whether credentials are stored locally. The host may still reject
+    /// them.
     authenticated: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     access_token_expires_at: Option<OffsetDateTime>,
@@ -271,7 +291,7 @@ pub async fn handle_account_commands(
             let api_url =
                 resolve_api_url(ctx.client, ctx.config, &host).await?;
             let password = if create_args.password_stdin {
-                read_password_stdin()?
+                read_secret_stdin("--password-stdin")?
             } else {
                 read_password("Password: ")?.ok_or_else(|| {
                     CliError::InvalidArgument(
@@ -328,14 +348,16 @@ pub async fn handle_account_commands(
             }
             // Name and host prompts, and the account picker, would consume
             // stdin
-            if login_args.password_stdin
+            if (login_args.password_stdin || login_args.token_stdin)
                 && ctx.requested_account.is_none()
                 && (login_args.new
                     || login_args.existing
                     || ctx.account.is_none())
             {
                 return Err(CliError::InvalidArgument(
-                    "--password-stdin requires --account here.".into(),
+                    "--password-stdin and --token-stdin require --account \
+                     here."
+                        .into(),
                 ));
             }
             // Get or discover account
@@ -390,8 +412,9 @@ pub async fn handle_account_commands(
             let account_user_ref = account.user_ref.clone();
             let account_display = account.to_string();
 
-            // An explicit password replaces credentials that may be stale
+            // Explicit credentials replace stored ones, which may be stale
             let already_logged_in = !login_args.password_stdin
+                && !login_args.token_stdin
                 && ctx.check_session(&account_user_ref).await?;
             if !already_logged_in {
                 if explicit_account {
@@ -402,12 +425,18 @@ pub async fn handle_account_commands(
                          (use --account to change)"
                     );
                 }
-                let password = if login_args.password_stdin {
-                    Some(read_password_stdin()?)
+                if login_args.token_stdin {
+                    let token = read_secret_stdin("--token-stdin")?;
+                    ctx.login_with_token(&account_user_ref, token).await?;
                 } else {
-                    None
-                };
-                ctx.login_with_password(&account_user_ref, password).await?;
+                    let password = if login_args.password_stdin {
+                        Some(read_secret_stdin("--password-stdin")?)
+                    } else {
+                        None
+                    };
+                    ctx.login_with_password(&account_user_ref, password)
+                        .await?;
+                }
             }
             if login_args.switch || ctx.config.get_active_account().is_none() {
                 ctx.config.active_account = Some(account_user_ref.clone());
@@ -430,6 +459,21 @@ pub async fn handle_account_commands(
         AccountCommands::Logout(_) => {
             let account = ctx.account.ok_or(CliError::MissingAccount)?;
 
+            // Logging out here still works while the host can't be reached
+            match tokio::time::timeout(
+                END_SESSION_TIMEOUT,
+                ctx.end_session(&account.user_ref),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("Couldn't end the session on the host: {error}");
+                }
+                Err(_) => eprintln!(
+                    "Couldn't end the session on the host: it didn't respond."
+                ),
+            }
             *ctx.auth_cache = AuthCache::load()?;
             let message = if ctx.auth_cache.remove(&account.user_ref).is_some()
             {
@@ -467,6 +511,9 @@ pub async fn handle_account_commands(
                 println!("  Authenticated: Yes");
                 let now = OffsetDateTime::now_utc();
                 match status.access_token_expires_at {
+                    None if status.client_id.is_none() => {
+                        println!("  Logged in with an API token")
+                    }
                     Some(expires) if expires > now => println!(
                         "  Access token expires in: {} seconds",
                         (expires - now).whole_seconds()
@@ -537,6 +584,14 @@ pub async fn handle_account_commands(
             ctx.message(format!("Deleted account/user: {user_ref}"));
         }
 
+        AccountCommands::Token(command) => {
+            handle_token_commands(ctx, command).await?;
+        }
+
+        AccountCommands::Session(command) => {
+            handle_session_commands(ctx, command).await?;
+        }
+
         AccountCommands::Switch(switch_args) => {
             // `handle_cli` checked that a requested account is saved
             let user_ref = if let Some(user_ref) = ctx.requested_account.clone()
@@ -578,7 +633,7 @@ mod tests {
     fn account_status_json() {
         let user_ref = alice();
         let auth = AccountAuth {
-            refresh_token: "refresh".into(),
+            refresh_token: Some("refresh".into()),
             access_token: Some("access".into()),
             expires_at: Some(1_800_000_000),
             client_id: Some("client".into()),

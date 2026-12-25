@@ -1,7 +1,7 @@
 use log::info;
 use reqwest::Client;
 use runelink_types::{
-    SignupRequest, TokenResponse, User, capability::Capability,
+    SignupRequest, TokenResponse, User, UserInfo, capability::Capability,
 };
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use crate::{
     error::{Error, Result},
 };
 
-use super::post_json;
+use super::{fetch_text_authed, post_json};
 
 /// Create a new user account.
 ///
@@ -41,6 +41,7 @@ pub async fn token_password(
     password: &str,
     scope: Option<&str>,
     client_id: Option<&str>,
+    session_name: Option<&str>,
 ) -> Result<TokenResponse> {
     let url = format!("{api_url}/auth/token");
     info!("requesting token (password grant): {url}");
@@ -54,6 +55,9 @@ pub async fn token_password(
     }
     if let Some(client_id) = client_id {
         form.insert("client_id", client_id);
+    }
+    if let Some(session_name) = session_name {
+        form.insert("session_name", session_name);
     }
 
     let capability = Capability::AuthToken;
@@ -119,4 +123,18 @@ pub async fn token_refresh(
     }
     let data = response.json::<TokenResponse>().await?;
     Ok(data)
+}
+
+/// Find who an access token or API token belongs to.
+///
+/// GET /auth/userinfo
+pub async fn userinfo(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+) -> Result<UserInfo> {
+    let url = format!("{api_url}/auth/userinfo");
+    info!("fetching user info: {url}");
+    let text = fetch_text_authed(client, &url, access_token).await?;
+    Ok(serde_json::from_str(&text)?)
 }

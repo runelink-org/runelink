@@ -49,11 +49,11 @@ pub enum Principal {
 }
 
 impl Principal {
-    pub fn from_client_headers(
+    pub async fn from_client_headers(
         headers: &HeaderMap,
         state: &AppState,
     ) -> ApiResult<Self> {
-        let auth = ClientAuth::from_headers(headers, state)?;
+        let auth = ClientAuth::from_headers(headers, state).await?;
         Ok(Self::Client(auth))
     }
 }
@@ -518,6 +518,16 @@ impl Session {
         })
     }
 
+    /// How the user is logged in, for requests made by clients.
+    pub fn client_auth(&self) -> ApiResult<&ClientAuth> {
+        match &self.principal {
+            Principal::Client(auth) => Ok(auth),
+            Principal::Federation(_) => {
+                Err(ApiError::AuthError("Client auth required".into()))
+            }
+        }
+    }
+
     /// Require that a delegated user exists locally.
     /// Returns an error if the user reference is missing or the user is not in the DB.
     pub async fn require_user(&mut self, state: &AppState) -> ApiResult<User> {
@@ -539,15 +549,7 @@ pub async fn authorize(
 ) -> ApiResult<Session> {
     // Extract user identity from the principal (no DB lookups yet)
     let user_ref = match &principal {
-        Principal::Client(auth) => {
-            let user_ref = UserRef::parse_subject(&auth.claims.sub)
-                .ok_or_else(|| {
-                    ApiError::AuthError(
-                        "Invalid token subject (expected name@host)".into(),
-                    )
-                })?;
-            Some(user_ref)
-        }
+        Principal::Client(auth) => Some(auth.user_ref.clone()),
         Principal::Federation(auth) => auth.user_ref().cloned(),
     };
     let authorization = Authorization {

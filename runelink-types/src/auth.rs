@@ -1,40 +1,13 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{TryRng, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
-use crate::{host::Host, user::UserRef};
-
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
-pub struct LocalAccount {
-    pub user_name: String,
-    pub user_host: Host,
-    pub password_hash: String,
-    #[serde(with = "time::serde::rfc3339")]
-    pub created_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    pub updated_at: OffsetDateTime,
-}
+use crate::{login::LoginSessionId, user::UserRef};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignupRequest {
     pub name: String,
     pub password: String,
-}
-
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
-pub struct RefreshToken {
-    pub token: String,
-    pub user_name: String,
-    pub user_host: Host,
-    pub client_id: String,
-    #[serde(with = "time::serde::rfc3339")]
-    pub issued_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    pub expires_at: OffsetDateTime,
-    pub revoked: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,6 +18,8 @@ pub struct TokenRequest {
     pub refresh_token: Option<String>, // refresh_token grant
     pub scope: Option<String>,
     pub client_id: Option<String>,
+    /// Names the new session for the user (password grant)
+    pub session_name: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +44,13 @@ pub struct OidcDiscoveryDocument {
     pub token_endpoint_auth_methods_supported: Vec<String>,
 }
 
+/// Who an access token or API token belongs to, returned from /auth/userinfo
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserInfo {
+    /// Subject identifier for the user ("name@host")
+    pub sub: String,
+}
+
 /// JWKS response returned from /.well-known/jwks.json
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JwksResponse {
@@ -82,6 +64,8 @@ pub struct AuthTokenPasswordRequest {
     pub password: String,
     pub scope: Option<String>,
     pub client_id: Option<String>,
+    /// Names the new session for the user
+    pub session_name: Option<String>,
 }
 
 /// Structured refresh_token grant request (e.g. for WebSocket auth flow)
@@ -90,30 +74,6 @@ pub struct AuthTokenRefreshRequest {
     pub refresh_token: String,
     pub scope: Option<String>,
     pub client_id: Option<String>,
-}
-
-impl RefreshToken {
-    pub fn new(
-        user_ref: UserRef,
-        client_id: String,
-        lifetime: Duration,
-    ) -> Self {
-        let mut bytes = [0u8; 32]; // 256 bits
-        SysRng
-            .try_fill_bytes(&mut bytes)
-            .expect("failed to obtain refresh token entropy from the OS");
-        let token_str = URL_SAFE_NO_PAD.encode(bytes);
-        let now = OffsetDateTime::now_utc();
-        Self {
-            token: token_str,
-            user_name: user_ref.name,
-            user_host: user_ref.host,
-            client_id,
-            issued_at: now,
-            expires_at: now + lifetime,
-            revoked: false,
-        }
-    }
 }
 
 /// A single public JSON Web Key (JWK)
@@ -163,14 +123,14 @@ pub struct ClientAccessClaims {
     pub iat: i64,
     /// Space-separated scopes granted to this token (e.g. "openid")
     pub scope: String,
-    /// OAuth2 client identifier that obtained this token (e.g. "default")
-    pub client_id: String,
+    /// The session that this token belongs to, which it ends with
+    pub session_id: LoginSessionId,
 }
 
 impl ClientAccessClaims {
     pub fn new(
         user_ref: &UserRef,
-        client_id: String,
+        session_id: LoginSessionId,
         issuer_server_id: String,
         scope: String,
         lifetime: Duration,
@@ -183,7 +143,7 @@ impl ClientAccessClaims {
             exp: now + lifetime.whole_seconds(),
             iat: now,
             scope,
-            client_id,
+            session_id,
         }
     }
 }
@@ -223,18 +183,6 @@ impl FederationClaims {
     }
 }
 
-impl std::fmt::Debug for LocalAccount {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LocalAccount")
-            .field("user_name", &self.user_name)
-            .field("user_host", &self.user_host)
-            .field("password_hash", &"[REDACTED]")
-            .field("created_at", &self.created_at)
-            .field("updated_at", &self.updated_at)
-            .finish()
-    }
-}
-
 impl std::fmt::Debug for SignupRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignupRequest")
@@ -251,6 +199,7 @@ impl std::fmt::Debug for AuthTokenPasswordRequest {
             .field("password", &"[REDACTED]")
             .field("scope", &self.scope)
             .field("client_id", &self.client_id)
+            .field("session_name", &self.session_name)
             .finish()
     }
 }
@@ -261,19 +210,6 @@ impl std::fmt::Debug for AuthTokenRefreshRequest {
             .field("refresh_token", &"[REDACTED]")
             .field("scope", &self.scope)
             .field("client_id", &self.client_id)
-            .finish()
-    }
-}
-
-impl std::fmt::Debug for RefreshToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RefreshToken")
-            .field("token", &"[REDACTED]")
-            .field("user_name", &self.user_name)
-            .field("user_host", &self.user_host)
-            .field("client_id", &self.client_id)
-            .field("issued_at", &self.issued_at)
-            .field("expires_at", &self.expires_at)
             .finish()
     }
 }
@@ -289,6 +225,7 @@ impl std::fmt::Debug for TokenRequest {
             .field("refresh_token", &refresh_token)
             .field("scope", &self.scope)
             .field("client_id", &self.client_id)
+            .field("session_name", &self.session_name)
             .finish()
     }
 }
@@ -316,6 +253,7 @@ mod tests {
             password: "secret-password".into(),
             scope: Some("openid".into()),
             client_id: Some("client-1".into()),
+            session_name: None,
         };
 
         let debug = format!("{request:?}");

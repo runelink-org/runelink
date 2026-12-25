@@ -21,7 +21,7 @@ pub async fn create(
     debug!("POST /users\nnew_user = {:#?}", new_user);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::users::auth::create(),
     )
     .await?;
@@ -37,7 +37,7 @@ pub async fn get_all(
     debug!("GET /users");
     authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::users::auth::get_all(),
     )
     .await?;
@@ -67,7 +67,7 @@ pub async fn update(
     let user_ref = UserRef::new(name, host);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::users::auth::update(user_ref.clone()),
     )
     .await?;
@@ -86,7 +86,7 @@ pub async fn delete(
     debug!("DELETE /users/{host}/{name}");
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::users::auth::delete(user_ref.clone()),
     )
     .await?;

@@ -82,6 +82,7 @@ fn is_read(capability: &Capability) -> bool {
         Capability::ChannelsRead
             | Capability::DmChannelsRead
             | Capability::DmMembershipsRead
+            | Capability::LoginsRead
             | Capability::MembershipsRead
             | Capability::MessagesRead
             | Capability::ReadPositionsRead
