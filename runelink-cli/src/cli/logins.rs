@@ -72,6 +72,10 @@ fn token_label(token: &Login, show_ids: ShowIds) -> String {
 fn session_label(session: &LoginSession, show_ids: ShowIds) -> String {
     let name = session.name.as_deref().unwrap_or("Unknown client");
     let since = format_timestamp(session.created_at);
+    let login = match session.login_kind {
+        LoginKind::Password => "a password",
+        LoginKind::ApiToken => "an API token",
+    };
     let used = match session.current {
         true => "this session".into(),
         false => {
@@ -79,7 +83,7 @@ fn session_label(session: &LoginSession, show_ids: ShowIds) -> String {
         }
     };
     list_label(
-        format!("{name} (logged in {since}, {used})"),
+        format!("{name} (logged in with {login} on {since}, {used})"),
         show_ids.own(session.id),
     )
 }

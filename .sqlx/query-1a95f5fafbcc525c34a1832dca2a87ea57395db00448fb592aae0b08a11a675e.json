@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.id AS \"id: LoginSessionId\", s.name, s.created_at,\n            s.last_used_at, s.expires_at,\n            s.id IS NOT DISTINCT FROM $3 AS \"current!\"\n        FROM sessions s\n        JOIN logins l ON l.id = s.login_id\n        WHERE l.user_name = $1 AND l.user_host = $2 AND s.expires_at > NOW()\n        ORDER BY s.last_used_at DESC, s.id\n        ",
+  "query": "\n        SELECT s.id AS \"id: LoginSessionId\", l.kind AS \"login_kind: LoginKind\",\n            s.name, s.created_at, s.last_used_at, s.expires_at,\n            s.id IS NOT DISTINCT FROM $3 AS \"current!\"\n        FROM sessions s\n        JOIN logins l ON l.id = s.login_id\n        WHERE l.user_name = $1 AND l.user_host = $2 AND s.expires_at > NOW()\n        ORDER BY s.last_used_at DESC, s.id\n        ",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "login_kind: LoginKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "logins",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "current!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -74,6 +85,7 @@
     },
     "nullable": [
       false,
+      false,
       true,
       false,
       false,
@@ -81,5 +93,5 @@
       null
     ]
   },
-  "hash": "5fe07bae6364167795a81d30d281e648001d47929c7fcf98e13b630afd3b89b3"
+  "hash": "1a95f5fafbcc525c34a1832dca2a87ea57395db00448fb592aae0b08a11a675e"
 }

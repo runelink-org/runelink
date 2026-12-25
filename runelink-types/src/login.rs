@@ -43,6 +43,8 @@ pub struct Login {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LoginSession {
     pub id: LoginSessionId,
+    /// The kind of login that started it
+    pub login_kind: LoginKind,
     /// Chosen by the client, such as "Runelink CLI"
     pub name: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
