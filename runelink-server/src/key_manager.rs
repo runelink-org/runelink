@@ -7,8 +7,9 @@ use ed25519_dalek::{
 use jsonwebtoken::{DecodingKey, EncodingKey};
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use runelink_types::auth::PublicJwk;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use crate::error::{ApiError, ApiResult};
 
@@ -107,7 +108,7 @@ impl KeyManager {
             fs::create_dir_all(&path).map_err(|e| {
                 ApiError::Internal(format!("failed to create keys dir: {e}"))
             })?;
-            fs::write(&priv_path, priv_pkcs8.as_bytes()).map_err(|e| {
+            write_private(&priv_path, priv_pkcs8.as_bytes()).map_err(|e| {
                 ApiError::Internal(format!("failed to write private key: {e}"))
             })?;
             fs::write(&pub_path, pub_spki.as_bytes()).map_err(|e| {
@@ -125,6 +126,17 @@ impl KeyManager {
             })
         }
     }
+}
+
+/// Write a file that only its owner can read, unless it already exists, which
+/// keeps its permissions. On Windows, files inherit their access from the
+/// directory.
+fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(content)
 }
 
 #[cfg(test)]
@@ -193,6 +205,19 @@ mod tests {
             )
             .is_ok()
         );
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_new_private_keys() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir()
+            .join(format!("runelink-private-keys-{}", Uuid::new_v4()));
+        KeyManager::load_or_generate(path.clone()).unwrap();
+        let metadata = fs::metadata(path.join("private_ed25519.der")).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
         fs::remove_dir_all(path).unwrap();
     }
 }
