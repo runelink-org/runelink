@@ -40,7 +40,7 @@ pub async fn create(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::create(),
     )
     .await?;
@@ -74,7 +74,7 @@ pub async fn get_by_id(
     debug!("GET /servers/{}/{}", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::look_up(&state, &server_ref).await?,
     )
     .await?;
@@ -92,7 +92,7 @@ pub async fn get_preview(
     debug!("GET /servers/{}/{}/preview", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::get_preview(),
     )
     .await?;
@@ -118,7 +118,7 @@ pub async fn get_with_channels(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::get_with_channels(&server_ref),
     )
     .await?;
@@ -136,7 +136,7 @@ pub async fn delete(
     debug!("DELETE /servers/{}/{}", server_ref.host, server_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::delete(&server_ref),
     )
     .await?;
@@ -153,7 +153,7 @@ pub async fn update(
 ) -> ApiResult<impl IntoResponse> {
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::servers::auth::manage(&server_ref),
     )
     .await?;

@@ -14,7 +14,11 @@ use runelink_types::{
 use tokio::sync::mpsc;
 
 use super::pools::ClientWsPool;
-use crate::{ids::ConnId, presence::Presence};
+use crate::{
+    bearer_auth::{ClientAuth, Credential},
+    ids::ConnId,
+    presence::Presence,
+};
 
 /// High-level manager for client websocket connections.
 ///
@@ -48,9 +52,29 @@ impl ClientWsManager {
     pub async fn authenticate_connection(
         &self,
         conn_id: ConnId,
-        user_ref: UserRef,
+        auth: ClientAuth,
     ) -> bool {
-        self.pool.authenticate_connection(conn_id, user_ref).await
+        self.pool.authenticate_connection(conn_id, auth).await
+    }
+
+    /// See [`ClientWsPool::revoke`].
+    pub async fn revoke(
+        &self,
+        user_ref: &UserRef,
+        credential: Credential,
+        asking: Option<ConnId>,
+    ) {
+        self.pool.revoke(user_ref, credential, asking).await;
+    }
+
+    /// Who a connection is authenticated as, if anyone.
+    pub async fn authenticated(&self, conn_id: ConnId) -> Option<ClientAuth> {
+        self.pool.authenticated(conn_id).await
+    }
+
+    /// Who each authenticated connection is authenticated as.
+    pub async fn all_authenticated(&self) -> Vec<ClientAuth> {
+        self.pool.all_authenticated().await
     }
 
     /// Removes authentication from all of a user's connections, keeping the
@@ -65,13 +89,6 @@ impl ClientWsManager {
 
     pub async fn deregister_connection(&self, conn_id: ConnId) -> bool {
         self.pool.deregister_connection(conn_id).await
-    }
-
-    pub async fn authenticated_user_ref(
-        &self,
-        conn_id: ConnId,
-    ) -> Option<UserRef> {
-        self.pool.authenticated_user_ref(conn_id).await
     }
 
     pub async fn supports_capability(

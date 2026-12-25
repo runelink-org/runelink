@@ -19,7 +19,6 @@ use runelink_types::{
     },
     host::Host,
     ids::RequestId,
-    user::UserRef,
     ws::{ClientWsEnvelope, FederationWsEnvelope, WsError},
 };
 use serde::Deserialize;
@@ -238,12 +237,10 @@ async fn client_ws_loop(
         .await;
 
     if let Ok(Principal::Client(auth)) =
-        Principal::from_client_headers(&headers, &state)
-        && let Some(user_ref) = UserRef::parse_subject(&auth.claims.sub)
+        Principal::from_client_headers(&headers, &state).await
     {
         let _ =
-            auth_service::authenticate_connection(&state, conn_id, user_ref)
-                .await;
+            auth_service::authenticate_connection(&state, conn_id, auth).await;
     }
 
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_CLIENT_REQUESTS));

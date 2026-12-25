@@ -24,6 +24,10 @@ use crate::{
     },
     host::Host,
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
+    login::{
+        CreatedApiToken, Login, LoginId, LoginSession, LoginSessionId,
+        NewApiToken,
+    },
     message::{
         Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
         NewMessage,
@@ -103,6 +107,21 @@ pub enum ClientWsRequest {
     AuthTokenAccess(AuthTokenAccessRequest),
     AuthUserinfo,
     AuthRegisterClient,
+    /// The user's own logins
+    LoginsGetAll,
+    LoginsCreateApiToken(NewApiToken),
+    /// Revokes one of the user's API tokens, closing its connections. This
+    /// connection is only logged out, so that it gets the reply.
+    LoginsDelete {
+        login_id: LoginId,
+    },
+    /// The user's own sessions
+    LoginSessionsGetAll,
+    /// Ends one of the user's sessions, closing its connections. This
+    /// connection is only logged out, so that it gets the reply.
+    LoginSessionsDelete {
+        session_id: LoginSessionId,
+    },
     UsersCreate(NewUser),
     UsersGetAll,
     UsersGetByRef {
@@ -357,6 +376,12 @@ impl ClientWsRequest {
             Self::AuthTokenAccess(_) => Capability::AuthAuthenticate,
             Self::AuthUserinfo => Capability::AuthUserinfo,
             Self::AuthRegisterClient => Capability::AuthRegisterClient,
+            Self::LoginsGetAll | Self::LoginSessionsGetAll => {
+                Capability::LoginsRead
+            }
+            Self::LoginsCreateApiToken(_)
+            | Self::LoginsDelete { .. }
+            | Self::LoginSessionsDelete { .. } => Capability::LoginsWrite,
             Self::UsersCreate(_) => Capability::UsersCreate,
             Self::UsersGetAll | Self::UsersGetByRef { .. } => {
                 Capability::UsersRead
@@ -448,6 +473,17 @@ impl ClientWsRequest {
             }
             // These have no replies yet
             Self::AuthUserinfo | Self::AuthRegisterClient => false,
+            Self::LoginsGetAll => matches!(reply, Reply::LoginsGetAll(_)),
+            Self::LoginsCreateApiToken(_) => {
+                matches!(reply, Reply::LoginsCreateApiToken(_))
+            }
+            Self::LoginsDelete { .. } => matches!(reply, Reply::LoginsDelete),
+            Self::LoginSessionsGetAll => {
+                matches!(reply, Reply::LoginSessionsGetAll(_))
+            }
+            Self::LoginSessionsDelete { .. } => {
+                matches!(reply, Reply::LoginSessionsDelete)
+            }
             Self::UsersCreate(_) => matches!(reply, Reply::UsersCreate(_)),
             Self::UsersGetAll => matches!(reply, Reply::UsersGetAll(_)),
             Self::UsersGetByRef { .. } => {
@@ -623,6 +659,11 @@ pub enum ClientWsReply {
     AuthSignup(User),
     AuthToken(TokenResponse),
     AuthTokenAccess(ClientWsConnectionState),
+    LoginsGetAll(Vec<Login>),
+    LoginsCreateApiToken(CreatedApiToken),
+    LoginsDelete,
+    LoginSessionsGetAll(Vec<LoginSession>),
+    LoginSessionsDelete,
     UsersCreate(User),
     UsersGetAll(Vec<User>),
     UsersGetByRef(User),

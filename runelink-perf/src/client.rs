@@ -64,6 +64,7 @@ impl Client {
             password: PASSWORD.into(),
             scope: None,
             client_id: None,
+            session_name: None,
         };
         let token = request!(
             client,

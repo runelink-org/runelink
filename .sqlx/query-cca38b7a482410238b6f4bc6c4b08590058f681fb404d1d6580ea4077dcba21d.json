@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM logins\n        WHERE id = $1 AND user_name = $2 AND user_host = $3\n            AND kind = 'api_token'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cca38b7a482410238b6f4bc6c4b08590058f681fb404d1d6580ea4077dcba21d"
+}

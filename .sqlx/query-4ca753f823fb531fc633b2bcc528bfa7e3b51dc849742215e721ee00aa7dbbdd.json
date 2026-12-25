@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO sessions (\n            id, login_id, client_id, name, created_at, last_used_at, expires_at\n        )\n        VALUES ($1, $2, $3, $4, $5, $5, $6)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4ca753f823fb531fc633b2bcc528bfa7e3b51dc849742215e721ee00aa7dbbdd"
+}

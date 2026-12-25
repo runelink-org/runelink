@@ -11,8 +11,8 @@ use crate::{
     state::AppState,
 };
 
-/// Create a new user on this host, without an account. Signup creates users
-/// with accounts.
+/// Create a new user on this host, without a way to log in. Signup creates
+/// users with passwords.
 pub async fn create(
     state: &AppState,
     session: &Session,

@@ -19,7 +19,11 @@ use tokio::sync::{RwLock, mpsc};
 
 use runelink_types::host::Host;
 
-use crate::{ids::ConnId, presence::Presence};
+use crate::{
+    bearer_auth::{ClientAuth, Credential},
+    ids::ConnId,
+    presence::Presence,
+};
 
 /// Tracks active client websocket connections and provides safe send helpers.
 /// It tells presence whenever a connection starts or stops being
@@ -39,7 +43,7 @@ struct ClientPoolState {
 #[derive(Clone, Debug)]
 pub struct ClientConn {
     pub sender: mpsc::UnboundedSender<ClientWsEnvelope>,
-    pub user_ref: Option<UserRef>,
+    pub auth: Option<ClientAuth>,
     pub connected_at: OffsetDateTime,
     pub capabilities: NegotiatedCapabilities,
 }
@@ -66,22 +70,23 @@ impl ClientWsPool {
             conn_id,
             ClientConn {
                 sender,
-                user_ref: None,
+                auth: None,
                 connected_at: OffsetDateTime::now_utc(),
                 capabilities,
             },
         );
     }
 
-    /// Authenticates a connection for a given user.
+    /// Authenticates a connection for a given user and login.
     pub async fn authenticate_connection(
         &self,
         conn_id: ConnId,
-        user_ref: UserRef,
+        auth: ClientAuth,
     ) -> bool {
+        let user_ref = auth.user_ref.clone();
         let mut state = self.inner.write().await;
         let old_user = match state.connections.get_mut(&conn_id) {
-            Some(conn) => conn.user_ref.replace(user_ref.clone()),
+            Some(conn) => conn.auth.replace(auth).map(|auth| auth.user_ref),
             None => return false,
         };
         if old_user.as_ref() == Some(&user_ref) {
@@ -113,17 +118,54 @@ impl ClientWsPool {
     /// Removes authentication from a connection.
     pub async fn deauthenticate_connection(&self, conn_id: ConnId) {
         let mut state = self.inner.write().await;
-        if let Some(user_ref) = state
+        self.deauthenticate(&mut state, conn_id);
+    }
+
+    fn deauthenticate(&self, state: &mut ClientPoolState, conn_id: ConnId) {
+        if let Some(auth) = state
             .connections
             .get_mut(&conn_id)
-            .and_then(|conn| conn.user_ref.take())
+            .and_then(|conn| conn.auth.take())
         {
             Self::remove_conn_from_user_index(
                 &mut state.by_user,
-                &user_ref,
+                &auth.user_ref,
                 conn_id,
             );
-            self.presence.disconnected(conn_id, user_ref);
+            self.presence.disconnected(conn_id, auth.user_ref);
+        }
+    }
+
+    /// Closes the connections of a credential that was deleted, except that
+    /// `asking` is only logged out.
+    pub async fn revoke(
+        &self,
+        user_ref: &UserRef,
+        credential: Credential,
+        asking: Option<ConnId>,
+    ) {
+        let mut state = self.inner.write().await;
+        let conn_ids: Vec<_> = state
+            .by_user
+            .get(user_ref)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|conn_id| {
+                state
+                    .connections
+                    .get(conn_id)
+                    .and_then(|conn| conn.auth.as_ref())
+                    .is_some_and(|auth| auth.credential == credential)
+            })
+            .collect();
+        for conn_id in conn_ids {
+            if asking == Some(conn_id) {
+                self.deauthenticate(&mut state, conn_id);
+            } else {
+                // Its loop ends once its sender is dropped.
+                self.remove_client_connection(&mut state, conn_id);
+            }
         }
     }
 
@@ -133,7 +175,7 @@ impl ClientWsPool {
         let conn_ids = state.by_user.remove(user_ref).unwrap_or_default();
         for conn_id in conn_ids {
             if let Some(conn) = state.connections.get_mut(&conn_id) {
-                conn.user_ref = None;
+                conn.auth = None;
             }
             self.presence.disconnected(conn_id, user_ref.clone());
         }
@@ -176,23 +218,30 @@ impl ClientWsPool {
             .connections
             .get(&conn_id)
             .filter(|conn| {
-                conn.user_ref.as_ref() == Some(user_ref)
+                conn.auth.as_ref().map(|auth| &auth.user_ref) == Some(user_ref)
                     && client_supports_envelope(conn, &envelope)
             })
             // A closed connection is deregistered as its loop ends.
             .is_some_and(|conn| conn.sender.send(envelope).is_ok())
     }
 
-    /// Returns the authenticated user for a connection, if any.
-    pub async fn authenticated_user_ref(
-        &self,
-        conn_id: ConnId,
-    ) -> Option<UserRef> {
+    /// Returns who a connection is authenticated as, if anyone.
+    pub async fn authenticated(&self, conn_id: ConnId) -> Option<ClientAuth> {
         let state = self.inner.read().await;
         state
             .connections
             .get(&conn_id)
-            .and_then(|conn| conn.user_ref.clone())
+            .and_then(|conn| conn.auth.clone())
+    }
+
+    /// Returns who each authenticated connection is authenticated as.
+    pub async fn all_authenticated(&self) -> Vec<ClientAuth> {
+        let state = self.inner.read().await;
+        state
+            .connections
+            .values()
+            .filter_map(|conn| conn.auth.clone())
+            .collect()
     }
 
     pub async fn supports_capability(
@@ -305,13 +354,13 @@ impl ClientWsPool {
         let Some(connection) = state.connections.remove(&conn_id) else {
             return false;
         };
-        if let Some(user_ref) = connection.user_ref {
+        if let Some(auth) = connection.auth {
             Self::remove_conn_from_user_index(
                 &mut state.by_user,
-                &user_ref,
+                &auth.user_ref,
                 conn_id,
             );
-            self.presence.disconnected(conn_id, user_ref);
+            self.presence.disconnected(conn_id, auth.user_ref);
         }
         true
     }
@@ -567,15 +616,15 @@ mod tests {
             Capability,
             versions::{messages, presence},
         },
-        ids::{MessageId, TextChannelId},
+        ids::{LoginId, MessageId, TextChannelId},
         presence::ChosenPresenceStatus,
         user::UserRef,
         ws::{ClientWsEnvelope, ClientWsUpdate, FederationWsEnvelope, WsError},
     };
     use tokio::sync::mpsc;
 
-    use super::{ClientWsPool, FederationWsPool, HostSend};
-    use crate::ids::ConnId;
+    use super::{ClientWsPool, Credential, FederationWsPool, HostSend};
+    use crate::{bearer_auth::ClientAuth, ids::ConnId};
     use runelink_types::host::Host;
 
     #[tokio::test]
@@ -691,12 +740,13 @@ mod tests {
         let user = |name: &str| {
             UserRef::new(name.into(), Host::parse("localhost").unwrap())
         };
+        let auth = |name: &str| ClientAuth::for_test(user(name));
         let update = |status| ClientWsEnvelope::Update {
             event_id: runelink_types::EventId::new(),
             update: ClientWsUpdate::ChosenPresenceStatusUpdated { status },
         };
-        pool.authenticate_connection(conn_id, user("alice")).await;
-        pool.authenticate_connection(conn_id, user("bob")).await;
+        pool.authenticate_connection(conn_id, auth("alice")).await;
+        pool.authenticate_connection(conn_id, auth("bob")).await;
         let alices = update(ChosenPresenceStatus::Invisible);
         assert!(
             !pool
@@ -711,5 +761,46 @@ mod tests {
         );
         assert_eq!(receiver.try_recv().unwrap(), bobs);
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn revoking_only_affects_the_credential() {
+        let pool = ClientWsPool::new(crate::presence::Presence::new().0);
+        let user =
+            UserRef::new("alice".into(), Host::parse("localhost").unwrap());
+        let connect = async |auth: &ClientAuth| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            let conn_id = ConnId::new();
+            pool.register_connection(conn_id, sender, BTreeMap::new())
+                .await;
+            pool.authenticate_connection(conn_id, auth.clone()).await;
+            (conn_id, receiver)
+        };
+        let kept = ClientAuth::for_test(user.clone());
+        let ended = ClientAuth::for_test(user.clone());
+        let token = ClientAuth {
+            credential: Credential::ApiToken(LoginId::new()),
+            ..kept.clone()
+        };
+        let own = ClientAuth::for_test(user.clone());
+        let (kept_id, _kept_rx) = connect(&kept).await;
+        let (ended_id, mut ended_rx) = connect(&ended).await;
+        let (token_id, mut token_rx) = connect(&token).await;
+        let (own_id, mut own_rx) = connect(&own).await;
+        let (other_tab_id, mut other_tab_rx) = connect(&own).await;
+
+        pool.revoke(&user, ended.credential, Some(kept_id)).await;
+        pool.revoke(&user, token.credential, None).await;
+        pool.revoke(&user, own.credential, Some(own_id)).await;
+
+        assert_eq!(pool.authenticated(kept_id).await, Some(kept));
+        for conn_id in [ended_id, token_id, own_id, other_tab_id] {
+            assert_eq!(pool.authenticated(conn_id).await, None);
+        }
+        let closed = Err(mpsc::error::TryRecvError::Disconnected);
+        assert_eq!(ended_rx.try_recv(), closed);
+        assert_eq!(token_rx.try_recv(), closed);
+        assert_eq!(other_tab_rx.try_recv(), closed);
+        assert_eq!(own_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     }
 }

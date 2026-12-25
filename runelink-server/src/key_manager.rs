@@ -132,7 +132,7 @@ mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use jsonwebtoken::{Algorithm, Header, Validation};
-    use runelink_types::{ClientAccessClaims, UserRef};
+    use runelink_types::{ClientAccessClaims, LoginSessionId, UserRef};
     use time::Duration;
     use uuid::Uuid;
 
@@ -147,7 +147,7 @@ mod tests {
         let keys = KeyManager::load_or_generate(path.clone()).unwrap();
         let claims = ClientAccessClaims::new(
             &UserRef::parse_subject("test@localhost").unwrap(),
-            "test".into(),
+            LoginSessionId::new(),
             "http://localhost:7000".into(),
             "openid".into(),
             Duration::minutes(5),

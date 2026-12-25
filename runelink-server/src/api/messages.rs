@@ -39,7 +39,7 @@ pub async fn create(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::messages::auth::create(
             &state,
             &text_channel_ref,
@@ -72,7 +72,7 @@ pub async fn get_by_text_channel(
     );
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::messages::auth::get_by_text_channel(&state, &text_channel_ref)
             .await?,
     )
@@ -96,7 +96,7 @@ pub async fn get_by_id(
     debug!("GET /messages/{}/{}", message_ref.host, message_ref.id);
     let session = authorize(
         &state,
-        Principal::from_client_headers(&headers, &state)?,
+        Principal::from_client_headers(&headers, &state).await?,
         ops::messages::auth::get_by_id(&state, &message_ref).await?,
     )
     .await?;
@@ -112,7 +112,7 @@ pub async fn delete(
     Path(message_ref): Path<MessageRef>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("DELETE /messages/{}/{}", message_ref.host, message_ref.id);
-    let principal = Principal::from_client_headers(&headers, &state)?;
+    let principal = Principal::from_client_headers(&headers, &state).await?;
     let target = ops::messages::locate(&state, &message_ref).await?;
     let session =
         authorize(&state, principal, ops::messages::auth::delete(&target))
@@ -128,7 +128,7 @@ pub async fn update(
     Path(message_ref): Path<MessageRef>,
     Json(update): Json<runelink_types::message::MessageUpdate>,
 ) -> ApiResult<impl IntoResponse> {
-    let principal = Principal::from_client_headers(&headers, &state)?;
+    let principal = Principal::from_client_headers(&headers, &state).await?;
     let target = ops::messages::locate(&state, &message_ref).await?;
     let session =
         authorize(&state, principal, ops::messages::auth::update(&target))

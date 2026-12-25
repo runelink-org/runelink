@@ -1,19 +1,21 @@
 use axum::{
     Form, Json, Router,
     extract::State,
+    http::HeaderMap,
     response::IntoResponse,
     routing::{get, post},
 };
 use log::debug;
 use reqwest::StatusCode;
 use runelink_types::{
-    JwksResponse, OidcDiscoveryDocument, SignupRequest, TokenRequest,
+    JwksResponse, OidcDiscoveryDocument, SignupRequest, TokenRequest, UserInfo,
     auth::{AuthTokenPasswordRequest, AuthTokenRefreshRequest},
 };
 use serde_json::json;
 
 use crate::{
     auth_service,
+    bearer_auth::ClientAuth,
     error::{ApiError, ApiResult},
     state::AppState,
 };
@@ -66,8 +68,6 @@ pub async fn token(
     Form(req): Form<TokenRequest>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("POST /auth/token?grant_type={}", req.grant_type);
-    // TODO: check dynamic client IDs for validity
-    let client_id = req.client_id.unwrap_or_else(|| "default".into());
     // TODO: check requested scopes for validity
     let scope = req.scope.unwrap_or_else(|| "openid".into());
 
@@ -83,7 +83,8 @@ pub async fn token(
                         "missing password".into(),
                     ))?,
                     scope: Some(scope),
-                    client_id: Some(client_id),
+                    client_id: req.client_id,
+                    session_name: req.session_name,
                 },
             )
             .await?;
@@ -99,7 +100,7 @@ pub async fn token(
                         ApiError::BadRequest("missing refresh_token".into()),
                     )?,
                     scope: Some(scope),
-                    client_id: Some(client_id),
+                    client_id: req.client_id,
                 },
             )
             .await?;
@@ -111,13 +112,15 @@ pub async fn token(
     }
 }
 
-/// Protected endpoint returning user claims (stubbed for now)
-pub async fn userinfo() -> Json<serde_json::Value> {
+/// GET /auth/userinfo
+pub async fn userinfo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<UserInfo>> {
     debug!("GET /auth/userinfo");
-    // TODO: Implement userinfo endpoint with actual user data
-    Json(json!({
-        "error": "not_implemented",
-        "message": "Userinfo endpoint not yet implemented"
+    let auth = ClientAuth::from_headers(&headers, &state).await?;
+    Ok(Json(UserInfo {
+        sub: auth.user_ref.as_subject(),
     }))
 }
 

@@ -1,6 +1,6 @@
 use reqwest::{Client, StatusCode};
 use runelink_client::requests;
-use runelink_types::{Host, UserRef};
+use runelink_types::{API_TOKEN_PREFIX, Host, UserRef};
 use serde::Serialize;
 use std::io::{ErrorKind, Write};
 use time::OffsetDateTime;
@@ -13,6 +13,9 @@ use crate::storage_auth::{AccountAuth, AuthCache};
 use crate::util::{ShowIds, UserNames, parse_optional_host_input};
 
 const MAX_PASSWORD_ATTEMPTS: u32 = 3;
+
+/// What the user sees in their list of sessions
+const SESSION_NAME: &str = "Runelink CLI";
 
 pub struct CliContext<'a> {
     pub client: &'a Client,
@@ -136,6 +139,27 @@ impl<'a> CliContext<'a> {
         }
         let api_url =
             resolve_api_url(self.client, self.config, &user_ref.host).await?;
+        if let Some(AccountAuth {
+            refresh_token: None,
+            access_token: Some(api_token),
+            ..
+        }) = self.auth_cache.get(user_ref)
+        {
+            return match requests::auth::userinfo(
+                self.client,
+                &api_url,
+                api_token,
+            )
+            .await
+            {
+                Ok(_) => Ok(true),
+                Err(runelink_client::Error::Status(
+                    StatusCode::UNAUTHORIZED,
+                    _,
+                )) => Ok(false),
+                Err(error) => Err(error.into()),
+            };
+        }
         Ok(self
             .refresh_access_token(user_ref, &api_url)
             .await?
@@ -156,18 +180,20 @@ impl<'a> CliContext<'a> {
         let Some(mut auth) = self.auth_cache.get(user_ref).cloned() else {
             return Ok(None);
         };
-        let sent_refresh_token = auth.refresh_token.clone();
+        let Some(sent_refresh_token) = auth.refresh_token.clone() else {
+            return Ok(None);
+        };
         let token_response = match requests::auth::token_refresh(
             self.client,
             api_url,
-            &auth.refresh_token,
+            &sent_refresh_token,
             auth.scope.as_deref(),
             auth.client_id.as_deref(),
         )
         .await
         {
             Ok(response) => response,
-            // Expired or revoked refresh tokens get 401; unknown ones get 404
+            // Older hosts answer 404 for unknown refresh tokens
             Err(runelink_client::Error::Status(
                 StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND,
                 _,
@@ -179,17 +205,15 @@ impl<'a> CliContext<'a> {
         auth.access_token = Some(token_response.access_token.clone());
         auth.expires_at = Some(now + token_response.expires_in);
         if !token_response.refresh_token.is_empty() {
-            auth.refresh_token = token_response.refresh_token;
+            auth.refresh_token = Some(token_response.refresh_token);
         }
 
         // Keep a logout, or a newer token from another command, made while
         // this refresh was in flight.
         *self.auth_cache = AuthCache::load()?;
-        if self
-            .auth_cache
-            .get(user_ref)
-            .is_some_and(|stored| stored.refresh_token == sent_refresh_token)
-        {
+        if self.auth_cache.get(user_ref).is_some_and(|stored| {
+            stored.refresh_token.as_ref() == Some(&sent_refresh_token)
+        }) {
             self.auth_cache.set(user_ref, auth);
             self.auth_cache.save()?;
         }
@@ -242,6 +266,7 @@ impl<'a> CliContext<'a> {
                 &password,
                 None,
                 Some(&client_id),
+                Some(SESSION_NAME),
             )
             .await
             {
@@ -277,7 +302,7 @@ impl<'a> CliContext<'a> {
         self.auth_cache.set(
             user_ref,
             AccountAuth {
-                refresh_token: token_response.refresh_token,
+                refresh_token: Some(token_response.refresh_token),
                 access_token: Some(access_token.clone()),
                 expires_at: Some(
                     OffsetDateTime::now_utc().unix_timestamp()
@@ -290,5 +315,93 @@ impl<'a> CliContext<'a> {
         self.auth_cache.save()?;
 
         Ok(access_token)
+    }
+
+    /// Logs in with an API token, which is stored after checking that it
+    /// belongs to `user_ref`.
+    pub async fn login_with_token(
+        &mut self,
+        user_ref: &UserRef,
+        token: String,
+    ) -> Result<(), CliError> {
+        // An access token would work too, but only until it expires.
+        if !token.starts_with(API_TOKEN_PREFIX) {
+            return Err(CliError::InvalidArgument(format!(
+                "Expected an API token, which starts with {API_TOKEN_PREFIX}."
+            )));
+        }
+        let api_url =
+            resolve_api_url(self.client, self.config, &user_ref.host).await?;
+        let user_info =
+            requests::auth::userinfo(self.client, &api_url, &token).await?;
+        if user_info.sub != user_ref.as_subject() {
+            return Err(CliError::AuthenticationFailed(format!(
+                "The API token belongs to {}.",
+                user_info.sub
+            )));
+        }
+        *self.auth_cache = AuthCache::load()?;
+        self.auth_cache.set(
+            user_ref,
+            AccountAuth {
+                refresh_token: None,
+                access_token: Some(token),
+                expires_at: None,
+                client_id: None,
+                scope: None,
+            },
+        );
+        self.auth_cache.save()
+    }
+
+    /// Ends the stored session on the home host. API tokens stay valid, as
+    /// they may be used elsewhere too.
+    pub async fn end_session(
+        &mut self,
+        user_ref: &UserRef,
+    ) -> Result<(), CliError> {
+        let Some(AccountAuth {
+            refresh_token: Some(_),
+            access_token: cached_access_token,
+            ..
+        }) = self.auth_cache.get(user_ref).cloned()
+        else {
+            return Ok(());
+        };
+        let api_url =
+            resolve_api_url(self.client, self.config, &user_ref.host).await?;
+        // The cached access token can outlast the refresh token, such as when
+        // something else that has a copy of the credentials refreshed them.
+        let Some(access_token) = self
+            .refresh_access_token(user_ref, &api_url)
+            .await?
+            .or(cached_access_token)
+        else {
+            return Ok(());
+        };
+        let sessions = match requests::logins::fetch_sessions(
+            self.client,
+            &api_url,
+            &access_token,
+        )
+        .await
+        {
+            // It has ended already
+            Err(runelink_client::Error::Status(
+                StatusCode::UNAUTHORIZED,
+                _,
+            )) => return Ok(()),
+            result => result?,
+        };
+        if let Some(session) = sessions.iter().find(|session| session.current) {
+            requests::logins::delete_session(
+                self.client,
+                &api_url,
+                &access_token,
+                session.id,
+            )
+            .await?;
+        }
+        Ok(())
     }
 }

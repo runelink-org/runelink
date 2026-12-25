@@ -1,0 +1,102 @@
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+pub use crate::ids::{LoginId, LoginSessionId};
+
+/// What API tokens start with, which tells them apart from access tokens and
+/// lets secret scanners recognize them.
+pub const API_TOKEN_PREFIX: &str = "rune_";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(
+    feature = "sqlx",
+    sqlx(type_name = "TEXT", rename_all = "snake_case")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginKind {
+    /// Starts a session for each client that logs in with it
+    Password,
+    /// A token that clients send in place of an access token, without a
+    /// session
+    ApiToken,
+}
+
+/// One of the ways that a user can log in to their home host. All of them give
+/// the user's full access.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Login {
+    pub id: LoginId,
+    pub kind: LoginKind,
+    /// Chosen by the user, for API tokens
+    pub name: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    /// Approximate, and not updated while a connection stays open
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_used_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+}
+
+/// A client that is logged in.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoginSession {
+    pub id: LoginSessionId,
+    /// Chosen by the client, such as "Runelink CLI"
+    pub name: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    /// Approximate, and not updated while a connection stays open
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_used_at: OffsetDateTime,
+    /// Extended whenever the client refreshes its tokens
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+    /// Whether this is the session that asked
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewApiToken {
+    pub name: String,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CreatedApiToken {
+    pub login: Login,
+    /// The host can't return it again.
+    pub token: String,
+}
+
+impl std::fmt::Debug for CreatedApiToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedApiToken")
+            .field("login", &self.login)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn created_api_token_debug_redacts_token() {
+        let created = CreatedApiToken {
+            login: Login {
+                id: LoginId::new(),
+                kind: LoginKind::ApiToken,
+                name: Some("agent".into()),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                last_used_at: None,
+                expires_at: None,
+            },
+            token: "secret-token".into(),
+        };
+        assert!(!format!("{created:?}").contains("secret-token"));
+    }
+}

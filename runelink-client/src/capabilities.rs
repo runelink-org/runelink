@@ -1,9 +1,9 @@
 use runelink_types::capability::{
     Capability, CapabilityVersion, preferred_version,
     versions::{
-        auth, channels, dm_channels, dm_memberships, memberships, messages,
-        presence, read_positions, server_bans, server_invites, servers, system,
-        threads, users,
+        auth, channels, dm_channels, dm_memberships, logins, memberships,
+        messages, presence, read_positions, server_bans, server_invites,
+        servers, system, threads, users,
     },
 };
 
@@ -31,6 +31,8 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::DmMembershipsEvents => &[],
         Capability::DmMembershipsRead => dm_memberships::READ_VERSIONS,
         Capability::DmMembershipsWrite => dm_memberships::WRITE_VERSIONS,
+        Capability::LoginsRead => logins::READ_VERSIONS,
+        Capability::LoginsWrite => logins::WRITE_VERSIONS,
         Capability::MembershipsEvents => &[],
         Capability::MembershipsRead => memberships::READ_VERSIONS,
         Capability::MembershipsWrite => memberships::WRITE_VERSIONS,
@@ -96,6 +98,8 @@ pub const fn client_websocket(
         Capability::DmMembershipsEvents => dm_memberships::EVENTS_VERSIONS,
         Capability::DmMembershipsRead => dm_memberships::READ_VERSIONS,
         Capability::DmMembershipsWrite => dm_memberships::WRITE_VERSIONS,
+        Capability::LoginsRead => logins::READ_VERSIONS,
+        Capability::LoginsWrite => logins::WRITE_VERSIONS,
         Capability::MembershipsEvents => memberships::EVENTS_VERSIONS,
         Capability::MembershipsRead => memberships::READ_VERSIONS,
         Capability::MembershipsWrite => memberships::WRITE_VERSIONS,

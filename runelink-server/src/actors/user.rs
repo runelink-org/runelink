@@ -32,7 +32,7 @@ const DELETE_ATTEMPTS: usize = 3;
 
 #[derive(Debug)]
 pub(super) enum UserOp {
-    /// Create a home user, with a local account if a password hash is given.
+    /// Create a home user, who can log in if a password hash is given.
     Create {
         new_user: NewUser,
         password_hash: Option<String>,
@@ -132,9 +132,9 @@ async fn execute(
                 queries::users::insert(&mut tx, &new_user, NAME_REUSE_DELAY)
                     .await?;
             if let Some(password_hash) = password_hash {
-                queries::accounts::insert(
+                queries::logins::insert_password(
                     &mut *tx,
-                    user.as_ref(),
+                    &user.as_ref(),
                     &password_hash,
                 )
                 .await?;

@@ -2,11 +2,13 @@ use runelink_types::host::Host;
 use std::{error::Error, fmt};
 
 pub const MAX_USERNAME_LENGTH: usize = 32;
+pub const MAX_LOGIN_NAME_LENGTH: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValidationError {
     UsernameEmpty,
     UsernameTooLong,
+    InvalidLoginName,
     InvalidHost,
 }
 
@@ -17,6 +19,10 @@ impl fmt::Display for ValidationError {
             Self::UsernameTooLong => write!(
                 f,
                 "Username cannot be longer than {MAX_USERNAME_LENGTH} characters."
+            ),
+            Self::InvalidLoginName => write!(
+                f,
+                "Expected a name of 1 to {MAX_LOGIN_NAME_LENGTH} printable characters."
             ),
             // Without the input, since a pasted URL may hold credentials
             Self::InvalidHost => write!(
@@ -64,6 +70,19 @@ pub fn validate_username(input: &str) -> Result<String, ValidationError> {
     Ok(normalized)
 }
 
+/// Checks the name of an API token or session, returning it trimmed.
+pub fn validate_login_name(input: &str) -> Result<String, ValidationError> {
+    let name = input.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_LOGIN_NAME_LENGTH
+        // Which could hide other entries when a terminal lists them
+        || name.chars().any(char::is_control)
+    {
+        return Err(ValidationError::InvalidLoginName);
+    }
+    Ok(name.to_owned())
+}
+
 /// Parses a host that a person entered, which may also have a URL scheme or
 /// trailing slashes.
 pub fn validate_host(input: &str) -> Result<Host, ValidationError> {
@@ -79,6 +98,15 @@ pub fn validate_host(input: &str) -> Result<Host, ValidationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_names_are_trimmed_and_printable() {
+        assert_eq!(validate_login_name(" My bot ").unwrap(), "My bot");
+        assert!(validate_login_name("  ").is_err());
+        assert!(validate_login_name(&"é".repeat(100)).is_ok());
+        assert!(validate_login_name(&"é".repeat(101)).is_err());
+        assert!(validate_login_name("bot\x1b[1A\x1b[2K").is_err());
+    }
 
     #[test]
     fn normalizes_usernames() {

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id AS \"id!\"\n        FROM UNNEST($1::UUID[]) AS ids (id)\n        WHERE id NOT IN (SELECT id FROM logins WHERE id = ANY($1))\n            AND id NOT IN (SELECT id FROM sessions WHERE id = ANY($1))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a8a5b48c0947c658a51caee50a0f658bbee5df674d21cf71dfbc772f63922490"
+}

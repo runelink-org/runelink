@@ -10,9 +10,9 @@ INSERT INTO users (name, host)
 SELECT 'user' || n, current_setting('perf.host')
 FROM generate_series(1, 5000) n;
 
-INSERT INTO local_accounts (user_name, user_host, password_hash)
-SELECT u.name, u.host, a.password_hash
-FROM local_accounts a, users u
+INSERT INTO logins (id, user_name, user_host, kind, password_hash)
+SELECT gen_random_uuid(), u.name, u.host, 'password', a.password_hash
+FROM logins a, users u
 WHERE a.user_name = 'alice' AND u.name <> 'alice';
 
 INSERT INTO servers (id, title, visibility, discoverable)
@@ -34,7 +34,7 @@ FROM generate_series(2, current_setting('perf.servers')::INT) s,
 
 INSERT INTO server_users (user_name, user_host, server_id, role)
 SELECT user_name, user_host, pg_temp.server_id(n), 'member'
-FROM local_accounts, generate_series(1, 50) n
+FROM logins, generate_series(1, 50) n
 WHERE user_name = 'alice';
 
 -- Each server has 20 text channels
@@ -70,7 +70,7 @@ FROM seeded_threads;
 CREATE TEMP TABLE seeded_dms AS
 SELECT gen_random_uuid() AS id, gen_random_uuid() AS text_channel_id, n,
     user_host
-FROM local_accounts, generate_series(1, 50) n
+FROM logins, generate_series(1, 50) n
 WHERE user_name = 'alice';
 
 INSERT INTO text_channels SELECT text_channel_id FROM seeded_dms;
