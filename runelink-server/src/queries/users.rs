@@ -365,25 +365,6 @@ async fn insert_deleted(
     Ok(())
 }
 
-pub async fn get_associated_hosts(
-    pool: &DbPool,
-    user_ref: &UserRef,
-) -> ApiResult<Vec<Host>> {
-    let hosts = sqlx::query_scalar!(
-        r#"
-        SELECT DISTINCT remote_server_host AS "remote_server_host: Host"
-        FROM user_remote_server_memberships
-        WHERE user_name = $1 AND user_host = $2
-        ORDER BY remote_server_host ASC;
-        "#,
-        user_ref.name,
-        user_ref.host.as_str(),
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(hosts)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

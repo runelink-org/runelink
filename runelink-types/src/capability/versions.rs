@@ -93,9 +93,9 @@ pub mod memberships {
     use crate::capability::CapabilityVersion;
 
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 27);
+        CapabilityVersion::new(2026, 12, 25);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 27);
+        CapabilityVersion::new(2026, 12, 25);
     pub const WRITE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 25);
 
@@ -154,20 +154,44 @@ pub mod read_positions {
     pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
 }
 
+pub mod server_bans {
+    use crate::capability::CapabilityVersion;
+
+    pub const READ_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 25);
+    pub const WRITE_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 25);
+
+    pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
+    pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
+}
+
+pub mod server_invites {
+    use crate::capability::CapabilityVersion;
+
+    pub const READ_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 25);
+    pub const WRITE_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 25);
+
+    pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
+    pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
+}
+
 pub mod servers {
     use crate::capability::CapabilityVersion;
     pub const UPDATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 27);
+        CapabilityVersion::new(2026, 12, 25);
     pub const UPDATE_VERSIONS: &[CapabilityVersion] = &[UPDATE_VERSION];
 
     pub const CREATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 26);
+        CapabilityVersion::new(2026, 12, 25);
     pub const DELETE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 11, 27);
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 27);
+        CapabilityVersion::new(2026, 12, 25);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 25);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];
@@ -210,7 +234,7 @@ pub mod users {
     pub const EVENTS_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 24);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 10, 16);
+        CapabilityVersion::new(2026, 12, 25);
     pub const UPDATE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 24);
 

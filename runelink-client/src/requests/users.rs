@@ -2,13 +2,15 @@ use log::info;
 use reqwest::Client;
 use runelink_types::{
     capability::Capability,
-    host::Host,
     user::{NewUser, User, UserRef, UserUpdate},
 };
 
 use crate::error::Result;
 
-use super::{delete_authed, fetch_json, patch_json_authed, post_json_authed};
+use super::{
+    delete_authed, fetch_json, fetch_json_authed, patch_json_authed,
+    post_json_authed,
+};
 
 pub async fn create(
     client: &Client,
@@ -31,14 +33,17 @@ pub async fn create(
 pub async fn fetch_all(
     client: &Client,
     api_url: &str,
-    target_host: Option<&Host>,
+    access_token: &str,
 ) -> Result<Vec<User>> {
-    let mut url = format!("{api_url}/users");
-    if let Some(host) = target_host {
-        url = format!("{url}?target_host={host}");
-    }
+    let url = format!("{api_url}/users");
     info!("fetching all users: {url}");
-    fetch_json::<Vec<User>>(client, &url, Capability::UsersRead).await
+    fetch_json_authed::<Vec<User>>(
+        client,
+        &url,
+        access_token,
+        Capability::UsersRead,
+    )
+    .await
 }
 
 pub async fn fetch_by_ref(
@@ -87,22 +92,4 @@ pub async fn delete(
     );
     info!("deleting user: {url}");
     delete_authed(client, &url, access_token, Capability::UsersDelete).await
-}
-
-pub async fn fetch_associated_hosts(
-    client: &Client,
-    api_url: &str,
-    user_ref: UserRef,
-    target_host: Option<&Host>,
-) -> Result<Vec<Host>> {
-    let mut url = format!(
-        "{api_url}/users/{host}/{name}/hosts",
-        host = user_ref.host,
-        name = user_ref.name
-    );
-    if let Some(d) = target_host {
-        url = format!("{url}?target_host={d}");
-    }
-    info!("fetching user associated hosts: {url}");
-    fetch_json::<Vec<Host>>(client, &url, Capability::UsersRead).await
 }

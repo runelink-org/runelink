@@ -186,7 +186,7 @@ async fn execute(
     }
     let now = clock.next(&mut tx, text_channel_id).await?;
     let is_delete = matches!(op, ChannelOp::Delete(_));
-    let message = apply(&mut tx, host, text_channel_id, op, now).await?;
+    let mut message = apply(&mut tx, host, text_channel_id, op, now).await?;
     tx.commit().await?;
     // Deleting again keeps the first deletion, which clients have, so they
     // don't count it twice
@@ -197,6 +197,14 @@ async fn execute(
         );
     if changed {
         updates.push(message_upserted(owner, message.clone()));
+    }
+    // Authors can delete their messages after leaving, but must not see what
+    // others wrote since
+    if !auth
+        .user_ref()
+        .is_some_and(|user| state.members.contains_key(user))
+    {
+        message.reply_preview = None;
     }
     Ok((message, updates))
 }

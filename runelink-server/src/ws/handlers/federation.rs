@@ -90,6 +90,20 @@ pub(super) async fn handle_federation_update(
             if state.config.locality(&membership.user.host).is_local() {
                 // Together, so a membership that fails leaves no server
                 let mut tx = state.db_pool.begin().await?;
+                if !queries::memberships::accepts_remote(
+                    &mut tx,
+                    &membership.user.as_ref(),
+                    &membership.server.to_ref(),
+                )
+                .await?
+                {
+                    log::warn!(
+                        "Ignored {}'s membership in {}, which they didn't ask for",
+                        membership.user.as_ref(),
+                        membership.server.to_ref(),
+                    );
+                    return Ok(());
+                }
                 queries::servers::upsert_remote(&mut *tx, &membership.server)
                     .await?;
                 let inserted = queries::memberships::insert_remote(
@@ -134,39 +148,8 @@ pub(super) async fn handle_federation_update(
             server_ref,
             user_ref,
         } => {
-            let Some(mut targets) =
-                queries::memberships::get_remote_server_members(
-                    &state.db_pool,
-                    &server_ref,
-                )
-                .await?
-            else {
-                return Ok(());
-            };
-            match queries::memberships::delete_remote(
-                &state.db_pool,
-                &server_ref,
-                user_ref.clone(),
-            )
-            .await
-            {
-                // Not cached here, as for other hosts' users
-                Ok(()) | Err(ApiError::NotFound) => {}
-                Err(error) => return Err(error),
-            }
-            if state.config.locality(&user_ref.host).is_local() {
-                targets.push(user_ref.clone());
-            }
-            let _ = state
-                .client_ws_manager
-                .send_update_to_users(
-                    targets,
-                    ClientWsUpdate::MembershipDeleted {
-                        server_ref,
-                        user_ref,
-                    },
-                )
-                .await;
+            ops::memberships::forget_remote(state, server_ref, user_ref)
+                .await?;
         }
 
         FederationWsUpdate::ServerUpserted(server) => {
@@ -483,11 +466,6 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::ConnectionState(state))
         }
 
-        FederationWsRequest::UsersGetAll => {
-            let users = ops::users::get_all(state, None).await?;
-            Ok(FederationWsReply::UsersGetAll(users))
-        }
-
         FederationWsRequest::UsersGetByRef { user_ref } => {
             // Peers ask a user's home host directly, so this never forwards
             // the request to yet another host.
@@ -496,12 +474,6 @@ pub(super) async fn handle_federation_request(
             }
             let user = ops::users::get_by_ref(state, user_ref).await?;
             Ok(FederationWsReply::UsersGetByRef(user))
-        }
-
-        FederationWsRequest::UsersGetAssociatedHosts { user_ref } => {
-            let hosts =
-                ops::users::get_associated_hosts(state, user_ref, None).await?;
-            Ok(FederationWsReply::UsersGetAssociatedHosts(hosts))
         }
 
         FederationWsRequest::UsersDelete { user_ref } => {
@@ -542,11 +514,7 @@ pub(super) async fn handle_federation_request(
                 state,
                 conn_id,
                 delegated_user_ref,
-                ops::memberships::auth::federated::create(
-                    new_membership.server_ref.clone(),
-                    user.as_ref(),
-                    new_membership.role,
-                ),
+                ops::memberships::auth::federated::create(user.as_ref()),
             )
             .await?;
             let membership = ops::memberships::create(
@@ -609,9 +577,19 @@ pub(super) async fn handle_federation_request(
         }
 
         FederationWsRequest::MembershipsGetMembersByServer { server_id } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::look_up(state, &server_ref)
+                    .await?,
+            )
+            .await?;
             let members = ops::memberships::get_members_by_server(
                 state,
-                &state.config.local_ref(server_id),
+                &session,
+                &server_ref,
             )
             .await?;
             Ok(FederationWsReply::MembershipsGetMembersByServer(members))
@@ -621,9 +599,19 @@ pub(super) async fn handle_federation_request(
             server_id,
             user_ref,
         } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::look_up(state, &server_ref)
+                    .await?,
+            )
+            .await?;
             let member = ops::memberships::get_member_by_user_and_server(
                 state,
-                &state.config.local_ref(server_id),
+                &session,
+                &server_ref,
                 user_ref,
             )
             .await?;
@@ -653,7 +641,7 @@ pub(super) async fn handle_federation_request(
                 state,
                 conn_id,
                 delegated_user_ref,
-                ops::servers::auth::federated::update(server_ref.clone()),
+                ops::servers::auth::federated::manage(server_ref.clone()),
             )
             .await?;
             let resource = ops::servers::update(
@@ -679,17 +667,168 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::ServersDelete)
         }
 
+        FederationWsRequest::InvitesCreate {
+            server_id,
+            new_invite,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            let value =
+                ops::invites::create(state, &session, &server_ref, new_invite)
+                    .await?;
+            Ok(FederationWsReply::InvitesCreate(value))
+        }
+
+        FederationWsRequest::InvitesGetByServer {
+            server_id,
+            include_spent,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            let value = ops::invites::get_by_server(
+                state,
+                &session,
+                &server_ref,
+                include_spent,
+            )
+            .await?;
+            Ok(FederationWsReply::InvitesGetByServer(value))
+        }
+
+        FederationWsRequest::InvitesUpdate {
+            server_id,
+            invite_code,
+            invite_update,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            let value = ops::invites::update(
+                state,
+                &session,
+                &server_ref,
+                invite_code,
+                invite_update,
+            )
+            .await?;
+            Ok(FederationWsReply::InvitesUpdate(value))
+        }
+
+        FederationWsRequest::InvitesRevoke {
+            server_id,
+            invite_code,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            let value =
+                ops::invites::revoke(state, &session, &server_ref, invite_code)
+                    .await?;
+            Ok(FederationWsReply::InvitesRevoke(value))
+        }
+
+        FederationWsRequest::BansCreate { server_id, target } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            let value =
+                ops::bans::create(state, &session, &server_ref, target).await?;
+            Ok(FederationWsReply::BansCreate(value))
+        }
+
+        FederationWsRequest::BansGetByServer { server_id } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            let value =
+                ops::bans::get_by_server(state, &session, &server_ref).await?;
+            Ok(FederationWsReply::BansGetByServer(value))
+        }
+
+        FederationWsRequest::BansDelete { server_id, target } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::manage(server_ref.clone()),
+            )
+            .await?;
+            ops::bans::delete(state, &session, &server_ref, target).await?;
+            Ok(FederationWsReply::BansDelete)
+        }
+
+        FederationWsRequest::ServersGetPreview {
+            server_id,
+            invite_code,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::get_preview(),
+            )
+            .await?;
+            let server = ops::servers::get_preview(
+                state,
+                &session,
+                &server_ref,
+                invite_code.as_deref(),
+            )
+            .await?;
+            Ok(FederationWsReply::ServersGetPreview(server))
+        }
+
         FederationWsRequest::ServersGetAll => {
             let servers = ops::servers::get_all(state, None).await?;
             Ok(FederationWsReply::ServersGetAll(servers))
         }
 
         FederationWsRequest::ServersGetById { server_id } => {
-            let server = ops::servers::get_by_id(
+            let server_ref = state.config.local_ref(server_id);
+            let session = authorize_federation(
                 state,
-                &state.config.local_ref(server_id),
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::look_up(state, &server_ref)
+                    .await?,
             )
             .await?;
+            let server =
+                ops::servers::get_by_id(state, &session, &server_ref).await?;
             Ok(FederationWsReply::ServersGetById(server))
         }
 

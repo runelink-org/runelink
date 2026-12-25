@@ -1,4 +1,7 @@
-use runelink_types::server::{NewServer, Server, ServerId, ServerRef};
+use runelink_types::server::{
+    NewServer, Server, ServerId, ServerPreview, ServerRef, ServerUpdate,
+    ServerVisibility,
+};
 use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
 
@@ -13,6 +16,8 @@ struct LocalServerRow {
     pub id: ServerId,
     pub title: String,
     pub description: Option<String>,
+    pub visibility: ServerVisibility,
+    pub discoverable: bool,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
     // No 'host' field
@@ -25,6 +30,8 @@ impl LocalServerRow {
             host: config.public_host().clone(),
             title: self.title,
             description: self.description,
+            visibility: self.visibility,
+            discoverable: self.discoverable,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -40,13 +47,18 @@ pub async fn insert(
     let row = sqlx::query_as!(
         LocalServerRow,
         r#"
-        INSERT INTO servers (id, title, description)
-        VALUES ($1, $2, $3)
-        RETURNING *;
+        INSERT INTO servers (id, title, description, visibility, discoverable)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, title, description, created_at, updated_at,
+            visibility AS "visibility: ServerVisibility", discoverable
         "#,
         server_id.as_uuid(),
         new_server.title,
         new_server.description,
+        new_server.visibility as ServerVisibility,
+        new_server
+            .discoverable
+            .unwrap_or(new_server.visibility.default_discoverable()),
     )
     .fetch_one(executor)
     .await?;
@@ -62,14 +74,16 @@ pub async fn upsert_remote(
         r#"
         INSERT INTO cached_remote_servers (
             id, host, title, description, remote_created_at,
-            remote_updated_at, synced_at
+            remote_updated_at, visibility, discoverable, synced_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
         ON CONFLICT (host, id) DO UPDATE
             SET title = EXCLUDED.title,
                 description = EXCLUDED.description,
                 remote_created_at = EXCLUDED.remote_created_at,
                 remote_updated_at = EXCLUDED.remote_updated_at,
+                visibility = EXCLUDED.visibility,
+                discoverable = EXCLUDED.discoverable,
                 synced_at = NOW()
         WHERE cached_remote_servers.remote_updated_at <= EXCLUDED.remote_updated_at
         "#,
@@ -79,6 +93,8 @@ pub async fn upsert_remote(
         server.description,
         server.created_at,
         server.updated_at,
+        server.visibility as ServerVisibility,
+        server.discoverable,
     )
     .execute(executor)
     .await?;
@@ -95,6 +111,8 @@ pub async fn update_remote(pool: &DbPool, server: &Server) -> ApiResult<bool> {
             description = $4,
             remote_created_at = $5,
             remote_updated_at = $6,
+            visibility = $7,
+            discoverable = $8,
             synced_at = NOW()
         WHERE host = $1 AND id = $2 AND remote_updated_at <= $6
         "#,
@@ -104,6 +122,8 @@ pub async fn update_remote(pool: &DbPool, server: &Server) -> ApiResult<bool> {
         server.description,
         server.created_at,
         server.updated_at,
+        server.visibility as ServerVisibility,
+        server.discoverable,
     )
     .execute(pool)
     .await?;
@@ -131,7 +151,12 @@ pub async fn get_by_id(
 ) -> ApiResult<Server> {
     let row = sqlx::query_as!(
         LocalServerRow,
-        "SELECT * FROM servers WHERE id = $1;",
+        r#"
+        SELECT id, title, description, created_at, updated_at,
+            visibility AS "visibility: ServerVisibility", discoverable
+        FROM servers
+        WHERE id = $1
+        "#,
         server_id.as_uuid(),
     )
     .fetch_one(executor)
@@ -139,16 +164,24 @@ pub async fn get_by_id(
     Ok(row.into_server(config))
 }
 
-pub async fn get_all(
+pub async fn get_discoverable(
     pool: &DbPool,
     config: &HostConfig,
-) -> ApiResult<Vec<Server>> {
-    let rows = sqlx::query_as!(LocalServerRow, "SELECT * FROM servers",)
-        .fetch_all(pool)
-        .await?;
+) -> ApiResult<Vec<ServerPreview>> {
+    let rows = sqlx::query_as!(
+        LocalServerRow,
+        r#"
+        SELECT id, title, description, created_at, updated_at,
+            visibility AS "visibility: ServerVisibility", discoverable
+        FROM servers
+        WHERE discoverable
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
     let servers = rows
         .into_iter()
-        .map(|row| row.into_server(config))
+        .map(|row| row.into_server(config).into())
         .collect();
     Ok(servers)
 }
@@ -171,7 +204,7 @@ pub async fn update(
     conn: &mut PgConnection,
     config: &HostConfig,
     server_id: ServerId,
-    update: &runelink_types::edit::DetailsUpdate,
+    update: &ServerUpdate,
 ) -> ApiResult<Server> {
     if update
         .title
@@ -193,9 +226,35 @@ pub async fn update(
     }
     let title = update.title.as_ref().unwrap_or(&row.title);
     let description = update.description.as_ref().unwrap_or(&row.description);
-    if title != &row.title || description != &row.description {
-        row = sqlx::query_as::<_, LocalServerRow>("UPDATE servers SET title = $2, description = $3 WHERE id = $1 RETURNING *")
-            .bind(server_id).bind(title).bind(description).fetch_one(&mut *conn).await?;
+    let visibility = update.visibility.unwrap_or(row.visibility);
+    let discoverable =
+        update
+            .discoverable
+            .unwrap_or(if visibility == row.visibility {
+                row.discoverable
+            } else {
+                visibility.default_discoverable()
+            });
+    if title != &row.title
+        || description != &row.description
+        || visibility != row.visibility
+        || discoverable != row.discoverable
+    {
+        row = sqlx::query_as::<_, LocalServerRow>(
+            r#"
+            UPDATE servers
+            SET title = $2, description = $3, visibility = $4, discoverable = $5
+            WHERE id = $1
+            RETURNING *
+            "#,
+        )
+        .bind(server_id)
+        .bind(title)
+        .bind(description)
+        .bind(visibility)
+        .bind(discoverable)
+        .fetch_one(&mut *conn)
+        .await?;
     }
     Ok(row.into_server(config))
 }

@@ -9,7 +9,7 @@ use runelink_client::requests;
 use runelink_types::{
     channel::{ServerChannel, ServerChannelId, ServerChannelRef},
     host::Host,
-    server::{Server, ServerId, ServerRef},
+    server::{Server, ServerId, ServerPreview, ServerRef, ServerVisibility},
     thread::{ServerThread, ServerThreadId, ServerThreadRef},
 };
 use std::collections::HashSet;
@@ -18,7 +18,7 @@ use std::io::Write;
 
 use crate::{
     error::CliError,
-    util::{ShowIds, channel_label, server_label},
+    util::{ShowIds, channel_label, preview_label, server_label},
 };
 
 use super::{
@@ -173,8 +173,13 @@ where
 #[derive(Clone, Debug)]
 pub enum ServerSelectionType<'a> {
     MemberOnly,
-    All { host: &'a Host },
-    NonMemberOnly { host: &'a Host },
+    All {
+        host: &'a Host,
+    },
+    /// Public servers that the user is not in.
+    Joinable {
+        host: &'a Host,
+    },
 }
 
 /// Interactively select a server. `flags` name the arguments that would
@@ -183,31 +188,43 @@ pub async fn get_server_selection(
     ctx: &mut CliContext<'_>,
     selection_type: ServerSelectionType<'_>,
     flags: &str,
-) -> Result<Server, CliError> {
+) -> Result<ServerPreview, CliError> {
     let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
     let account = ctx.account.ok_or(CliError::MissingAccount)?;
     let servers = match selection_type {
         ServerSelectionType::All { host } => {
-            requests::servers::fetch_all(ctx.client, &api_url, Some(host))
-                .await?
-        }
-
-        ServerSelectionType::MemberOnly => {
-            requests::servers::fetch_by_user(
+            requests::servers::fetch_discoverable(
                 ctx.client,
                 &api_url,
-                account.user_ref.clone(),
+                Some(host),
             )
             .await?
         }
 
-        ServerSelectionType::NonMemberOnly { host } => {
+        ServerSelectionType::MemberOnly => requests::servers::fetch_by_user(
+            ctx.client,
+            &api_url,
+            &access_token,
+            account.user_ref.clone(),
+        )
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+
+        ServerSelectionType::Joinable { host } => {
             // Fetch all servers from the specified host
             let (all_servers_result, member_servers_result) = tokio::join!(
-                requests::servers::fetch_all(ctx.client, &api_url, Some(host)),
+                requests::servers::fetch_discoverable(
+                    ctx.client,
+                    &api_url,
+                    Some(host)
+                ),
                 requests::servers::fetch_by_user(
                     ctx.client,
                     &api_url,
+                    &access_token,
                     account.user_ref.clone(),
                 )
             );
@@ -217,10 +234,12 @@ pub async fn get_server_selection(
                 .iter()
                 .map(Server::to_ref)
                 .collect::<HashSet<_>>();
-            // Filter out servers the user is already a member of
             all_servers
                 .into_iter()
-                .filter(|s| !member_servers.contains(&s.to_ref()))
+                .filter(|s| {
+                    s.visibility == ServerVisibility::Public
+                        && !member_servers.contains(&s.to_ref())
+                })
                 .collect()
         }
     };
@@ -233,7 +252,7 @@ pub async fn get_server_selection(
         )));
     }
     let server = select_inline(&servers, "Select server", flags, |server| {
-        server_label(server, ctx.show_ids, ctx.show_hosts)
+        preview_label(server, ctx.show_ids, ctx.show_hosts)
     })?
     .ok_or(CliError::Cancellation)?;
     eprintln!();
@@ -256,10 +275,12 @@ pub async fn get_server_or_dms_selection(
         return Err(missing_argument(flags));
     }
     let api_url = ctx.home_api_url().await?;
+    let access_token = ctx.get_access_token().await?;
     let account = ctx.account.ok_or(CliError::MissingAccount)?;
     let servers = requests::servers::fetch_by_user(
         ctx.client,
         &api_url,
+        &access_token,
         account.user_ref.clone(),
     )
     .await?;

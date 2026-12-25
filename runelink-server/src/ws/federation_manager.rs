@@ -67,7 +67,8 @@ fn cached_by(request: &FederationWsRequest) -> &'static [Capability] {
         }
         FederationWsRequest::MembershipsCreate { .. }
         | FederationWsRequest::MembershipsUpdate { .. }
-        | FederationWsRequest::MembershipsDelete { .. } => {
+        | FederationWsRequest::MembershipsDelete { .. }
+        | FederationWsRequest::BansCreate { .. } => {
             &[Capability::MembershipsEvents]
         }
         FederationWsRequest::DmChannelsCreate(_)

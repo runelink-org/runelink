@@ -2,7 +2,8 @@ use runelink_types::capability::{
     Capability, CapabilityVersion, preferred_version,
     versions::{
         auth, channels, dm_channels, dm_memberships, memberships, messages,
-        presence, read_positions, servers, system, threads, users,
+        presence, read_positions, server_bans, server_invites, servers, system,
+        threads, users,
     },
 };
 
@@ -44,6 +45,10 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::ReadPositionsEvents => &[],
         Capability::ReadPositionsRead => read_positions::READ_VERSIONS,
         Capability::ReadPositionsWrite => read_positions::WRITE_VERSIONS,
+        Capability::ServerBansRead => server_bans::READ_VERSIONS,
+        Capability::ServerBansWrite => server_bans::WRITE_VERSIONS,
+        Capability::ServerInvitesRead => server_invites::READ_VERSIONS,
+        Capability::ServerInvitesWrite => server_invites::WRITE_VERSIONS,
         Capability::ServersUpdate => servers::UPDATE_VERSIONS,
         Capability::ServersCreate => servers::CREATE_VERSIONS,
         Capability::ServersDelete => servers::DELETE_VERSIONS,
@@ -105,6 +110,10 @@ pub const fn client_websocket(
         Capability::ReadPositionsEvents => read_positions::EVENTS_VERSIONS,
         Capability::ReadPositionsRead => read_positions::READ_VERSIONS,
         Capability::ReadPositionsWrite => read_positions::WRITE_VERSIONS,
+        Capability::ServerBansRead => server_bans::READ_VERSIONS,
+        Capability::ServerBansWrite => server_bans::WRITE_VERSIONS,
+        Capability::ServerInvitesRead => server_invites::READ_VERSIONS,
+        Capability::ServerInvitesWrite => server_invites::WRITE_VERSIONS,
         Capability::ServersUpdate => servers::UPDATE_VERSIONS,
         Capability::ServersCreate => servers::CREATE_VERSIONS,
         Capability::ServersDelete => servers::DELETE_VERSIONS,

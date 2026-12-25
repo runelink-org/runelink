@@ -22,23 +22,40 @@ use crate::{
 /// GET /servers/{host}/{id}/users
 pub async fn get_members_by_server(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(server_ref): Path<ServerRef>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /servers/{}/{}/users", server_ref.host, server_ref.id);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::servers::auth::look_up(&state, &server_ref).await?,
+    )
+    .await?;
     let members =
-        ops::memberships::get_members_by_server(&state, &server_ref).await?;
+        ops::memberships::get_members_by_server(&state, &session, &server_ref)
+            .await?;
     Ok((StatusCode::OK, Json(members)))
 }
 
 /// GET /servers/{host}/{id}/users/{user_host}/{name}
 pub async fn get_by_user_and_server(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((host, id, user_host, name)): Path<(Host, ServerId, Host, String)>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /servers/{host}/{id}/users/{user_host}/{name}");
+    let server_ref = ServerRef::new(host, id);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::servers::auth::look_up(&state, &server_ref).await?,
+    )
+    .await?;
     let member = ops::memberships::get_member_by_user_and_server(
         &state,
-        &ServerRef::new(host, id),
+        &session,
+        &server_ref,
         UserRef::new(name, user_host),
     )
     .await?;
@@ -76,10 +93,17 @@ pub async fn create(
 /// GET /users/{host}/{name}/memberships
 pub async fn get_by_user(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((host, name)): Path<(Host, String)>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /users/{host}/{name}/servers");
     let user_ref = UserRef::new(name, host);
+    authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::memberships::auth::get_by_user(user_ref.clone()),
+    )
+    .await?;
     let memberships = ops::memberships::get_by_user(&state, user_ref).await?;
     Ok((StatusCode::OK, Json(memberships)))
 }

@@ -6,9 +6,11 @@ use axum::{
 use tower_http::cors;
 
 mod auth;
+mod bans;
 mod capabilities;
 mod channels;
 mod dm_channels;
+mod invites;
 mod memberships;
 mod messages;
 mod read_positions;
@@ -38,10 +40,6 @@ pub fn router() -> Router<AppState> {
             get(users::get_by_ref)
                 .patch(users::update)
                 .delete(users::delete),
-        )
-        .route(
-            "/users/{host}/{name}/hosts",
-            get(users::get_associated_hosts),
         )
         .route(
             "/users/{host}/{name}/servers",
@@ -130,6 +128,27 @@ pub fn router() -> Router<AppState> {
             get(memberships::get_by_user_and_server)
                 .patch(memberships::update)
                 .delete(memberships::delete),
+        )
+        .route("/servers/{host}/{id}/preview", get(servers::get_preview))
+        .route(
+            "/servers/{host}/{id}/invites",
+            get(invites::get_by_server).post(invites::create),
+        )
+        .route(
+            "/servers/{host}/{id}/invites/{invite_code}",
+            axum::routing::patch(invites::update),
+        )
+        .route(
+            "/servers/{host}/{id}/invites/{invite_code}/revoke",
+            post(invites::revoke),
+        )
+        .route(
+            "/servers/{host}/{id}/bans",
+            get(bans::get_by_server).post(bans::create),
+        )
+        .route(
+            "/servers/{host}/{id}/bans/{banned_host}",
+            axum::routing::delete(bans::delete),
         )
         .route_layer(middleware::from_fn(capabilities::require_capability))
         .layer(cors)

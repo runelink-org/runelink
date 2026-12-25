@@ -3,7 +3,7 @@ use reqwest::Client;
 use runelink_types::{
     capability::Capability,
     host::Host,
-    server::{NewServer, Server, ServerRef, ServerWithChannels},
+    server::{NewServer, Server, ServerPreview, ServerRef, ServerWithChannels},
     user::UserRef,
 };
 
@@ -33,41 +33,74 @@ pub async fn create(
     .await
 }
 
-pub async fn fetch_all(
+pub async fn fetch_discoverable(
     client: &Client,
     api_url: &str,
     target_host: Option<&Host>,
-) -> Result<Vec<Server>> {
+) -> Result<Vec<ServerPreview>> {
     let mut url = format!("{api_url}/servers");
     if let Some(host) = target_host {
         url = format!("{url}?target_host={host}");
     }
-    info!("fetching all servers: {url}");
-    fetch_json::<Vec<Server>>(client, &url, Capability::ServersRead).await
+    info!("fetching discoverable servers: {url}");
+    fetch_json::<Vec<ServerPreview>>(client, &url, Capability::ServersRead)
+        .await
+}
+
+pub async fn fetch_preview(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    server_ref: &ServerRef,
+    invite_code: Option<&str>,
+) -> Result<ServerPreview> {
+    let mut url = format!(
+        "{api_url}/servers/{}/{}/preview",
+        server_ref.host, server_ref.id
+    );
+    info!("fetching server preview: {url}");
+    if let Some(invite_code) = invite_code {
+        let query = serde_urlencoded::to_string([("invite_code", invite_code)])
+            .expect("strings serialize to a query string");
+        url = format!("{url}?{query}");
+    }
+    fetch_json_authed(client, &url, access_token, Capability::ServersRead).await
 }
 
 pub async fn fetch_by_id(
     client: &Client,
     api_url: &str,
+    access_token: &str,
     server_ref: &ServerRef,
 ) -> Result<Server> {
     let url =
         format!("{api_url}/servers/{}/{}", server_ref.host, server_ref.id);
     info!("fetching server: {url}");
-    fetch_json::<Server>(client, &url, Capability::ServersRead).await
+    fetch_json_authed::<Server>(
+        client,
+        &url,
+        access_token,
+        Capability::ServersRead,
+    )
+    .await
 }
 
 pub async fn fetch_by_user(
     client: &Client,
     api_url: &str,
+    access_token: &str,
     user_ref: UserRef,
 ) -> Result<Vec<Server>> {
-    let servers =
-        requests::memberships::fetch_by_user(client, api_url, user_ref)
-            .await?
-            .into_iter()
-            .map(|m| m.server)
-            .collect();
+    let servers = requests::memberships::fetch_by_user(
+        client,
+        api_url,
+        access_token,
+        user_ref,
+    )
+    .await?
+    .into_iter()
+    .map(|m| m.server)
+    .collect();
     info!("converted memberships to servers");
     Ok(servers)
 }

@@ -15,8 +15,8 @@ SELECT u.name, u.host, a.password_hash
 FROM local_accounts a, users u
 WHERE a.user_name = 'alice' AND u.name <> 'alice';
 
-INSERT INTO servers (id, title)
-SELECT pg_temp.server_id(n), 'Server ' || n
+INSERT INTO servers (id, title, visibility, discoverable)
+SELECT pg_temp.server_id(n), 'Server ' || n, 'public', TRUE
 FROM generate_series(1, current_setting('perf.servers')::INT) n;
 
 -- Server 1 has 2000 members, and the rest have about 200 each. Alice is in

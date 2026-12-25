@@ -128,6 +128,7 @@ pub async fn handle_read_state_commands(
                         None => requests::memberships::fetch_by_user(
                             ctx.client,
                             &api_url,
+                            &access_token,
                             account.user_ref.clone(),
                         )
                         .await?
@@ -376,6 +377,7 @@ async fn list_groups(
     let memberships = requests::memberships::fetch_by_user(
         ctx.client,
         &api_url,
+        &access_token,
         account.user_ref.clone(),
     )
     .await

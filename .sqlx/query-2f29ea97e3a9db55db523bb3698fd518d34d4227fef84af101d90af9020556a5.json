@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO servers (id, title, description)\n        VALUES ($1, $2, $3)\n        RETURNING *;\n        ",
+  "query": "\n        INSERT INTO servers (id, title, description, visibility, discoverable)\n        VALUES ($1, $2, $3, $4, $5)\n        RETURNING id, title, description, created_at, updated_at,\n            visibility AS \"visibility: ServerVisibility\", discoverable\n        ",
   "describe": {
     "columns": [
       {
@@ -57,13 +57,57 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "visibility: ServerVisibility",
+        "type_info": {
+          "Custom": {
+            "name": "server_visibility",
+            "kind": {
+              "Enum": [
+                "public",
+                "private"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "visibility"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "discoverable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "discoverable"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
         "Text",
-        "Text"
+        "Text",
+        {
+          "Custom": {
+            "name": "server_visibility",
+            "kind": {
+              "Enum": [
+                "public",
+                "private"
+              ]
+            }
+          }
+        },
+        "Bool"
       ]
     },
     "nullable": [
@@ -71,8 +115,10 @@
       false,
       true,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "55e950261b36372da3bc5ca338d57f9ac253ddf104d0dd9c0d5fed8d0302f0c1"
+  "hash": "2f29ea97e3a9db55db523bb3698fd518d34d4227fef84af101d90af9020556a5"
 }

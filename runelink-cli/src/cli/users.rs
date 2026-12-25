@@ -7,8 +7,7 @@ use runelink_types::{
 use crate::{
     error::CliError,
     util::{
-        format_timestamp, parse_optional_host_input,
-        parse_optional_user_ref_input, parse_user_ref_arg,
+        format_timestamp, parse_optional_user_ref_input, parse_user_ref_arg,
     },
 };
 
@@ -22,7 +21,8 @@ pub struct UserArgs {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum UserCommands {
-    /// List all users
+    /// List a server's members, or every user your home host knows (host
+    /// admins only)
     List(UserListArgs),
     /// Get a user, or your own account's user
     Get(UserGetArgs),
@@ -65,8 +65,8 @@ pub struct UserEditArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct UserListArgs {
-    /// The host of the host
-    #[clap(long)]
+    /// The host of the server
+    #[clap(long, requires = "server_id")]
     pub host: Option<String>,
     /// The ID of the server
     #[clap(long)]
@@ -80,18 +80,13 @@ pub async fn handle_user_commands(
     match &user_args.command {
         UserCommands::List(list_args) => {
             let api_url = ctx.home_api_url().await?;
-            let target_host = parse_optional_host_input(
-                list_args.host.as_deref(),
-                ctx.strict_input,
-            )?;
+            let access_token = ctx.get_access_token().await?;
             let users = if let Some(server_id) = list_args.server_id {
-                let host = match target_host {
-                    Some(host) => host,
-                    None => ctx.home_host()?.clone(),
-                };
+                let host = ctx.resource_host(list_args.host.as_deref())?;
                 requests::memberships::fetch_members_by_server(
                     ctx.client,
                     &api_url,
+                    &access_token,
                     &ServerRef::new(host, server_id),
                 )
                 .await?
@@ -99,12 +94,8 @@ pub async fn handle_user_commands(
                 .map(|member| member.user)
                 .collect()
             } else {
-                requests::users::fetch_all(
-                    ctx.client,
-                    &api_url,
-                    target_host.as_ref(),
-                )
-                .await?
+                requests::users::fetch_all(ctx.client, &api_url, &access_token)
+                    .await?
             };
             ctx.output(&users, || {
                 for user in &users {

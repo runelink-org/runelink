@@ -10,7 +10,8 @@ use runelink_types::capability::{
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
         NEGOTIATION_VERSION, auth, channels, dm_channels, dm_memberships,
-        memberships, messages, read_positions, servers, threads, users,
+        memberships, messages, read_positions, server_bans, server_invites,
+        servers, threads, users,
     },
 };
 use runelink_types::host::Host;
@@ -115,9 +116,7 @@ fn required_capability(
         (&Method::POST, "/auth/token") => {
             required(Capability::AuthToken, auth::TOKEN_VERSIONS)
         }
-        (&Method::GET, "/users")
-        | (&Method::GET, "/users/{host}/{name}")
-        | (&Method::GET, "/users/{host}/{name}/hosts") => {
+        (&Method::GET, "/users") | (&Method::GET, "/users/{host}/{name}") => {
             required(Capability::UsersRead, users::READ_VERSIONS)
         }
         (&Method::POST, "/users") => {
@@ -163,6 +162,7 @@ fn required_capability(
         ),
         (&Method::GET, "/servers")
         | (&Method::GET, "/servers/{host}/{id}")
+        | (&Method::GET, "/servers/{host}/{id}/preview")
         | (&Method::GET, "/servers/{host}/{id}/with_channels") => {
             required(Capability::ServersRead, servers::READ_VERSIONS)
         }
@@ -174,6 +174,26 @@ fn required_capability(
         }
         (&Method::DELETE, "/servers/{host}/{id}") => {
             required(Capability::ServersDelete, servers::DELETE_VERSIONS)
+        }
+        (&Method::GET, "/servers/{host}/{id}/invites") => required(
+            Capability::ServerInvitesRead,
+            server_invites::READ_VERSIONS,
+        ),
+        (&Method::POST, "/servers/{host}/{id}/invites")
+        | (&Method::PATCH, "/servers/{host}/{id}/invites/{invite_code}")
+        | (
+            &Method::POST,
+            "/servers/{host}/{id}/invites/{invite_code}/revoke",
+        ) => required(
+            Capability::ServerInvitesWrite,
+            server_invites::WRITE_VERSIONS,
+        ),
+        (&Method::GET, "/servers/{host}/{id}/bans") => {
+            required(Capability::ServerBansRead, server_bans::READ_VERSIONS)
+        }
+        (&Method::POST, "/servers/{host}/{id}/bans")
+        | (&Method::DELETE, "/servers/{host}/{id}/bans/{banned_host}") => {
+            required(Capability::ServerBansWrite, server_bans::WRITE_VERSIONS)
         }
         (&Method::GET, "/channels")
         | (&Method::GET, "/servers/{host}/{id}/channels")

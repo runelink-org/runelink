@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT * FROM servers",
+  "query": "\n        SELECT id, title, description, created_at, updated_at,\n            visibility AS \"visibility: ServerVisibility\", discoverable\n        FROM servers\n        WHERE discoverable\n        ",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,38 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "visibility: ServerVisibility",
+        "type_info": {
+          "Custom": {
+            "name": "server_visibility",
+            "kind": {
+              "Enum": [
+                "public",
+                "private"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "visibility"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "discoverable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "discoverable"
+          }
+        }
       }
     ],
     "parameters": {
@@ -67,8 +99,10 @@
       false,
       true,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "fa57a3c82df83f69335a999d5ec6869340baebaa093b0df9de976259abea6c31"
+  "hash": "7076c644796c6820b00e5e2d423f7354d1b8e123c8b445ac838be954628687cb"
 }

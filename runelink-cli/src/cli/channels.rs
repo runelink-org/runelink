@@ -503,10 +503,12 @@ pub async fn handle_channel_commands(
             };
             let server = if get_args.show_server && !ctx.json {
                 let api_url = ctx.home_api_url().await?;
+                let access_token = ctx.get_access_token().await?;
                 Some(
                     requests::servers::fetch_by_id(
                         ctx.client,
                         &api_url,
+                        &access_token,
                         &server_ref,
                     )
                     .await?,

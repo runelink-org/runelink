@@ -692,7 +692,8 @@ mod tests {
         .await
         .unwrap();
         let server: Uuid = sqlx::query_scalar(
-            "INSERT INTO servers (title) VALUES ('test') RETURNING id",
+            "INSERT INTO servers (title, visibility, discoverable)
+            VALUES ('test', 'public', TRUE) RETURNING id",
         )
         .fetch_one(&pool)
         .await
@@ -941,7 +942,8 @@ mod tests {
             .unwrap();
         }
         let server: Uuid = sqlx::query_scalar(
-            "INSERT INTO servers (title) VALUES ('test') RETURNING id",
+            "INSERT INTO servers (title, visibility, discoverable)
+            VALUES ('test', 'public', TRUE) RETURNING id",
         )
         .fetch_one(&pool)
         .await

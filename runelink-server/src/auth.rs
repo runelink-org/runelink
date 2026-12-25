@@ -308,6 +308,15 @@ impl From<DmChannelRole> for Role {
     }
 }
 
+impl From<Role> for ServerRole {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Member => Self::Member,
+            Role::Admin => Self::Admin,
+        }
+    }
+}
+
 impl From<Role> for DmChannelRole {
     fn from(role: Role) -> Self {
         match role {
@@ -344,6 +353,11 @@ impl Authorization {
             user_ref: Some(user_ref),
             requirement,
         }
+    }
+
+    /// The user the request acts for, whether or not they exist on this host.
+    pub fn user_ref(&self) -> Option<&UserRef> {
+        self.user_ref.as_ref()
     }
 
     /// The requesting user, if they exist on this host.
@@ -495,6 +509,13 @@ impl Session {
                 .await?;
         self.cached_user = Some(user.clone());
         Ok(user)
+    }
+
+    /// The user the request is for, failing if it is for a host alone.
+    pub fn require_user_ref(&self) -> ApiResult<&UserRef> {
+        self.user_ref.as_ref().ok_or_else(|| {
+            ApiError::AuthError("The request must be for a user".into())
+        })
     }
 
     /// Require that a delegated user exists locally.

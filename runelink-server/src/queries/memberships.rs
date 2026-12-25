@@ -5,14 +5,15 @@ use runelink_types::{
     dm_channel::{DmChannelId, DmChannelRef},
     host::Host,
     server::{
-        NewServerMembership, Server, ServerId, ServerMember, ServerMembership,
-        ServerRef, ServerRole,
+        Server, ServerId, ServerMember, ServerMembership, ServerRef,
+        ServerRole, ServerVisibility,
     },
     user::{User, UserRef},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgExecutor, types::Json};
+use sqlx::{FromRow, PgConnection, PgExecutor, types::Json};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use super::{channels, dm_channels};
 use crate::{
@@ -52,6 +53,8 @@ struct ServerMembershipRow {
     server_id: Option<ServerId>,
     server_title: Option<String>,
     server_description: Option<String>,
+    server_visibility: Option<ServerVisibility>,
+    server_discoverable: Option<bool>,
     server_host_from_db: Option<Host>,
     server_created_at: Option<OffsetDateTime>,
     server_updated_at: Option<OffsetDateTime>,
@@ -79,6 +82,8 @@ impl ServerMembershipRow {
                 id: self.server_id.ok_or_else(get_error)?,
                 title: self.server_title.ok_or_else(get_error)?,
                 description: self.server_description,
+                visibility: self.server_visibility.ok_or_else(get_error)?,
+                discoverable: self.server_discoverable.ok_or_else(get_error)?,
                 host: server_host,
                 created_at: self.server_created_at.ok_or_else(get_error)?,
                 updated_at: self.server_updated_at.ok_or_else(get_error)?,
@@ -97,17 +102,19 @@ impl ServerMembershipRow {
 
 pub async fn insert_local(
     executor: impl PgExecutor<'_>,
-    new_membership: &NewServerMembership,
+    server_id: ServerId,
+    user_ref: &UserRef,
+    role: ServerRole,
 ) -> ApiResult<()> {
     sqlx::query!(
         r#"
         INSERT INTO server_users (server_id, user_name, user_host, role)
         VALUES ($1, $2, $3, $4)
         "#,
-        new_membership.server_ref.id.as_uuid(),
-        new_membership.user_ref.name,
-        new_membership.user_ref.host.as_str(),
-        new_membership.role as ServerRole,
+        server_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+        role as ServerRole,
     )
     .execute(executor)
     .await?;
@@ -172,6 +179,119 @@ pub async fn insert_remote(
     .fetch_one(executor)
     .await?;
     Ok(inserted)
+}
+
+/// Note that a local user asked to join a server on another host, or to create
+/// one there, which has no ID yet. Returns an ID to forget this with.
+pub async fn insert_pending_join(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    server_host: &Host,
+    server_id: Option<ServerId>,
+) -> ApiResult<Uuid> {
+    let id = sqlx::query_scalar!(
+        r#"
+        WITH expired AS (
+            DELETE FROM pending_remote_joins
+            WHERE created_at <= NOW() - INTERVAL '1 day'
+        )
+        INSERT INTO pending_remote_joins (
+            user_name, user_host, server_host, server_id
+        )
+        VALUES ($1, $2, $3, $4)
+        RETURNING id
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        server_host.as_str(),
+        server_id.map(Uuid::from),
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(id)
+}
+
+/// Forget that a user asked to join or create a server on another host.
+pub async fn delete_pending_join(
+    executor: impl PgExecutor<'_>,
+    id: Uuid,
+) -> ApiResult<()> {
+    sqlx::query!("DELETE FROM pending_remote_joins WHERE id = $1", id)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Whether a local user is in a server on another host as far as this host
+/// knows, or asked to be within the last day, which this uses up. If not, its
+/// host added them without being asked.
+pub async fn accepts_remote(
+    conn: &mut PgConnection,
+    user_ref: &UserRef,
+    server_ref: &ServerRef,
+) -> ApiResult<bool> {
+    let joined = sqlx::query!(
+        r#"
+        DELETE FROM pending_remote_joins
+        WHERE user_name = $1 AND user_host = $2 AND server_host = $3
+            AND server_id = $4 AND created_at > NOW() - INTERVAL '1 day'
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        server_ref.host.as_str(),
+        server_ref.id.as_uuid(),
+    )
+    .execute(&mut *conn)
+    .await?;
+    if joined.rows_affected() > 0
+        || find_remote_role(&mut *conn, user_ref, server_ref)
+            .await?
+            .is_some()
+    {
+        return Ok(true);
+    }
+    let created = sqlx::query!(
+        r#"
+        DELETE FROM pending_remote_joins
+        WHERE id = (
+            SELECT id FROM pending_remote_joins
+            WHERE user_name = $1 AND user_host = $2 AND server_host = $3
+                AND server_id IS NULL
+                AND created_at > NOW() - INTERVAL '1 day'
+            LIMIT 1
+            FOR UPDATE
+        )
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        server_ref.host.as_str(),
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(created.rows_affected() > 0)
+}
+
+/// A local user's role in a cached server of another host, if they are in it.
+pub async fn find_remote_role(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    server_ref: &ServerRef,
+) -> ApiResult<Option<ServerRole>> {
+    let role = sqlx::query_scalar!(
+        r#"
+        SELECT role AS "role: ServerRole"
+        FROM user_remote_server_memberships
+        WHERE user_name = $1 AND user_host = $2
+            AND remote_server_host = $3 AND remote_server_id = $4
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        server_ref.host.as_str(),
+        server_ref.id.as_uuid(),
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(role)
 }
 
 pub async fn get_local_member_by_user_and_server(
@@ -327,6 +447,8 @@ pub async fn get_local_by_user_and_server(
             s.id,
             s.title,
             s.description,
+            s.visibility AS "visibility: ServerVisibility",
+            s.discoverable,
             s.created_at AS server_created_at,
             s.updated_at AS server_updated_at,
             su.role AS "role: ServerRole",
@@ -351,6 +473,8 @@ pub async fn get_local_by_user_and_server(
             host: config.public_host().clone(),
             title: row.title,
             description: row.description,
+            visibility: row.visibility,
+            discoverable: row.discoverable,
             created_at: row.server_created_at,
             updated_at: row.server_updated_at,
         },
@@ -374,6 +498,8 @@ pub async fn get_by_user(
             s.id AS "server_id: ServerId",
             s.title AS server_title,
             s.description AS server_description,
+            s.visibility AS "server_visibility: ServerVisibility",
+            s.discoverable AS server_discoverable,
             NULL::TEXT AS "server_host_from_db: Host",
             s.created_at AS server_created_at,
             s.updated_at AS server_updated_at,
@@ -394,6 +520,8 @@ pub async fn get_by_user(
             crs.id AS "server_id: ServerId",
             crs.title AS server_title,
             crs.description AS server_description,
+            crs.visibility AS server_visibility,
+            crs.discoverable AS server_discoverable,
             crs.host AS server_host_from_db,
             crs.remote_created_at AS server_created_at,
             crs.remote_updated_at AS server_updated_at,
@@ -769,7 +897,8 @@ mod tests {
 
     async fn server(pool: &PgPool, members: &[&UserRef]) -> TextChannelOwner {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO servers (title) VALUES ('test') RETURNING id",
+            "INSERT INTO servers (title, visibility, discoverable)
+            VALUES ('test', 'public', TRUE) RETURNING id",
         )
         .fetch_one(pool)
         .await
@@ -940,6 +1069,56 @@ mod tests {
                 get_remote_members_of(&pool, &owner_ref).await.unwrap();
             assert_eq!(members.contains(&ana), announced);
         }
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn users_are_only_in_remote_servers_they_asked_to_join() {
+        let pool = test_pool().await;
+        let ana = user(&pool, "ana", "local-test").await;
+        let peer = Host::parse("peer-test").unwrap();
+        let server_ref = ServerRef::new(peer.clone(), ServerId::new());
+        let other_ref = ServerRef::new(peer.clone(), ServerId::new());
+        let accepts = async |server_ref: &ServerRef| {
+            let mut conn = pool.acquire().await.unwrap();
+            accepts_remote(&mut conn, &ana, server_ref).await.unwrap()
+        };
+        assert!(!accepts(&server_ref).await);
+
+        // Asking lets them into that server, once.
+        let id = Some(server_ref.id);
+        insert_pending_join(&pool, &ana, &peer, id).await.unwrap();
+        assert!(!accepts(&other_ref).await);
+        assert!(accepts(&server_ref).await);
+        assert!(!accepts(&server_ref).await);
+
+        // Creating a server lets them into one that the host names.
+        insert_pending_join(&pool, &ana, &peer, None).await.unwrap();
+        insert_pending_join(&pool, &ana, &peer, None).await.unwrap();
+        assert!(accepts(&server_ref).await);
+        assert!(accepts(&other_ref).await);
+        assert!(!accepts(&other_ref).await);
+
+        // Not after they were refused, or long after asking.
+        // Another request to join still counts after one is refused.
+        let refused = insert_pending_join(&pool, &ana, &peer, id).await;
+        let other = insert_pending_join(&pool, &ana, &peer, id).await;
+        delete_pending_join(&pool, refused.unwrap()).await.unwrap();
+        assert!(accepts(&server_ref).await);
+        delete_pending_join(&pool, other.unwrap()).await.unwrap();
+        assert!(!accepts(&server_ref).await);
+        for id in [id, None] {
+            insert_pending_join(&pool, &ana, &peer, id).await.unwrap();
+        }
+        sqlx::query(
+            "UPDATE pending_remote_joins
+            SET created_at = NOW() - INTERVAL '2 days'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!accepts(&server_ref).await);
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 

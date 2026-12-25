@@ -10,6 +10,7 @@ use crate::{
         AuthTokenPasswordRequest, AuthTokenRefreshRequest, JwksResponse,
         OidcDiscoveryDocument, SignupRequest, TokenResponse,
     },
+    ban::{ServerBan, ServerBanTarget},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
         ServerChannelRef, TextChannelId, TextChannelOwner, TextChannelRef,
@@ -21,6 +22,7 @@ use crate::{
         NewDmChannelMembership,
     },
     host::Host,
+    invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     message::{
         Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
         NewMessage,
@@ -33,7 +35,7 @@ use crate::{
     server::{
         FullServerMembership, NewServer, NewServerMembership,
         NewServerMembershipFull, Server, ServerId, ServerMember,
-        ServerMembership, ServerMembershipUpdate, ServerRef,
+        ServerMembership, ServerMembershipUpdate, ServerPreview, ServerRef,
         ServerWithChannels,
     },
     thread::{
@@ -101,15 +103,9 @@ pub enum ClientWsRequest {
     AuthUserinfo,
     AuthRegisterClient,
     UsersCreate(NewUser),
-    UsersGetAll {
-        target_host: Option<Host>,
-    },
+    UsersGetAll,
     UsersGetByRef {
         user_ref: UserRef,
-    },
-    UsersGetAssociatedHosts {
-        user_ref: UserRef,
-        target_host: Option<Host>,
     },
     UsersUpdate {
         user_ref: UserRef,
@@ -155,6 +151,44 @@ pub enum ClientWsRequest {
     },
     ServersDelete {
         server_ref: ServerRef,
+    },
+    /// What the user may see of a server that they aren't in.
+    ServersGetPreview {
+        server_ref: ServerRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite_code: Option<String>,
+    },
+    InvitesCreate {
+        server_ref: ServerRef,
+        new_invite: NewServerInvite,
+    },
+    /// The server's invites, newest first, leaving out those that were revoked
+    /// or have no uses left unless `include_spent`.
+    InvitesGetByServer {
+        server_ref: ServerRef,
+        #[serde(default)]
+        include_spent: bool,
+    },
+    InvitesUpdate {
+        server_ref: ServerRef,
+        invite_code: String,
+        invite_update: ServerInviteUpdate,
+    },
+    InvitesRevoke {
+        server_ref: ServerRef,
+        invite_code: String,
+    },
+    /// Keep a user or host out of the server, removing those already in it.
+    BansCreate {
+        server_ref: ServerRef,
+        target: ServerBanTarget,
+    },
+    BansGetByServer {
+        server_ref: ServerRef,
+    },
+    BansDelete {
+        server_ref: ServerRef,
+        target: ServerBanTarget,
     },
     ChannelsCreate {
         server_ref: ServerRef,
@@ -323,9 +357,9 @@ impl ClientWsRequest {
             Self::AuthUserinfo => Capability::AuthUserinfo,
             Self::AuthRegisterClient => Capability::AuthRegisterClient,
             Self::UsersCreate(_) => Capability::UsersCreate,
-            Self::UsersGetAll { .. }
-            | Self::UsersGetByRef { .. }
-            | Self::UsersGetAssociatedHosts { .. } => Capability::UsersRead,
+            Self::UsersGetAll | Self::UsersGetByRef { .. } => {
+                Capability::UsersRead
+            }
             Self::UsersUpdate { .. } => Capability::UsersUpdate,
             Self::UsersDelete { .. } => Capability::UsersDelete,
             Self::MembershipsGetByUser { .. }
@@ -342,6 +376,15 @@ impl ClientWsRequest {
             | Self::ServersGetById { .. }
             | Self::ServersGetWithChannels { .. } => Capability::ServersRead,
             Self::ServersDelete { .. } => Capability::ServersDelete,
+            Self::ServersGetPreview { .. } => Capability::ServersRead,
+            Self::InvitesGetByServer { .. } => Capability::ServerInvitesRead,
+            Self::InvitesCreate { .. }
+            | Self::InvitesUpdate { .. }
+            | Self::InvitesRevoke { .. } => Capability::ServerInvitesWrite,
+            Self::BansGetByServer { .. } => Capability::ServerBansRead,
+            Self::BansCreate { .. } | Self::BansDelete { .. } => {
+                Capability::ServerBansWrite
+            }
             Self::ChannelsUpdate { .. } => Capability::ChannelsUpdate,
             Self::ChannelsCreate { .. } => Capability::ChannelsCreate,
             Self::ChannelsGetAll { .. }
@@ -405,12 +448,9 @@ impl ClientWsRequest {
             // These have no replies yet
             Self::AuthUserinfo | Self::AuthRegisterClient => false,
             Self::UsersCreate(_) => matches!(reply, Reply::UsersCreate(_)),
-            Self::UsersGetAll { .. } => matches!(reply, Reply::UsersGetAll(_)),
+            Self::UsersGetAll => matches!(reply, Reply::UsersGetAll(_)),
             Self::UsersGetByRef { .. } => {
                 matches!(reply, Reply::UsersGetByRef(_))
-            }
-            Self::UsersGetAssociatedHosts { .. } => {
-                matches!(reply, Reply::UsersGetAssociatedHosts(_))
             }
             Self::UsersUpdate { .. } => matches!(reply, Reply::UsersUpdate(_)),
             Self::UsersDelete { .. } => matches!(reply, Reply::UsersDelete),
@@ -448,6 +488,26 @@ impl ClientWsRequest {
                 matches!(reply, Reply::ServersGetWithChannels(_))
             }
             Self::ServersDelete { .. } => matches!(reply, Reply::ServersDelete),
+            Self::ServersGetPreview { .. } => {
+                matches!(reply, Reply::ServersGetPreview(_))
+            }
+            Self::InvitesCreate { .. } => {
+                matches!(reply, Reply::InvitesCreate(_))
+            }
+            Self::InvitesGetByServer { .. } => {
+                matches!(reply, Reply::InvitesGetByServer(_))
+            }
+            Self::InvitesUpdate { .. } => {
+                matches!(reply, Reply::InvitesUpdate(_))
+            }
+            Self::InvitesRevoke { .. } => {
+                matches!(reply, Reply::InvitesRevoke(_))
+            }
+            Self::BansCreate { .. } => matches!(reply, Reply::BansCreate(_)),
+            Self::BansGetByServer { .. } => {
+                matches!(reply, Reply::BansGetByServer(_))
+            }
+            Self::BansDelete { .. } => matches!(reply, Reply::BansDelete),
             Self::ChannelsUpdate { .. } => {
                 matches!(reply, Reply::ChannelsUpdate(_))
             }
@@ -565,7 +625,6 @@ pub enum ClientWsReply {
     UsersCreate(User),
     UsersGetAll(Vec<User>),
     UsersGetByRef(User),
-    UsersGetAssociatedHosts(Vec<Host>),
     UsersUpdate(User),
     UsersDelete,
     MembershipsGetByUser(Vec<ServerMembership>),
@@ -575,10 +634,18 @@ pub enum ClientWsReply {
     MembershipsUpdate(FullServerMembership),
     MembershipsDelete,
     ServersCreate(Server),
-    ServersGetAll(Vec<Server>),
+    ServersGetAll(Vec<ServerPreview>),
     ServersGetById(Server),
     ServersGetWithChannels(ServerWithChannels),
     ServersDelete,
+    ServersGetPreview(ServerPreview),
+    InvitesCreate(ServerInvite),
+    InvitesGetByServer(Vec<ServerInvite>),
+    InvitesUpdate(ServerInvite),
+    InvitesRevoke(ServerInvite),
+    BansCreate(ServerBan),
+    BansGetByServer(Vec<ServerBan>),
+    BansDelete,
     ChannelsCreate(ServerChannel),
     ChannelsGetAll(Vec<ServerChannel>),
     ChannelsGetByServer(Vec<ServerChannel>),
@@ -630,11 +697,7 @@ pub enum FederationWsRequest {
         message_update: MessageUpdate,
     },
     ConnectionState,
-    UsersGetAll,
     UsersGetByRef {
-        user_ref: UserRef,
-    },
-    UsersGetAssociatedHosts {
         user_ref: UserRef,
     },
     UsersDelete {
@@ -662,6 +725,44 @@ pub enum FederationWsRequest {
     ServersCreate(NewServer),
     ServersDelete {
         server_id: ServerId,
+    },
+    /// What the delegated user may see of a server that they aren't in.
+    ServersGetPreview {
+        server_id: ServerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite_code: Option<String>,
+    },
+    InvitesCreate {
+        server_id: ServerId,
+        new_invite: NewServerInvite,
+    },
+    /// The server's invites, newest first, leaving out those that were revoked
+    /// or have no uses left unless `include_spent`.
+    InvitesGetByServer {
+        server_id: ServerId,
+        #[serde(default)]
+        include_spent: bool,
+    },
+    InvitesUpdate {
+        server_id: ServerId,
+        invite_code: String,
+        invite_update: ServerInviteUpdate,
+    },
+    InvitesRevoke {
+        server_id: ServerId,
+        invite_code: String,
+    },
+    /// Keep a user or host out of the server, removing those already in it.
+    BansCreate {
+        server_id: ServerId,
+        target: ServerBanTarget,
+    },
+    BansGetByServer {
+        server_id: ServerId,
+    },
+    BansDelete {
+        server_id: ServerId,
+        target: ServerBanTarget,
     },
     ServersGetAll,
     ServersGetById {
@@ -805,9 +906,7 @@ impl FederationWsRequest {
     pub fn capability(&self) -> Capability {
         match self {
             Self::ConnectionState => Capability::ConnectionState,
-            Self::UsersGetAll
-            | Self::UsersGetByRef { .. }
-            | Self::UsersGetAssociatedHosts { .. } => Capability::UsersRead,
+            Self::UsersGetByRef { .. } => Capability::UsersRead,
             Self::UsersDelete { .. } => Capability::UsersDelete,
             Self::MembershipsGetMembersByServer { .. }
             | Self::MembershipsGetByUserAndServer { .. } => {
@@ -822,6 +921,15 @@ impl FederationWsRequest {
             | Self::ServersGetById { .. }
             | Self::ServersGetWithChannels { .. } => Capability::ServersRead,
             Self::ServersDelete { .. } => Capability::ServersDelete,
+            Self::ServersGetPreview { .. } => Capability::ServersRead,
+            Self::InvitesGetByServer { .. } => Capability::ServerInvitesRead,
+            Self::InvitesCreate { .. }
+            | Self::InvitesUpdate { .. }
+            | Self::InvitesRevoke { .. } => Capability::ServerInvitesWrite,
+            Self::BansGetByServer { .. } => Capability::ServerBansRead,
+            Self::BansCreate { .. } | Self::BansDelete { .. } => {
+                Capability::ServerBansWrite
+            }
             Self::ChannelsUpdate { .. } => Capability::ChannelsUpdate,
             Self::ChannelsCreate { .. } => Capability::ChannelsCreate,
             Self::ChannelsGetAll
@@ -869,9 +977,7 @@ pub enum FederationWsReply {
     ChannelsUpdate(ServerChannel),
     MessagesUpdate(Message),
     ConnectionState(FederationWsConnectionState),
-    UsersGetAll(Vec<User>),
     UsersGetByRef(User),
-    UsersGetAssociatedHosts(Vec<Host>),
     UsersDelete,
     MembershipsCreate(FullServerMembership),
     MembershipsUpdate(FullServerMembership),
@@ -880,7 +986,15 @@ pub enum FederationWsReply {
     MembershipsGetByUserAndServer(ServerMember),
     ServersCreate(Server),
     ServersDelete,
-    ServersGetAll(Vec<Server>),
+    ServersGetPreview(ServerPreview),
+    InvitesCreate(ServerInvite),
+    InvitesGetByServer(Vec<ServerInvite>),
+    InvitesUpdate(ServerInvite),
+    InvitesRevoke(ServerInvite),
+    BansCreate(ServerBan),
+    BansGetByServer(Vec<ServerBan>),
+    BansDelete,
+    ServersGetAll(Vec<ServerPreview>),
     ServersGetById(Server),
     ServersGetWithChannels(ServerWithChannels),
     ChannelsCreate(ServerChannel),
@@ -919,8 +1033,6 @@ impl FederationWsReply {
     /// by `host`, which is what a host may reply with about its own
     /// resources. Users and members may be other hosts' users.
     pub fn is_owned_by(&self, host: &Host) -> bool {
-        let servers =
-            |servers: &[Server]| servers.iter().all(|s| s.host == *host);
         let channels = |channels: &[ServerChannel]| {
             channels.iter().all(|c| c.host == *host)
         };
@@ -932,7 +1044,10 @@ impl FederationWsReply {
             Self::ServersCreate(server)
             | Self::ServersGetById(server)
             | Self::ServersUpdate(server) => server.host == *host,
-            Self::ServersGetAll(list) => servers(list),
+            Self::ServersGetAll(list) => {
+                list.iter().all(|server| server.host == *host)
+            }
+            Self::ServersGetPreview(server) => server.host == *host,
             Self::ServersGetWithChannels(ServerWithChannels {
                 server,
                 channels: list,
@@ -1003,13 +1118,18 @@ impl FederationWsReply {
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
-            | Self::UsersGetAll(_)
-            | Self::UsersGetAssociatedHosts(_)
             | Self::UsersDelete
             | Self::MembershipsDelete
             | Self::MembershipsGetMembersByServer(_)
             | Self::MembershipsGetByUserAndServer(_)
             | Self::ServersDelete
+            | Self::InvitesCreate(_)
+            | Self::InvitesGetByServer(_)
+            | Self::InvitesUpdate(_)
+            | Self::InvitesRevoke(_)
+            | Self::BansCreate(_)
+            | Self::BansGetByServer(_)
+            | Self::BansDelete
             | Self::ChannelsDelete
             | Self::DmMembershipsGetMembersByDmChannel(_)
             | Self::DmMembershipsDelete
@@ -1362,6 +1482,8 @@ mod tests {
             host: host.clone(),
             title: "test".into(),
             description: None,
+            visibility: crate::server::ServerVisibility::Public,
+            discoverable: true,
             created_at: OffsetDateTime::UNIX_EPOCH,
             updated_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -2013,8 +2135,11 @@ mod tests {
         assert!(FederationWsReply::ServersGetById(server(&a)).is_owned_by(&a));
         assert!(!FederationWsReply::ServersGetById(server(&b)).is_owned_by(&a));
         assert!(
-            !FederationWsReply::ServersGetAll(vec![server(&a), server(&b)])
-                .is_owned_by(&a)
+            !FederationWsReply::ServersGetAll(vec![
+                server(&a).into(),
+                server(&b).into()
+            ])
+            .is_owned_by(&a)
         );
         assert!(
             !FederationWsReply::ServersGetWithChannels(ServerWithChannels {

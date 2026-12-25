@@ -1,6 +1,9 @@
 use runelink_types::{
     host::Host,
-    server::{NewServer, Server, ServerRef, ServerWithChannels},
+    server::{
+        NewServer, Server, ServerPreview, ServerRef, ServerVisibility,
+        ServerWithChannels,
+    },
     ws::{FederationWsReply, FederationWsRequest},
 };
 
@@ -47,29 +50,47 @@ pub async fn create(
                 .await
         }
         // The peer's updates for the server and its creator's membership
-        // cache them here.
-        Locality::Remote(host) => federation::request!(
-            state,
-            host,
-            Some(session),
-            FederationWsRequest::ServersCreate(new_server.clone()),
-            FederationWsReply::ServersCreate(server) => server
-        ),
+        // cache them here, and are only accepted because of the pending join.
+        Locality::Remote(host) => {
+            let user_ref = session.require_user_ref()?;
+            let pending_id = queries::memberships::insert_pending_join(
+                &*state.db_pool,
+                user_ref,
+                host,
+                None,
+            )
+            .await?;
+            let created = federation::request!(
+                state,
+                host,
+                Some(session),
+                FederationWsRequest::ServersCreate(new_server.clone()),
+                FederationWsReply::ServersCreate(server) => server
+            );
+            if matches!(
+                created,
+                Err(ApiError::AuthError(_) | ApiError::BadRequest(_))
+            ) {
+                queries::memberships::delete_pending_join(
+                    &*state.db_pool,
+                    pending_id,
+                )
+                .await?;
+            }
+            created
+        }
     }
 }
 
-/// List all servers (public).
+/// List a host's discoverable servers (public).
 pub async fn get_all(
     state: &AppState,
     target_host: Option<&Host>,
-) -> ApiResult<Vec<Server>> {
+) -> ApiResult<Vec<ServerPreview>> {
     match state.config.target_locality(target_host) {
         Locality::Local => {
-            // TODO: add visibility specification for servers
-            let servers =
-                queries::servers::get_all(&state.db_pool, &state.config)
-                    .await?;
-            Ok(servers)
+            queries::servers::get_discoverable(&state.db_pool, &state.config)
+                .await
         }
         Locality::Remote(host) => federation::request!(
             state,
@@ -81,14 +102,69 @@ pub async fn get_all(
     }
 }
 
-/// Get a server by ID (public).
+/// What anyone may see of a server: nothing, unless it is public or
+/// discoverable, they have an invite that would let them join, or they are in
+/// it or an admin of this host.
+pub async fn get_preview(
+    state: &AppState,
+    session: &Session,
+    server_ref: &ServerRef,
+    invite_code: Option<&str>,
+) -> ApiResult<ServerPreview> {
+    if let Locality::Remote(host) = state.config.locality(&server_ref.host) {
+        return federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::ServersGetPreview {
+                server_id: server_ref.id,
+                invite_code: invite_code.map(Into::into),
+            },
+            FederationWsReply::ServersGetPreview(server) => server
+        );
+    }
+    let server = queries::servers::get_by_id(
+        &*state.db_pool,
+        &state.config,
+        server_ref.id,
+    )
+    .await?;
+    let user_ref = session.require_user_ref()?;
+    let is_visible = server.visibility == ServerVisibility::Public
+        || server.discoverable
+        || match invite_code {
+            Some(code) => queries::invites::get(
+                &*state.db_pool,
+                server_ref.id,
+                Some(code),
+            )
+            .await?
+            .iter()
+            .any(|invite| invite.admits(user_ref, db::now())),
+            None => false,
+        }
+        || queries::memberships::find_role(
+            &*state.db_pool,
+            server_ref.id,
+            user_ref,
+        )
+        .await?
+        .is_some()
+        || users::is_host_admin(state, user_ref).await?;
+    if !is_visible {
+        return Err(ApiError::NotFound);
+    }
+    Ok(server.into())
+}
+
+/// Get a server by ID.
 pub async fn get_by_id(
     state: &AppState,
+    session: &Session,
     server_ref: &ServerRef,
 ) -> ApiResult<Server> {
     match state.config.locality(&server_ref.host) {
         Locality::Local => {
-            // TODO: separate public and private server objects?
             let server = queries::servers::get_by_id(
                 &*state.db_pool,
                 &state.config,
@@ -100,7 +176,7 @@ pub async fn get_by_id(
         Locality::Remote(host) => federation::request!(
             state,
             host,
-            None,
+            Some(session),
             FederationWsRequest::ServersGetById {
                 server_id: server_ref.id,
             },
@@ -176,11 +252,54 @@ pub mod auth {
     use super::*;
     use crate::auth::Requirement as Req;
 
-    pub fn update(server_ref: &ServerRef) -> Req {
+    /// Anyone may look up a public server and who is in it, and only its
+    /// members a private one, which others can't tell from a missing one.
+    async fn look_up_base(
+        state: &AppState,
+        server_ref: &ServerRef,
+    ) -> ApiResult<Req> {
+        if state.config.locality(&server_ref.host).is_remote() {
+            return Ok(Req::Always);
+        }
+        let server = queries::servers::get_by_id(
+            &*state.db_pool,
+            &state.config,
+            server_ref.id,
+        )
+        .await;
+        match server {
+            Ok(server) if server.visibility == ServerVisibility::Public => {
+                Ok(Req::Always)
+            }
+            Ok(_) | Err(ApiError::NotFound) => {
+                Ok(Req::ServerMember(server_ref.clone()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn look_up(
+        state: &AppState,
+        server_ref: &ServerRef,
+    ) -> ApiResult<Req> {
+        Ok(look_up_base(state, server_ref)
+            .await?
+            .or_admin()
+            .client_only())
+    }
+
+    pub fn get_preview() -> Req {
+        Req::Client
+    }
+
+    /// Changing a server, its invites, or its bans, or listing the latter
+    /// two.
+    pub fn manage(server_ref: &ServerRef) -> Req {
         Req::ServerAdmin(server_ref.clone())
             .or_admin()
             .client_only()
     }
+
     pub fn create() -> Req {
         // TODO: add rate limiting or something
         Req::Always.or_admin().client_only()
@@ -201,9 +320,21 @@ pub mod auth {
     pub mod federated {
         use super::*;
 
-        pub fn update(server_ref: ServerRef) -> Req {
+        pub async fn look_up(
+            state: &AppState,
+            server_ref: &ServerRef,
+        ) -> ApiResult<Req> {
+            Ok(look_up_base(state, server_ref).await?.federated_only())
+        }
+
+        pub fn get_preview() -> Req {
+            Req::Federation
+        }
+
+        pub fn manage(server_ref: ServerRef) -> Req {
             Req::ServerAdmin(server_ref).federated_only()
         }
+
         pub fn create() -> Req {
             // TODO: see above
             Req::Always.federated_only()
