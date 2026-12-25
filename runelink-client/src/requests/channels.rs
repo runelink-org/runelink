@@ -5,6 +5,7 @@ use runelink_types::{
     channel::{
         NewServerChannel, ServerChannel, ServerChannelMove, ServerChannelRef,
     },
+    document::{Document, DocumentUpdate},
     host::Host,
     server::ServerRef,
 };
@@ -136,6 +137,43 @@ pub async fn update(
 ) -> Result<ServerChannel> {
     let url =
         format!("{api_url}/channels/{}/{}", channel_ref.host, channel_ref.id);
+    super::patch_json_authed(
+        client,
+        &url,
+        access_token,
+        update,
+        Capability::ChannelsUpdate,
+    )
+    .await
+}
+
+pub async fn fetch_document(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    channel_ref: &ServerChannelRef,
+) -> Result<Document> {
+    let url = format!(
+        "{api_url}/channels/{}/{}/document",
+        channel_ref.host, channel_ref.id
+    );
+    info!("fetching document: {url}");
+    fetch_json_authed(client, &url, access_token, Capability::ChannelsRead)
+        .await
+}
+
+pub async fn update_document(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    channel_ref: &ServerChannelRef,
+    update: &DocumentUpdate,
+) -> Result<Document> {
+    let url = format!(
+        "{api_url}/channels/{}/{}/document",
+        channel_ref.host, channel_ref.id
+    );
+    info!("updating document: {url}");
     super::patch_json_authed(
         client,
         &url,

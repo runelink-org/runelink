@@ -210,13 +210,15 @@ fn required_capability(
         }
         (&Method::GET, "/channels")
         | (&Method::GET, "/servers/{host}/{id}/channels")
-        | (&Method::GET, "/channels/{host}/{id}") => {
+        | (&Method::GET, "/channels/{host}/{id}")
+        | (&Method::GET, "/channels/{host}/{id}/document") => {
             required(Capability::ChannelsRead, channels::READ_VERSIONS)
         }
         (&Method::POST, "/servers/{host}/{id}/channels") => {
             required(Capability::ChannelsCreate, channels::CREATE_VERSIONS)
         }
-        (&Method::PATCH, "/channels/{host}/{id}") => {
+        (&Method::PATCH, "/channels/{host}/{id}")
+        | (&Method::PATCH, "/channels/{host}/{id}/document") => {
             required(Capability::ChannelsUpdate, channels::UPDATE_VERSIONS)
         }
         (&Method::DELETE, "/channels/{host}/{id}") => {

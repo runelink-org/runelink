@@ -775,6 +775,33 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ChannelsUpdate(resource))
         }
 
+        ClientWsRequest::ChannelsGetDocument { channel_ref } => {
+            let requirement =
+                ops::channels::auth::get_by_id(state, &channel_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let document =
+                ops::channels::get_document(state, &session, &channel_ref)
+                    .await?;
+            Ok(ClientWsReply::ChannelsGetDocument(document))
+        }
+
+        ClientWsRequest::ChannelsUpdateDocument {
+            channel_ref,
+            document_update,
+        } => {
+            let requirement =
+                ops::channels::auth::update(state, &channel_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let document = ops::channels::update_document(
+                state,
+                &session,
+                &channel_ref,
+                &document_update,
+            )
+            .await?;
+            Ok(ClientWsReply::ChannelsUpdateDocument(document))
+        }
+
         ClientWsRequest::ChannelsDelete { channel_ref } => {
             let requirement =
                 ops::channels::auth::delete(state, &channel_ref).await?;

@@ -50,6 +50,7 @@ use runelink_types::{
         DmChannel, DmChannelId, DmChannelMembershipUpdate, DmChannelRole,
         DmChannelUpdate, FullDmChannelMembership,
     },
+    document::{Document, DocumentUpdate},
     host::Host,
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     message::{Message, MessageId, MessageUpdate, NewMessage},
@@ -716,6 +717,21 @@ impl Actors {
         let op = ServerOp::UpdateChannel { channel_id, update };
         match self.server_op(server_id, op, auth).await? {
             ServerOutput::Channel(channel) => Ok(channel),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Replace a document's text.
+    pub async fn update_document(
+        &self,
+        server_id: ServerId,
+        channel_id: ServerChannelId,
+        update: DocumentUpdate,
+        auth: Authorization,
+    ) -> ApiResult<Document> {
+        let op = ServerOp::UpdateDocument { channel_id, update };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Document(document) => Ok(document),
             output => Err(unexpected(output)),
         }
     }
@@ -1642,6 +1658,94 @@ mod tests {
         let registry = f.actors.registry.lock().await;
         assert!(registry.owners.is_empty() && registry.channels.is_empty());
         drop(registry);
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn documents_are_saved_unless_they_changed() {
+        let mut f = fixture().await;
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Private, false),
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let channel = f
+            .actors
+            .create_channel(
+                server.id,
+                NewServerChannel {
+                    kind: ServerChannelKind::Document,
+                    title: "readme".into(),
+                    description: None,
+                    metadata: None,
+                    parent_channel_id: None,
+                },
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.received();
+        let pool = f.pool.clone();
+        let get = || queries::channels::get_document(&*pool, channel.id);
+        let actors = f.actors.clone();
+        let update = |body: &str, expected_updated_at| {
+            actors.update_document(
+                server.id,
+                channel.id,
+                DocumentUpdate {
+                    expected_updated_at,
+                    body: body.into(),
+                },
+                Authorization::host(),
+            )
+        };
+        let empty = get().await.unwrap();
+        assert_eq!(empty.body, "");
+
+        let saved = update("one", empty.updated_at).await.unwrap();
+        assert_eq!(saved.body, "one");
+        assert!(saved.updated_at > empty.updated_at);
+        assert_eq!(get().await.unwrap(), saved);
+        // Clients hear about it from the channel
+        let received = f.received();
+        let [ClientWsUpdate::ChannelUpserted(heard)] = received.as_slice()
+        else {
+            panic!("expected one update: {received:?}");
+        };
+        assert!(heard.updated_at > channel.updated_at);
+
+        // Changing the channel doesn't get in the way of saving
+        f.actors
+            .update_channel(
+                server.id,
+                channel.id,
+                ServerChannelUpdate {
+                    expected_updated_at: heard.updated_at,
+                    title: Some("notes".into()),
+                    description: None,
+                    metadata: None,
+                },
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let saved = update("two", saved.updated_at).await.unwrap();
+
+        // Saving over a change that wasn't seen is refused, unless it is the
+        // same one, as when a save is retried
+        let stale = update("three", empty.updated_at).await;
+        assert!(matches!(stale, Err(ApiError::Conflict(_))), "{stale:?}");
+        let retried = update("two", empty.updated_at).await.unwrap();
+        assert_eq!(retried, saved);
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
         f.cleanup().await;
     }
 

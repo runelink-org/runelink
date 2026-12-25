@@ -35,19 +35,19 @@ pub mod auth {
 pub mod channels {
     use crate::capability::CapabilityVersion;
     pub const UPDATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 26);
     pub const UPDATE_VERSIONS: &[CapabilityVersion] = &[UPDATE_VERSION];
 
     pub const CREATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 26);
     pub const DELETE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 11, 27);
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 26);
     pub const MOVE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 26);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 26);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];
@@ -203,7 +203,7 @@ pub mod servers {
     pub const EVENTS_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 25);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 25);
+        CapabilityVersion::new(2026, 12, 26);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];

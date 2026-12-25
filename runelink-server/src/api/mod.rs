@@ -114,6 +114,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/channels/{host}/{id}/move", post(channels::move_channel))
         .route(
+            "/channels/{host}/{id}/document",
+            get(channels::get_document).patch(channels::update_document),
+        )
+        .route(
             "/channels/{host}/{id}/threads",
             get(threads::get_by_channel).post(threads::create),
         )

@@ -3,6 +3,7 @@ use runelink_types::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
         ServerChannelKind, TextChannelId, TextChannelOwner,
     },
+    document::{Document, DocumentUpdate, MAX_DOCUMENT_BYTES},
     host::Host,
     server::ServerId,
 };
@@ -37,6 +38,7 @@ impl ServerChannelRow {
                 text_channel_id: id.into(),
             },
             ("category", None) => ServerChannelContent::Category,
+            ("document", None) => ServerChannelContent::Document,
             ("forum", Some(id)) => ServerChannelContent::Forum {
                 text_channel_id: id.into(),
             },
@@ -71,8 +73,8 @@ impl ServerChannelRow {
     }
 }
 
-/// Insert a server channel after its siblings, along with the text channel
-/// it owns unless it is a category.
+/// Insert a server channel after its siblings, along with the text channel or
+/// empty document it holds, if any.
 pub async fn insert(
     conn: &mut PgConnection,
     host: &Host,
@@ -91,7 +93,7 @@ pub async fn insert(
             .fetch_one(&mut *conn)
             .await?,
         ),
-        ServerChannelKind::Category => None,
+        ServerChannelKind::Category | ServerChannelKind::Document => None,
     };
     let channel = sqlx::query_as!(
         ServerChannelRow,
@@ -116,9 +118,80 @@ pub async fn insert(
         new_channel.parent_channel_id.map(|id| id.as_uuid()),
         new_channel.metadata.as_ref().map(sqlx::types::Json) as _,
     )
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
+    if new_channel.kind == ServerChannelKind::Document {
+        sqlx::query!(
+            "INSERT INTO documents (channel_id, body) VALUES ($1, '');",
+            channel.id,
+        )
+        .execute(conn)
+        .await?;
+    }
     channel.into_channel(host)
+}
+
+pub async fn get_document(
+    executor: impl PgExecutor<'_>,
+    channel_id: ServerChannelId,
+) -> ApiResult<Document> {
+    let document = sqlx::query_as!(
+        Document,
+        "SELECT body, updated_at FROM documents WHERE channel_id = $1;",
+        channel_id.as_uuid(),
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(document)
+}
+
+/// Replace a document's text, returning it with its channel, which changes as
+/// well.
+pub async fn update_document(
+    conn: &mut PgConnection,
+    host: &Host,
+    server_id: ServerId,
+    channel_id: ServerChannelId,
+    update: &DocumentUpdate,
+) -> ApiResult<(Document, ServerChannel)> {
+    if update.body.len() > MAX_DOCUMENT_BYTES {
+        return Err(ApiError::BadRequest(format!(
+            "A document must be at most {MAX_DOCUMENT_BYTES} bytes"
+        )));
+    }
+    let channel = sqlx::query_as!(
+        ServerChannelRow,
+        r#"
+        UPDATE server_channels SET updated_at = NOW()
+        WHERE id = $1 AND server_id = $2 AND kind = 'document'
+        RETURNING *;
+        "#,
+        channel_id.as_uuid(),
+        server_id.as_uuid(),
+    )
+    .fetch_one(&mut *conn)
+    .await?
+    .into_channel(host)?;
+    // A save that is retried finds its own text, and changes nothing
+    let document = sqlx::query_as!(
+        Document,
+        r#"
+        UPDATE documents
+        SET body = $2,
+            updated_at = CASE WHEN body = $2 THEN updated_at ELSE NOW() END
+        WHERE channel_id = $1 AND (updated_at = $3 OR body = $2)
+        RETURNING body, updated_at;
+        "#,
+        channel_id.as_uuid(),
+        update.body,
+        update.expected_updated_at,
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| {
+        ApiError::Conflict("Resource changed. Reload it before saving.".into())
+    })?;
+    Ok((document, channel))
 }
 
 pub async fn get_by_id(

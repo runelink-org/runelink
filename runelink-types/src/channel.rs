@@ -28,6 +28,9 @@ pub enum ServerChannelKind {
     /// message. Owns exactly one underlying text channel, which holds only
     /// those starter messages.
     Forum,
+    /// Holds a single [`Document`](crate::document::Document) and owns no
+    /// underlying channel.
+    Document,
 }
 
 /// A channel in a server's category tree.
@@ -60,6 +63,7 @@ pub enum ServerChannelContent {
     Text { text_channel_id: TextChannelId },
     Category,
     Forum { text_channel_id: TextChannelId },
+    Document,
 }
 
 /// What owns a text channel on its host: a server channel of a server, or a
@@ -152,6 +156,7 @@ impl ServerChannel {
             ServerChannelContent::Text { .. } => ServerChannelKind::Text,
             ServerChannelContent::Category => ServerChannelKind::Category,
             ServerChannelContent::Forum { .. } => ServerChannelKind::Forum,
+            ServerChannelContent::Document => ServerChannelKind::Document,
         }
     }
 
@@ -163,20 +168,22 @@ impl ServerChannel {
         ServerRef::new(self.host.clone(), self.server_id)
     }
 
-    /// The text channel this channel owns, unless it is a category.
+    /// The text channel this channel owns, if any.
     pub fn text_channel_ref(&self) -> Option<TextChannelRef> {
         self.text_channel_id()
             .map(|id| TextChannelRef::new(self.host.clone(), id))
     }
 
-    /// The ID of the text channel this channel owns, unless it is a category.
+    /// The ID of the text channel this channel owns, if any.
     pub fn text_channel_id(&self) -> Option<TextChannelId> {
         match self.content {
             ServerChannelContent::Text { text_channel_id }
             | ServerChannelContent::Forum { text_channel_id } => {
                 Some(text_channel_id)
             }
-            ServerChannelContent::Category => None,
+            ServerChannelContent::Category | ServerChannelContent::Document => {
+                None
+            }
         }
     }
 
@@ -190,6 +197,10 @@ impl ServerChannel {
 
     pub fn is_forum(&self) -> bool {
         self.kind() == ServerChannelKind::Forum
+    }
+
+    pub fn is_document(&self) -> bool {
+        self.kind() == ServerChannelKind::Document
     }
 
     pub fn verbose(&self) -> String {
@@ -209,7 +220,9 @@ impl fmt::Display for ServerChannel {
             | ServerChannelContent::Forum { .. } => {
                 write!(f, "#{}", self.title)
             }
-            ServerChannelContent::Category => write!(f, "{}", self.title),
+            ServerChannelContent::Category | ServerChannelContent::Document => {
+                write!(f, "{}", self.title)
+            }
         }
     }
 }
@@ -259,7 +272,7 @@ mod tests {
 
     #[test]
     fn content_is_flattened_and_round_trips() {
-        use ServerChannelContent::{Category, Forum, Text};
+        use ServerChannelContent::{Category, Document, Forum, Text};
         use serde_json::json;
         let text_channel_id = TextChannelId::new();
         for (content, expected) in [
@@ -268,6 +281,7 @@ mod tests {
                 json!({"kind": "text", "text_channel_id": text_channel_id}),
             ),
             (Category, json!({"kind": "category"})),
+            (Document, json!({"kind": "document"})),
             (
                 Forum { text_channel_id },
                 json!({"kind": "forum", "text_channel_id": text_channel_id}),
@@ -286,7 +300,7 @@ mod tests {
                 serde_json::from_value::<ServerChannel>(wire.clone()).unwrap(),
                 channel
             );
-            if !channel.is_category() {
+            if channel.text_channel_id().is_some() {
                 wire.as_object_mut().unwrap().remove("text_channel_id");
                 assert!(
                     serde_json::from_value::<ServerChannel>(wire.clone())

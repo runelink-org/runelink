@@ -8,6 +8,7 @@ use runelink_types::{
         ServerChannelKind, ServerChannelMove, ServerChannelUpdate,
         TextChannelId, TextChannelOwner,
     },
+    document::{Document, DocumentUpdate},
     host::Host,
     invite::{
         MULTI_USE_INVITE_LIFETIME, NewServerInvite, SINGLE_USE_INVITE_LIFETIME,
@@ -59,6 +60,10 @@ pub(super) enum ServerOp {
         channel_id: ServerChannelId,
         update: ServerChannelUpdate,
     },
+    UpdateDocument {
+        channel_id: ServerChannelId,
+        update: DocumentUpdate,
+    },
     MoveChannel {
         channel_id: ServerChannelId,
         channel_move: ServerChannelMove,
@@ -107,6 +112,7 @@ pub(super) enum ServerOutput {
     Server(Server),
     Channel(ServerChannel),
     Channels(Vec<ServerChannel>),
+    Document(Document),
     Membership(Box<FullServerMembership>),
     Invite(Box<ServerInvite>),
     /// And the members it removed.
@@ -225,7 +231,8 @@ async fn apply(
                         text_channel_id,
                     ));
                 }
-                ServerChannelContent::Category => {}
+                ServerChannelContent::Category
+                | ServerChannelContent::Document => {}
             }
             Ok(outcome)
         }
@@ -237,6 +244,17 @@ async fn apply(
             .await?;
             Ok(Outcome::new(
                 ServerOutput::Channel(channel.clone()),
+                channel_upserted(channel),
+            ))
+        }
+
+        ServerOp::UpdateDocument { channel_id, update } => {
+            let (document, channel) = queries::channels::update_document(
+                conn, host, server_id, channel_id, &update,
+            )
+            .await?;
+            Ok(Outcome::new(
+                ServerOutput::Document(document),
                 channel_upserted(channel),
             ))
         }
@@ -611,7 +629,7 @@ async fn create_thread(
             )
             .await;
         }
-        ServerChannelContent::Category => {
+        ServerChannelContent::Category | ServerChannelContent::Document => {
             return Err(bad_request(
                 "Threads can only start in text channels or forums",
             ));
