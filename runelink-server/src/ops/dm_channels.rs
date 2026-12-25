@@ -11,7 +11,7 @@
 //! Only the home host of one of its users may own a one-to-one DM channel, so
 //! that no other host can make one up between them.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures_util::future::join_all;
 use runelink_types::{
@@ -24,7 +24,10 @@ use runelink_types::{
     },
     host::Host,
     user::{User, UserRef},
-    ws::{FederationWsReply, FederationWsRequest, FederationWsUpdate},
+    ws::{
+        ClientWsUpdate, FederationWsReply, FederationWsRequest,
+        FederationWsUpdate,
+    },
 };
 
 use super::{federation, users};
@@ -309,6 +312,67 @@ pub async fn store_cached(
     }
     tx.commit().await?;
     Ok(newly_announced)
+}
+
+/// Remove a user of any host from a cached DM channel of another host, and tell
+/// its local members.
+pub async fn forget_remote(
+    state: &AppState,
+    dm_channel_ref: DmChannelRef,
+    user_ref: UserRef,
+) -> ApiResult<()> {
+    // Collected first, so that a local user who left hears about it. A user
+    // whose membership was never announced never saw it.
+    let targets = queries::dm_channels::get_remote_members(
+        &state.db_pool,
+        &dm_channel_ref,
+    )
+    .await?;
+    if state.config.locality(&user_ref.host).is_local() {
+        let announced = queries::dm_channels::delete_remote_membership(
+            &state.db_pool,
+            &dm_channel_ref,
+            &user_ref,
+        )
+        .await?;
+        // A forgotten add that nobody here heard about.
+        if announced == Some(false) {
+            return Ok(());
+        }
+        state.presence.left_remote(dm_channel_ref.clone().into());
+    }
+    let _ = state
+        .client_ws_manager
+        .send_update_to_users(
+            targets,
+            ClientWsUpdate::DmMembershipDeleted {
+                dm_channel_ref,
+                user_ref,
+            },
+        )
+        .await;
+    Ok(())
+}
+
+/// Forget the announced memberships cached in `host`'s DM channels that aren't
+/// among the `members` it listed, which ended without this host hearing.
+pub async fn forget_unlisted(
+    state: &AppState,
+    host: &Host,
+    members: &HashMap<DmChannelId, HashSet<String>>,
+) -> ApiResult<()> {
+    let cached =
+        queries::dm_channels::get_remote_on(&*state.db_pool, host).await?;
+    for (dm_channel_id, user_ref) in cached {
+        let is_listed = members
+            .get(&dm_channel_id)
+            .is_some_and(|names| names.contains(&user_ref.name));
+        if !is_listed {
+            let dm_channel_ref = DmChannelRef::new(host.clone(), dm_channel_id);
+            forget_remote(state, dm_channel_ref, user_ref).await?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn get_by_id(

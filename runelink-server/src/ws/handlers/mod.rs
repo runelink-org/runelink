@@ -11,7 +11,7 @@ use runelink_types::{
     user::UserRef,
     ws::{
         ClientWsEnvelope, ClientWsRequest, FederationWsEnvelope,
-        FederationWsRequest, WsError,
+        FederationWsRequest, FederationWsUpdate, WsError,
     },
 };
 use tokio::sync::Semaphore;
@@ -183,6 +183,16 @@ pub async fn handle_federation_message(
     conn_id: ConnId,
     message: FederationWsEnvelope,
 ) {
+    // Nothing more is taken from a connection that is closing, so that a reply
+    // never resolves when an update sent before it was ignored.
+    let Some(sender) = state
+        .federation_ws_manager
+        .authenticated_host(conn_id)
+        .await
+    else {
+        log::warn!("Ignoring message from closing federation websocket");
+        return;
+    };
     match message {
         FederationWsEnvelope::Request {
             request_id,
@@ -195,6 +205,7 @@ pub async fn handle_federation_message(
                 handle_federation_request(
                     &state,
                     conn_id,
+                    &sender,
                     request_id,
                     delegated_user_ref,
                     request,
@@ -240,14 +251,15 @@ pub async fn handle_federation_message(
                 );
                 return;
             }
-            let Some(sender) = state
-                .federation_ws_manager
-                .authenticated_host(conn_id)
-                .await
-            else {
-                log::warn!("Ignoring update from unauthenticated connection");
-                return;
-            };
+            let removes_members = matches!(
+                update,
+                FederationWsUpdate::MembershipDeleted { .. }
+                    | FederationWsUpdate::ServerMembersListed(_)
+                    | FederationWsUpdate::ServerDeleted { .. }
+                    | FederationWsUpdate::DmMembershipDeleted { .. }
+                    | FederationWsUpdate::DmMembersListed(_)
+                    | FederationWsUpdate::DmChannelDeleted { .. }
+            );
             if let Err(error) =
                 federation::handle_federation_update(state, &sender, update)
                     .await
@@ -255,6 +267,14 @@ pub async fn handle_federation_message(
                 log::warn!(
                     "Failed handling federation websocket update: {error}"
                 );
+                // Later updates could reach users who were removed, so this
+                // closes the connection. The next one lists the members again.
+                if removes_members {
+                    state
+                        .federation_ws_manager
+                        .deregister_connection(conn_id)
+                        .await;
+                }
             }
         }
         FederationWsEnvelope::Hello(_) | FederationWsEnvelope::Welcome(_) => {
@@ -266,17 +286,11 @@ pub async fn handle_federation_message(
 async fn handle_federation_request(
     state: &AppState,
     conn_id: ConnId,
+    sender: &Host,
     request_id: RequestId,
     delegated_user_ref: Option<UserRef>,
     request: FederationWsRequest,
 ) {
-    // Captured now, so that the response still reaches the host if this
-    // connection closes meanwhile.
-    let host = state
-        .federation_ws_manager
-        .authenticated_host(conn_id)
-        .await;
-    let host = host.as_ref();
     let capability = request.capability();
     let version = preferred_version(federation_websocket, &capability);
     let Some(required) =
@@ -285,8 +299,7 @@ async fn handle_federation_request(
         let _ = state
             .federation_ws_manager
             .send_error(
-                conn_id,
-                host,
+                sender,
                 Some(request_id),
                 unsupported_capability(
                     &capability,
@@ -305,8 +318,7 @@ async fn handle_federation_request(
         let _ = state
             .federation_ws_manager
             .send_error(
-                conn_id,
-                host,
+                sender,
                 Some(request_id),
                 unsupported_capability(
                     &capability,
@@ -328,7 +340,7 @@ async fn handle_federation_request(
         Ok(reply) => {
             let sent = state
                 .federation_ws_manager
-                .send_reply(conn_id, host, request_id, reply)
+                .send_reply(sender, request_id, reply)
                 .await;
             if !sent {
                 log::warn!(
@@ -339,7 +351,7 @@ async fn handle_federation_request(
         Err(error) => {
             let sent = state
                 .federation_ws_manager
-                .send_error(conn_id, host, Some(request_id), error.into())
+                .send_error(sender, Some(request_id), error.into())
                 .await;
             if !sent {
                 log::warn!(

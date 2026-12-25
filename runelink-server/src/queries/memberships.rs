@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use std::collections::{HashMap, HashSet};
+
 use runelink_types::{
     channel::{TextChannelOwner, TextChannelOwnerRef},
     dm_channel::{DmChannelId, DmChannelRef},
@@ -433,6 +435,52 @@ pub async fn get_remote_server_members(
         .filter_map(|row| Some(UserRef::new(row.user_name?, row.user_host?)))
         .collect();
     Ok(Some(users))
+}
+
+/// The names of `host`'s users in each local server they are in.
+pub async fn get_local_members_from(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+) -> ApiResult<HashMap<ServerId, HashSet<String>>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT server_id, array_agg(user_name) AS "names!"
+        FROM server_users
+        WHERE user_host = $1
+        GROUP BY server_id
+        "#,
+        host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.server_id.into(), row.names.into_iter().collect()))
+        .collect())
+}
+
+/// The cached memberships in `host`'s servers.
+pub async fn get_remote_on(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+) -> ApiResult<Vec<(ServerId, UserRef)>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT remote_server_id, user_name, user_host AS "user_host: Host"
+        FROM user_remote_server_memberships
+        WHERE remote_server_host = $1
+        "#,
+        host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let user_ref = UserRef::new(row.user_name, row.user_host);
+            (row.remote_server_id.into(), user_ref)
+        })
+        .collect())
 }
 
 pub async fn get_local_by_user_and_server(
@@ -1119,6 +1167,31 @@ mod tests {
         .await
         .unwrap();
         assert!(!accepts(&server_ref).await);
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn hosts_are_listed_only_their_own_users() {
+        let pool = test_pool().await;
+        let ana = user(&pool, "ana", "peer-test").await;
+        let ben = user(&pool, "ben", "peer-test").await;
+        let cat = user(&pool, "cat", "other-test").await;
+        let first = server(&pool, &[&ana, &ben, &cat]).await;
+        let second = server(&pool, &[&ben]).await;
+        server(&pool, &[&cat]).await;
+        let mut listed =
+            get_local_members_from(&pool, &ana.host).await.unwrap();
+        for (owner, expected) in
+            [(first, vec!["ana", "ben"]), (second, vec!["ben"])]
+        {
+            let TextChannelOwner::Server(id) = owner else {
+                unreachable!()
+            };
+            let expected = expected.into_iter().map(String::from).collect();
+            assert_eq!(listed.remove(&id), Some(expected));
+        }
+        assert!(listed.is_empty());
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }
 

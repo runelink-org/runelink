@@ -359,15 +359,17 @@ async fn federation_ws_upgrade_loop(
     };
     let (sender, outbound_rx) =
         mpsc::unbounded_channel::<FederationWsEnvelope>();
-    let conn_id = state
+    let conn_id = match state
         .federation_ws_manager
-        .register_connection(sender, capabilities)
-        .await;
-
-    let _ = state
-        .federation_ws_manager
-        .authenticate_connection(conn_id, host.clone())
-        .await;
+        .add_connection(host.clone(), sender, capabilities)
+        .await
+    {
+        Ok(conn_id) => conn_id,
+        Err(error) => {
+            log::warn!("Closing federation websocket from {host}: {error}");
+            return;
+        }
+    };
 
     federation_socket_loop(state, conn_id, host, socket, outbound_rx).await;
 }
@@ -582,7 +584,7 @@ pub async fn federation_socket_loop(
                             Err(error) => {
                                 log::warn!("Failed to parse federation websocket message: {error}");
                                 if let Some((request_id, error)) = parse_error_reply(&payload, &error) {
-                                    let _ = state.federation_ws_manager.send_error(conn_id, Some(&host), Some(request_id), error).await;
+                                    let _ = state.federation_ws_manager.send_error(&host, Some(request_id), error).await;
                                 }
                             }
                         }

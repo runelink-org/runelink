@@ -334,8 +334,8 @@ pub enum HostSend {
 /// too, which stay open and are read. The most recently authenticated
 /// connection sends: a host only connects again once it has lost its
 /// connection, which may not have closed on this side yet. When the sending
-/// connection closes, the most recently authenticated remaining one takes
-/// over.
+/// connection closes, messages queued on it may be lost, so the host's others
+/// close too, and a new one starts by listing the host's memberships again.
 ///
 /// Messages already queued on a connection that stops sending can arrive
 /// after later ones sent on its replacement. Between two working connections,
@@ -349,24 +349,20 @@ pub struct FederationWsPool {
 struct FederationPoolState {
     connections: HashMap<ConnId, FederationConn>,
     by_host: HashMap<Host, ConnId>,
-    /// Counts authentications, to order connections by when they
-    /// authenticated.
-    authentications: u64,
 }
 
 impl FederationPoolState {
     /// The connection that a host is sent messages on, if any.
-    fn host_conn(&self, host: &Host) -> Option<ConnId> {
-        self.by_host.get(host).copied()
+    fn host_conn(&self, host: &Host) -> Option<(ConnId, &FederationConn)> {
+        let conn_id = *self.by_host.get(host)?;
+        Some((conn_id, self.connections.get(&conn_id)?))
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct FederationConn {
     pub sender: mpsc::UnboundedSender<FederationWsEnvelope>,
-    pub host: Option<Host>,
-    /// When the connection authenticated, from the pool's count.
-    authenticated: u64,
+    pub host: Host,
     pub capabilities: NegotiatedCapabilities,
 }
 
@@ -376,50 +372,26 @@ impl FederationWsPool {
         Self::default()
     }
 
-    /// Registers a new connection with the pool.
-    pub async fn register_connection(
+    /// Adds an authenticated connection with a host, which its messages are now
+    /// sent on.
+    pub async fn add_connection(
         &self,
-        conn_id: ConnId,
+        host: Host,
         sender: mpsc::UnboundedSender<FederationWsEnvelope>,
         capabilities: NegotiatedCapabilities,
-    ) {
+    ) -> ConnId {
+        let conn_id = ConnId::new();
         let mut state = self.inner.write().await;
-        Self::remove_federation_connection(&mut state, conn_id);
+        state.by_host.insert(host.clone(), conn_id);
         state.connections.insert(
             conn_id,
             FederationConn {
                 sender,
-                host: None,
-                authenticated: 0,
+                host,
                 capabilities,
             },
         );
-    }
-
-    /// Authenticates a connection for a given host.
-    pub async fn authenticate_connection(
-        &self,
-        conn_id: ConnId,
-        host: Host,
-    ) -> bool {
-        let mut state = self.inner.write().await;
-        let previous_host_for_conn = match state.connections.get(&conn_id) {
-            Some(conn) => conn.host.clone(),
-            None => return false,
-        };
-
-        if let Some(previous_host) = &previous_host_for_conn {
-            Self::release_host(&mut state, previous_host, conn_id);
-        }
-
-        state.authentications += 1;
-        let authenticated = state.authentications;
-        state.by_host.insert(host.clone(), conn_id);
-        if let Some(conn) = state.connections.get_mut(&conn_id) {
-            conn.host = Some(host);
-            conn.authenticated = authenticated;
-        }
-        true
+        conn_id
     }
 
     pub async fn deregister_connection(&self, conn_id: ConnId) -> bool {
@@ -427,46 +399,13 @@ impl FederationWsPool {
         Self::remove_federation_connection(&mut state, conn_id)
     }
 
-    /// Sends a response to a request from `host` that arrived on `conn_id`.
-    /// It goes out on the connection that the host is sent updates on, so that
-    /// it follows the updates its request caused, even if the request's own
-    /// connection has closed since.
-    pub async fn send_response(
-        &self,
-        conn_id: ConnId,
-        host: Option<&Host>,
-        envelope: FederationWsEnvelope,
-    ) -> bool {
-        let target = {
-            let state = self.inner.read().await;
-            let conn_id = host
-                .and_then(|host| state.host_conn(host))
-                .unwrap_or(conn_id);
-            state
-                .connections
-                .get(&conn_id)
-                .map(|conn| (conn_id, conn.sender.clone()))
-        };
-
-        let Some((conn_id, sender)) = target else {
-            return false;
-        };
-
-        if sender.send(envelope).is_ok() {
-            return true;
-        }
-
-        let _ = self.deregister_connection(conn_id).await;
-        false
-    }
-
-    /// Returns the authenticated host for a connection, if any.
+    /// Returns the host of a connection, unless it is closing.
     pub async fn authenticated_host(&self, conn_id: ConnId) -> Option<Host> {
         let state = self.inner.read().await;
         state
             .connections
             .get(&conn_id)
-            .and_then(|conn| conn.host.clone())
+            .map(|conn| conn.host.clone())
     }
 
     pub async fn supports_capability(
@@ -488,11 +427,7 @@ impl FederationWsPool {
 
     /// Returns whether the given host currently has an authenticated connection.
     pub async fn has_host(&self, host: &Host) -> bool {
-        let state = self.inner.read().await;
-        let Some(conn_id) = state.host_conn(host) else {
-            return false;
-        };
-        state.connections.contains_key(&conn_id)
+        self.inner.read().await.by_host.contains_key(host)
     }
 
     pub async fn host_supports_capability(
@@ -501,44 +436,34 @@ impl FederationWsPool {
         capability: &VersionedCapability,
     ) -> bool {
         let state = self.inner.read().await;
-        let Some(conn_id) = state.host_conn(host) else {
-            return false;
-        };
         state
-            .connections
-            .get(&conn_id)
-            .is_some_and(|conn| supports(&conn.capabilities, capability))
+            .host_conn(host)
+            .is_some_and(|(_, conn)| supports(&conn.capabilities, capability))
     }
 
-    /// Sends an envelope to the active connection for the given host, or to
-    /// the next one while that has closed.
+    /// Sends an envelope to the active connection for the given host.
     pub async fn send_to_host(
         &self,
         host: &Host,
-        mut envelope: FederationWsEnvelope,
+        envelope: FederationWsEnvelope,
     ) -> HostSend {
-        loop {
-            let (conn_id, sender) = {
-                let state = self.inner.read().await;
-                let Some(conn_id) = state.host_conn(host) else {
-                    return HostSend::NotConnected;
-                };
-                let Some(conn) = state.connections.get(&conn_id) else {
-                    return HostSend::NotConnected;
-                };
-                if !conn.sender.is_closed()
-                    && !federation_supports_envelope(conn, &envelope)
-                {
-                    return HostSend::Unsupported;
-                }
-                (conn_id, conn.sender.clone())
+        let (conn_id, sender) = {
+            let state = self.inner.read().await;
+            let Some((conn_id, conn)) = state.host_conn(host) else {
+                return HostSend::NotConnected;
             };
-            match sender.send(envelope) {
-                Ok(()) => return HostSend::Sent,
-                Err(error) => envelope = error.0,
+            if !conn.sender.is_closed()
+                && !federation_supports_envelope(conn, &envelope)
+            {
+                return HostSend::Unsupported;
             }
-            let _ = self.deregister_connection(conn_id).await;
+            (conn_id, conn.sender.clone())
+        };
+        if sender.send(envelope).is_ok() {
+            return HostSend::Sent;
         }
+        self.deregister_connection(conn_id).await;
+        HostSend::NotConnected
     }
 
     /// Sends an envelope to every authenticated host, on the connection each
@@ -563,30 +488,6 @@ impl FederationWsPool {
         Self::send_to_many_federation(targets, envelope, self).await
     }
 
-    /// Stop sending to `host` on a connection, switching to the host's most
-    /// recently authenticated other connection if it has one.
-    fn release_host(
-        state: &mut FederationPoolState,
-        host: &Host,
-        conn_id: ConnId,
-    ) {
-        if state.by_host.get(host) != Some(&conn_id) {
-            return;
-        }
-        let next = state
-            .connections
-            .iter()
-            .filter(|(id, conn)| {
-                **id != conn_id && conn.host.as_ref() == Some(host)
-            })
-            .max_by_key(|(_, conn)| conn.authenticated)
-            .map(|(id, _)| *id);
-        match next {
-            Some(next) => state.by_host.insert(host.clone(), next),
-            None => state.by_host.remove(host),
-        };
-    }
-
     fn remove_federation_connection(
         state: &mut FederationPoolState,
         conn_id: ConnId,
@@ -594,8 +495,11 @@ impl FederationWsPool {
         let Some(connection) = state.connections.remove(&conn_id) else {
             return false;
         };
-        if let Some(host) = connection.host {
-            Self::release_host(state, &host, conn_id);
+        let host = connection.host;
+        if state.by_host.get(&host) == Some(&conn_id) {
+            state.by_host.remove(&host);
+            // Dropping their senders closes them.
+            state.connections.retain(|_, conn| conn.host != host);
         }
         true
     }
@@ -679,41 +583,12 @@ mod tests {
         let pool = FederationWsPool::new();
         let host = Host::parse("example.com").unwrap();
         let mut connections = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..3 {
             let (sender, receiver) = mpsc::unbounded_channel();
-            let conn_id = ConnId::new();
-            pool.register_connection(conn_id, sender, BTreeMap::new())
+            let conn_id = pool
+                .add_connection(host.clone(), sender, BTreeMap::new())
                 .await;
-            assert!(pool.authenticate_connection(conn_id, host.clone()).await);
             connections.push((conn_id, receiver));
-        }
-        let (older, older_receiver) = &connections[0];
-        let (newer, _) = &connections[1];
-        let sending =
-            || async { pool.inner.read().await.by_host.get(&host).copied() };
-        assert!(pool.has_host(&host).await);
-        assert_eq!(sending().await, Some(*newer));
-        // The older connection stays open.
-        assert!(!older_receiver.is_closed());
-
-        pool.deregister_connection(*newer).await;
-        assert_eq!(sending().await, Some(*older));
-        pool.deregister_connection(*older).await;
-        assert!(!pool.has_host(&host).await);
-    }
-
-    #[tokio::test]
-    async fn federation_sends_skip_closed_connections() {
-        let pool = FederationWsPool::new();
-        let host = Host::parse("example.com").unwrap();
-        let mut receivers = Vec::new();
-        for _ in 0..2 {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            let conn_id = ConnId::new();
-            pool.register_connection(conn_id, sender, BTreeMap::new())
-                .await;
-            pool.authenticate_connection(conn_id, host.clone()).await;
-            receivers.push(receiver);
         }
         let envelope = FederationWsEnvelope::Error {
             request_id: None,
@@ -724,18 +599,23 @@ mod tests {
                 details: None,
             },
         };
-        // The newer connection sends, but has closed.
-        drop(receivers.pop());
-        assert_eq!(
-            pool.send_to_host(&host, envelope.clone()).await,
-            HostSend::Sent
-        );
-        assert_eq!(receivers[0].try_recv(), Ok(envelope.clone()));
-        drop(receivers.pop());
-        assert_eq!(
-            pool.send_to_host(&host, envelope).await,
-            HostSend::NotConnected
-        );
+        let send = || pool.send_to_host(&host, envelope.clone());
+        assert_eq!(send().await, HostSend::Sent);
+        let (_, mut newest) = connections.pop().unwrap();
+        assert_eq!(newest.try_recv(), Ok(envelope.clone()));
+
+        // An older connection closing leaves the others open.
+        let (oldest, _) = connections.remove(0);
+        pool.deregister_connection(oldest).await;
+        let (_, older) = &connections[0];
+        assert!(!older.is_closed());
+        assert_eq!(send().await, HostSend::Sent);
+
+        // The newest, which sends, closes the others with it, so nothing is
+        // sent after what it lost.
+        drop(newest);
+        assert_eq!(send().await, HostSend::NotConnected);
+        assert!(older.is_closed());
         assert!(!pool.has_host(&host).await);
     }
 

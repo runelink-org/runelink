@@ -152,6 +152,10 @@ pub(super) async fn handle_federation_update(
                 .await?;
         }
 
+        FederationWsUpdate::ServerMembersListed(members) => {
+            ops::memberships::forget_unlisted(state, sender, &members).await?;
+        }
+
         FederationWsUpdate::ServerUpserted(server) => {
             // Stale or uncached servers are not worth telling anyone about.
             if !queries::servers::update_remote(&state.db_pool, &server).await?
@@ -360,36 +364,12 @@ pub(super) async fn handle_federation_update(
             dm_channel_ref,
             user_ref,
         } => {
-            // Collected first, so that a local user who left hears about it.
-            // A user whose membership was never announced never saw it.
-            let targets = queries::dm_channels::get_remote_members(
-                &state.db_pool,
-                &dm_channel_ref,
-            )
-            .await?;
-            if state.config.locality(&user_ref.host).is_local() {
-                let announced = queries::dm_channels::delete_remote_membership(
-                    &state.db_pool,
-                    &dm_channel_ref,
-                    &user_ref,
-                )
+            ops::dm_channels::forget_remote(state, dm_channel_ref, user_ref)
                 .await?;
-                // A forgotten add that nobody here heard about.
-                if announced == Some(false) {
-                    return Ok(());
-                }
-                state.presence.left_remote(dm_channel_ref.clone().into());
-            }
-            let _ = state
-                .client_ws_manager
-                .send_update_to_users(
-                    targets,
-                    ClientWsUpdate::DmMembershipDeleted {
-                        dm_channel_ref,
-                        user_ref,
-                    },
-                )
-                .await;
+        }
+
+        FederationWsUpdate::DmMembersListed(members) => {
+            ops::dm_channels::forget_unlisted(state, sender, &members).await?;
         }
 
         FederationWsUpdate::RemoteUserUpserted(user) => {

@@ -78,7 +78,7 @@ pub mod dm_memberships {
     use crate::capability::CapabilityVersion;
 
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 11, 30);
+        CapabilityVersion::new(2026, 12, 25);
     pub const READ_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 11, 30);
     pub const WRITE_VERSION: CapabilityVersion =

@@ -3,6 +3,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use time::OffsetDateTime;
 
 use crate::{
@@ -1260,6 +1261,10 @@ pub enum FederationWsUpdate {
         server_ref: ServerRef,
         user_ref: UserRef,
     },
+    /// The names of the receiving host's users in each of the sending host's
+    /// servers. It is sent first on every connection, so that the receiving
+    /// host forgets memberships that ended without it hearing.
+    ServerMembersListed(HashMap<ServerId, HashSet<String>>),
     ServerUpserted(Server),
     ServerDeleted {
         server_ref: ServerRef,
@@ -1284,6 +1289,8 @@ pub enum FederationWsUpdate {
         dm_channel_ref: DmChannelRef,
         user_ref: UserRef,
     },
+    /// Like `ServerMembersListed`, for the sending host's DM channels.
+    DmMembersListed(HashMap<DmChannelId, HashSet<String>>),
     /// A user of the sending host was changed.
     RemoteUserUpserted(User),
     RemoteUserDeleted {
@@ -1358,6 +1365,8 @@ impl FederationWsUpdate {
             // Every position must be on the sending host, which the
             // receiving host checks.
             Self::ReadPositionsSeeded { .. }
+            | Self::ServerMembersListed(_)
+            | Self::DmMembersListed(_)
             | Self::PresenceStatusesRelayed(_) => return None,
         })
     }
@@ -1367,9 +1376,9 @@ impl FederationWsUpdate {
             Self::RemoteUserUpserted(_) | Self::RemoteUserDeleted { .. } => {
                 Capability::UsersEvents
             }
-            Self::MembershipUpserted(_) | Self::MembershipDeleted { .. } => {
-                Capability::MembershipsEvents
-            }
+            Self::MembershipUpserted(_)
+            | Self::MembershipDeleted { .. }
+            | Self::ServerMembersListed(_) => Capability::MembershipsEvents,
             Self::ServerUpserted(_) | Self::ServerDeleted { .. } => {
                 Capability::ServersEvents
             }
@@ -1381,9 +1390,8 @@ impl FederationWsUpdate {
                 Capability::DmChannelsEvents
             }
             Self::DmMembershipUpserted(_)
-            | Self::DmMembershipDeleted { .. } => {
-                Capability::DmMembershipsEvents
-            }
+            | Self::DmMembershipDeleted { .. }
+            | Self::DmMembersListed(_) => Capability::DmMembershipsEvents,
             Self::PresenceStatusUpdated(_)
             | Self::PresenceStatusesRelayed(_) => Capability::PresenceStatus,
             Self::PresenceTypingUpdated(_) | Self::PresenceTypingRelayed(_) => {
