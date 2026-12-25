@@ -1,5 +1,8 @@
 -- The ways that each user of this host can log in. Deleting one also ends the
--- sessions that it started.
+-- sessions that it started. A login with a manager lets another user of the same
+-- host log in as the user, and makes this a linked account of theirs. A manager
+-- can't be deleted while they have any, since that could leave accounts that
+-- nobody can log in to.
 CREATE TABLE logins (
     id UUID PRIMARY KEY,
     user_name TEXT NOT NULL,
@@ -9,25 +12,35 @@ CREATE TABLE logins (
     password_hash TEXT,
     -- SHA-256, as tokens are random enough not to need a slow hash
     token_hash BYTEA UNIQUE,
+    manager_name TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_used_at TIMESTAMPTZ,
     expires_at TIMESTAMPTZ,
     CONSTRAINT logins_kind_check CHECK (
-        kind = 'password'
-            AND password_hash IS NOT NULL AND token_hash IS NULL
-        OR kind = 'api_token'
-            AND password_hash IS NULL AND token_hash IS NOT NULL
+        num_nonnulls(password_hash, token_hash, manager_name) = 1
+        AND CASE kind
+            WHEN 'password' THEN password_hash IS NOT NULL
+            WHEN 'api_token' THEN token_hash IS NOT NULL
+            WHEN 'manager' THEN manager_name IS NOT NULL
+            ELSE FALSE
+        END
     ),
     CONSTRAINT logins_user_fkey
         FOREIGN KEY (user_name, user_host)
         REFERENCES users (name, host)
-        ON DELETE CASCADE
+        ON DELETE CASCADE,
+    CONSTRAINT logins_manager_fkey
+        FOREIGN KEY (manager_name, user_host)
+        REFERENCES users (name, host)
 );
 
 CREATE INDEX idx_logins_user ON logins (user_name, user_host);
 
 CREATE UNIQUE INDEX idx_logins_password ON logins (user_name, user_host)
     WHERE kind = 'password';
+
+CREATE UNIQUE INDEX idx_logins_manager
+    ON logins (manager_name, user_host, user_name);
 
 INSERT INTO logins (
     id, user_name, user_host, kind, password_hash, created_at
