@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use axum::http::header;
 use runelink_types::{Host, LoginId, LoginSessionId, UserRef};
 
-fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
+pub fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
     let auth_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
@@ -16,10 +16,12 @@ fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
             ApiError::AuthError("Missing Authorization header".into())
         })?;
     let token = auth_header
-        .strip_prefix("Bearer ")
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .ok_or_else(|| {
             ApiError::AuthError("Invalid Authorization header format".into())
         })?
+        .1
         .trim();
     Ok(token.into())
 }
@@ -121,6 +123,8 @@ mod tests {
         let headers = make_headers(Some("Bearer abc.def.ghi"));
         let token = extract_bearer_token(&headers).expect("token should parse");
         assert_eq!(token, "abc.def.ghi");
+        let headers = make_headers(Some("bearer abc.def.ghi"));
+        assert_eq!(extract_bearer_token(&headers).unwrap(), "abc.def.ghi");
     }
 
     #[test]

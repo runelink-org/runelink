@@ -32,6 +32,7 @@ This is a Rust workspace (see `Cargo.toml`) with these crates:
 - `runelink-server`: Axum HTTP/Websocket server + Postgres persistence + federation management.
 - `runelink-cli`: the `rune` CLI client (a TUI is planned, but not the primary interface yet).
 - `runelink-client`: reusable Rust client library for talking to RuneLink hosts over HTTP and the client WebSocket (`runelink_client::ws`).
+- `runelink-tools`: tools that let AI models act on RuneLink as a user, built on `runelink-client`. Hosts offer them over MCP.
 - `runelink-types`: shared request/response and host types.
 
 ## Federation (high level)
@@ -67,6 +68,14 @@ Authentication is local to your home host. The current server exposes OIDC-style
 - `refresh_token` grant to mint a new access token + refresh token. The old refresh token keeps working for up to 2 minutes, for clients that refresh with it at the same time
 
 This is intentionally *not* federated: your end-user credentials are never shared with remote hosts.
+
+Apps can also log in as a user with OAuth 2.1 (authorization code with PKCE), after the user agrees on the host's login page. An app needs no registration, as its client ID is the URL of a [client ID metadata document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). There are no scopes: apps and API tokens have full access to their account.
+
+## Connecting AI apps (MCP)
+
+Every host is an [MCP](https://modelcontextprotocol.io) server at `/mcp`, where AI apps such as Claude and ChatGPT can read and send messages as a user. Add the host's `public_url` followed by `/mcp`, such as `https://example.com/mcp` (see `public_url` below), to the app as a custom connector, and log in when it asks. Agents that can't log in can use an API token instead, as in `Authorization: Bearer rune_...`.
+
+An app can do everything that its account can. To limit an agent, or to let others see which messages it wrote, connect it to an account of its own: create a linked account in the web client's account settings or with `rune account linked create`, and choose it on the login page.
 
 ## Getting started (local dev)
 
@@ -135,6 +144,8 @@ key_dir = "/home/your-user/.local/share/runelink/keys/localhost/7000"
 ```
 
 Optionally, `max_group_dm_members` (1024 by default) limits the members of group DM channels on the host. `max_message_page_limit` (100 by default) limits how many messages clients can fetch from a text channel at once.
+
+Apps connect to the host at `public_url`, which defaults to its public host and port. Many apps only connect to the default HTTPS port, so set it to a URL such as `https://example.com` if the host is on another one, and have your reverse proxy send that to the host too (see [`deploy/Caddyfile.example`](deploy/Caddyfile.example)). `login_page` is the page of a web client where users log in to connect an app, by default the one at `app.runelink.chat`.
 
 If you are running behind a TLS reverse proxy, keep the public host/port in
 `public_host` + `public_port`, and bind the backend locally:
