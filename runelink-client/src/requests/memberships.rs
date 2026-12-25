@@ -11,11 +11,14 @@ use runelink_types::{
 
 use crate::error::Result;
 
-use super::{delete_authed, fetch_json, patch_json_authed, post_json_authed};
+use super::{
+    delete_authed, fetch_json_authed, patch_json_authed, post_json_authed,
+};
 
 pub async fn fetch_by_user(
     client: &Client,
     api_url: &str,
+    access_token: &str,
     user_ref: UserRef,
 ) -> Result<Vec<ServerMembership>> {
     let url = format!(
@@ -24,9 +27,10 @@ pub async fn fetch_by_user(
         name = user_ref.name
     );
     info!("fetching memberships by user: {url}");
-    fetch_json::<Vec<ServerMembership>>(
+    fetch_json_authed::<Vec<ServerMembership>>(
         client,
         &url,
+        access_token,
         Capability::MembershipsRead,
     )
     .await
@@ -35,6 +39,7 @@ pub async fn fetch_by_user(
 pub async fn fetch_members_by_server(
     client: &Client,
     api_url: &str,
+    access_token: &str,
     server_ref: &ServerRef,
 ) -> Result<Vec<runelink_types::ServerMember>> {
     let url = format!(
@@ -42,9 +47,10 @@ pub async fn fetch_members_by_server(
         server_ref.host, server_ref.id
     );
     info!("fetching members by server: {url}");
-    fetch_json::<Vec<runelink_types::ServerMember>>(
+    fetch_json_authed::<Vec<runelink_types::ServerMember>>(
         client,
         &url,
+        access_token,
         Capability::MembershipsRead,
     )
     .await
@@ -53,6 +59,7 @@ pub async fn fetch_members_by_server(
 pub async fn fetch_member_by_user_and_server(
     client: &Client,
     api_url: &str,
+    access_token: &str,
     server_ref: &ServerRef,
     user_ref: UserRef,
 ) -> Result<runelink_types::ServerMember> {
@@ -61,9 +68,10 @@ pub async fn fetch_member_by_user_and_server(
         server_ref.host, server_ref.id, user_ref.host, user_ref.name
     );
     info!("fetching member by user and server: {url}");
-    fetch_json::<runelink_types::ServerMember>(
+    fetch_json_authed::<runelink_types::ServerMember>(
         client,
         &url,
+        access_token,
         Capability::MembershipsRead,
     )
     .await

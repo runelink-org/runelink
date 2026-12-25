@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO server_bans (\n            server_id, host, user_name, creator_name, creator_host\n        )\n        VALUES ($1, $2, $3, $4, $5)\n        ON CONFLICT DO NOTHING\n        RETURNING created_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_bans",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7e0a978243ace6238c7fdd10aece9193f67bdf047e0dcbe8e423525df28138e1"
+}

@@ -1,6 +1,7 @@
 use runelink_client::validation::{validate_host, validate_username};
 use runelink_types::{
     Host, Server, ServerMembership, User, UserRef, channel::ServerChannel,
+    server::ServerPreview,
 };
 use std::{collections::HashMap, fmt::Display};
 use time::OffsetDateTime;
@@ -206,6 +207,20 @@ pub fn server_label(
     show_hosts: bool,
 ) -> String {
     hosted_label(server, &server.host, show_ids.own(server.id), show_hosts)
+}
+
+/// Format a server that the user may not be in like [`server_label`].
+pub fn preview_label(
+    server: &ServerPreview,
+    show_ids: ShowIds,
+    show_hosts: bool,
+) -> String {
+    hosted_label(
+        &server.title,
+        &server.host,
+        show_ids.own(server.id),
+        show_hosts,
+    )
 }
 
 /// Format a channel or category for lists and prompts, with its optional ID.

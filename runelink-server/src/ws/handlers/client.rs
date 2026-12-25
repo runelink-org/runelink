@@ -135,28 +135,16 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::UsersCreate(user))
         }
 
-        ClientWsRequest::UsersGetAll { target_host } => {
-            let users =
-                ops::users::get_all(state, target_host.as_ref()).await?;
+        ClientWsRequest::UsersGetAll => {
+            authorize_client(state, conn_id, ops::users::auth::get_all())
+                .await?;
+            let users = ops::users::get_all(state).await?;
             Ok(ClientWsReply::UsersGetAll(users))
         }
 
         ClientWsRequest::UsersGetByRef { user_ref } => {
             let user = ops::users::get_by_ref(state, user_ref).await?;
             Ok(ClientWsReply::UsersGetByRef(user))
-        }
-
-        ClientWsRequest::UsersGetAssociatedHosts {
-            user_ref,
-            target_host,
-        } => {
-            let hosts = ops::users::get_associated_hosts(
-                state,
-                user_ref,
-                target_host.as_ref(),
-            )
-            .await?;
-            Ok(ClientWsReply::UsersGetAssociatedHosts(hosts))
         }
 
         ClientWsRequest::UsersUpdate {
@@ -187,15 +175,30 @@ pub(super) async fn handle_client_request(
         }
 
         ClientWsRequest::MembershipsGetByUser { user_ref } => {
+            authorize_client(
+                state,
+                conn_id,
+                ops::memberships::auth::get_by_user(user_ref.clone()),
+            )
+            .await?;
             let memberships =
                 ops::memberships::get_by_user(state, user_ref).await?;
             Ok(ClientWsReply::MembershipsGetByUser(memberships))
         }
 
         ClientWsRequest::MembershipsGetMembersByServer { server_ref } => {
-            let members =
-                ops::memberships::get_members_by_server(state, &server_ref)
-                    .await?;
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::look_up(state, &server_ref).await?,
+            )
+            .await?;
+            let members = ops::memberships::get_members_by_server(
+                state,
+                &session,
+                &server_ref,
+            )
+            .await?;
             Ok(ClientWsReply::MembershipsGetMembersByServer(members))
         }
 
@@ -203,8 +206,15 @@ pub(super) async fn handle_client_request(
             server_ref,
             user_ref,
         } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::look_up(state, &server_ref).await?,
+            )
+            .await?;
             let member = ops::memberships::get_member_by_user_and_server(
                 state,
+                &session,
                 &server_ref,
                 user_ref,
             )
@@ -431,6 +441,135 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ServersCreate(server))
         }
 
+        ClientWsRequest::InvitesCreate {
+            server_ref,
+            new_invite,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            let value =
+                ops::invites::create(state, &session, &server_ref, new_invite)
+                    .await?;
+            Ok(ClientWsReply::InvitesCreate(value))
+        }
+
+        ClientWsRequest::InvitesGetByServer {
+            server_ref,
+            include_spent,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            let value = ops::invites::get_by_server(
+                state,
+                &session,
+                &server_ref,
+                include_spent,
+            )
+            .await?;
+            Ok(ClientWsReply::InvitesGetByServer(value))
+        }
+
+        ClientWsRequest::InvitesUpdate {
+            server_ref,
+            invite_code,
+            invite_update,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            let value = ops::invites::update(
+                state,
+                &session,
+                &server_ref,
+                invite_code,
+                invite_update,
+            )
+            .await?;
+            Ok(ClientWsReply::InvitesUpdate(value))
+        }
+
+        ClientWsRequest::InvitesRevoke {
+            server_ref,
+            invite_code,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            let value =
+                ops::invites::revoke(state, &session, &server_ref, invite_code)
+                    .await?;
+            Ok(ClientWsReply::InvitesRevoke(value))
+        }
+
+        ClientWsRequest::BansCreate { server_ref, target } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            let value =
+                ops::bans::create(state, &session, &server_ref, target).await?;
+            Ok(ClientWsReply::BansCreate(value))
+        }
+
+        ClientWsRequest::BansGetByServer { server_ref } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            let value =
+                ops::bans::get_by_server(state, &session, &server_ref).await?;
+            Ok(ClientWsReply::BansGetByServer(value))
+        }
+
+        ClientWsRequest::BansDelete { server_ref, target } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::manage(&server_ref),
+            )
+            .await?;
+            ops::bans::delete(state, &session, &server_ref, target).await?;
+            Ok(ClientWsReply::BansDelete)
+        }
+
+        ClientWsRequest::ServersGetPreview {
+            server_ref,
+            invite_code,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::get_preview(),
+            )
+            .await?;
+            let server = ops::servers::get_preview(
+                state,
+                &session,
+                &server_ref,
+                invite_code.as_deref(),
+            )
+            .await?;
+            Ok(ClientWsReply::ServersGetPreview(server))
+        }
+
         ClientWsRequest::ServersGetAll { target_host } => {
             let servers =
                 ops::servers::get_all(state, target_host.as_ref()).await?;
@@ -438,7 +577,14 @@ pub(super) async fn handle_client_request(
         }
 
         ClientWsRequest::ServersGetById { server_ref } => {
-            let server = ops::servers::get_by_id(state, &server_ref).await?;
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::look_up(state, &server_ref).await?,
+            )
+            .await?;
+            let server =
+                ops::servers::get_by_id(state, &session, &server_ref).await?;
             Ok(ClientWsReply::ServersGetById(server))
         }
 
@@ -462,7 +608,7 @@ pub(super) async fn handle_client_request(
             let session = authorize_client(
                 state,
                 conn_id,
-                ops::servers::auth::update(&server_ref),
+                ops::servers::auth::manage(&server_ref),
             )
             .await?;
             let resource = ops::servers::update(

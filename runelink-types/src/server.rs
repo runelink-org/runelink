@@ -10,6 +10,28 @@ use crate::{
 
 pub use crate::ids::{ServerId, ServerRef};
 
+/// Who can join a server and look it up.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(
+    feature = "sqlx",
+    sqlx(type_name = "server_visibility", rename_all = "lowercase")
+)]
+pub enum ServerVisibility {
+    /// Anyone can look it up and join.
+    Public,
+    /// Only members can look it up, and joining takes an invite.
+    Private,
+}
+
+impl ServerVisibility {
+    /// Whether a server is discoverable unless its admins say otherwise.
+    pub fn default_discoverable(self) -> bool {
+        self == Self::Public
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::FromRow))]
 pub struct Server {
@@ -18,10 +40,26 @@ pub struct Server {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    pub visibility: ServerVisibility,
+    /// Whether its host lists it to non-members, who only see a
+    /// [`ServerPreview`].
+    pub discoverable: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+/// What people who aren't in a server see of it, when it is public or
+/// discoverable or they have an invite.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerPreview {
+    pub id: ServerId,
+    pub host: Host,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub visibility: ServerVisibility,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +67,10 @@ pub struct NewServer {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    pub visibility: ServerVisibility,
+    /// Defaults to [`ServerVisibility::default_discoverable`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discoverable: Option<bool>,
     /// Also create the default channels: a "general" text channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_channels: bool,
@@ -92,7 +134,9 @@ pub struct ServerMember {
 pub struct NewServerMembership {
     pub user_ref: UserRef,
     pub server_ref: ServerRef,
-    pub role: ServerRole,
+    /// Needed to join a private server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
 }
 
 /// Changes to a server member.
@@ -107,7 +151,26 @@ pub struct ServerMembershipUpdate {
 pub struct NewServerMembershipFull {
     pub user: User,
     pub server_id: ServerId,
-    pub role: ServerRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
+}
+
+impl ServerPreview {
+    pub fn to_ref(&self) -> ServerRef {
+        ServerRef::new(self.host.clone(), self.id)
+    }
+}
+
+impl From<Server> for ServerPreview {
+    fn from(server: Server) -> Self {
+        ServerPreview {
+            id: server.id,
+            host: server.host,
+            title: server.title,
+            description: server.description,
+            visibility: server.visibility,
+        }
+    }
 }
 
 impl Server {
@@ -168,7 +231,7 @@ impl NewServerMembership {
         NewServerMembershipFull {
             user,
             server_id: self.server_ref.id,
-            role: self.role,
+            invite_code: self.invite_code,
         }
     }
 }
@@ -180,10 +243,30 @@ impl NewServerMembershipFull {
         NewServerMembership {
             user_ref: self.user.as_ref(),
             server_ref: ServerRef::new(host, self.server_id),
-            role: self.role,
+            invite_code: self.invite_code,
         }
     }
 }
 
-/// Editable presentation fields with optimistic concurrency.
-pub type ServerUpdate = crate::edit::DetailsUpdate;
+/// Changes to a server. Omitted fields are unchanged; an explicit null
+/// description clears it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerUpdate {
+    #[serde(with = "time::serde::rfc3339")]
+    pub expected_updated_at: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::edit::nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<Option<String>>,
+    /// Changing it also resets `discoverable` to the new visibility's default,
+    /// unless that is given too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<ServerVisibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discoverable: Option<bool>,
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT host AS \"host: Host\", user_name, creator_name,\n            creator_host AS \"creator_host: Host\", created_at\n        FROM server_bans\n        WHERE server_id = $1\n        ORDER BY created_at DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host: Host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_bans",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_bans",
+            "name": "user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "creator_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_bans",
+            "name": "creator_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "creator_host: Host",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_bans",
+            "name": "creator_host"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_bans",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5b3a970efe6f0831ba8bfcd5de5598a3d48d9c80530735fdbd0a2b4cd5638434"
+}

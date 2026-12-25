@@ -22,6 +22,11 @@ pub struct ServerQueryParams {
     pub target_host: Option<Host>,
 }
 
+#[derive(Deserialize, Debug)]
+pub struct PreviewQueryParams {
+    pub invite_code: Option<String>,
+}
+
 /// POST /servers
 pub async fn create(
     State(state): State<AppState>,
@@ -63,10 +68,41 @@ pub async fn get_all(
 /// GET /servers/{host}/{id}
 pub async fn get_by_id(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(server_ref): Path<ServerRef>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /servers/{}/{}", server_ref.host, server_ref.id);
-    let server = ops::servers::get_by_id(&state, &server_ref).await?;
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::servers::auth::look_up(&state, &server_ref).await?,
+    )
+    .await?;
+    let server = ops::servers::get_by_id(&state, &session, &server_ref).await?;
+    Ok((StatusCode::OK, Json(server)))
+}
+
+/// GET /servers/{host}/{id}/preview
+pub async fn get_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(server_ref): Path<ServerRef>,
+    Query(params): Query<PreviewQueryParams>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("GET /servers/{}/{}/preview", server_ref.host, server_ref.id);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state)?,
+        ops::servers::auth::get_preview(),
+    )
+    .await?;
+    let server = ops::servers::get_preview(
+        &state,
+        &session,
+        &server_ref,
+        params.invite_code.as_deref(),
+    )
+    .await?;
     Ok((StatusCode::OK, Json(server)))
 }
 
@@ -118,7 +154,7 @@ pub async fn update(
     let session = authorize(
         &state,
         Principal::from_client_headers(&headers, &state)?,
-        ops::servers::auth::update(&server_ref),
+        ops::servers::auth::manage(&server_ref),
     )
     .await?;
     let resource =

@@ -1,10 +1,12 @@
 pub mod auth;
+pub mod ban;
 pub mod capability;
 pub mod channel;
 pub mod dm_channel;
 pub mod edit;
 pub mod host;
 pub mod ids;
+pub mod invite;
 pub mod message;
 pub mod metadata;
 pub mod presence;
@@ -15,11 +17,13 @@ pub mod user;
 pub mod ws;
 
 pub use auth::*;
+pub use ban::*;
 pub use capability::*;
 pub use channel::*;
 pub use dm_channel::*;
 pub use host::*;
 pub use ids::*;
+pub use invite::*;
 pub use message::*;
 pub use presence::*;
 pub use read_position::*;

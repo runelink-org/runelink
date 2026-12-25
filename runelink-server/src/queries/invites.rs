@@ -1,0 +1,158 @@
+use runelink_types::{
+    host::Host,
+    invite::{ServerInvite, ServerInviteUse},
+    server::ServerId,
+    user::UserRef,
+};
+use sqlx::{PgExecutor, types::Json};
+use time::OffsetDateTime;
+
+use crate::error::{ApiError, ApiResult};
+
+/// Store a new invite, whose uses are ignored.
+pub async fn insert(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+    invite: &ServerInvite,
+) -> ApiResult<()> {
+    let max_uses = invite
+        .max_uses
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| ApiError::BadRequest("Too many uses".into()))?;
+    sqlx::query!(
+        r#"
+        INSERT INTO server_invites (
+            server_id, code, user_name, user_host, max_uses, creator_name,
+            creator_host, created_at, expires_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "#,
+        server_id.as_uuid(),
+        invite.code,
+        invite.user_ref.as_ref().map(|user_ref| &user_ref.name),
+        invite
+            .user_ref
+            .as_ref()
+            .map(|user_ref| user_ref.host.as_str()),
+        max_uses,
+        invite.creator.name,
+        invite.creator.host.as_str(),
+        invite.created_at,
+        invite.expires_at,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// A server's invites, newest first: all of them, or only the one with a code.
+pub async fn get(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+    code: Option<&str>,
+) -> ApiResult<Vec<ServerInvite>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            i.code,
+            i.user_name,
+            i.user_host AS "user_host: Host",
+            i.max_uses,
+            i.creator_name,
+            i.creator_host AS "creator_host: Host",
+            i.created_at,
+            i.expires_at,
+            i.revoked_at,
+            COALESCE(
+                (
+                    SELECT jsonb_agg(
+                        jsonb_build_object(
+                            'user_ref', jsonb_build_object(
+                                'name', u.user_name, 'host', u.user_host
+                            ),
+                            'used_at', u.used_at
+                        )
+                        ORDER BY u.used_at
+                    )
+                    FROM server_invite_uses u
+                    WHERE u.invite_code = i.code
+                ),
+                '[]'
+            ) AS "uses!: Json<Vec<ServerInviteUse>>"
+        FROM server_invites i
+        WHERE i.server_id = $1
+            AND ($2::TEXT IS NULL OR i.code = $2)
+        ORDER BY i.created_at DESC
+        "#,
+        server_id.as_uuid(),
+        code,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ServerInvite {
+            code: row.code,
+            user_ref: row
+                .user_name
+                .zip(row.user_host)
+                .map(|(name, host)| UserRef::new(name, host)),
+            max_uses: row.max_uses.map(i32::unsigned_abs),
+            creator: UserRef::new(row.creator_name, row.creator_host),
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+            revoked_at: row.revoked_at,
+            uses: row.uses.0,
+        })
+        .collect())
+}
+
+pub async fn update_expiry(
+    executor: impl PgExecutor<'_>,
+    code: &str,
+    expires_at: Option<OffsetDateTime>,
+) -> ApiResult<()> {
+    sqlx::query!(
+        "UPDATE server_invites SET expires_at = $2 WHERE code = $1",
+        code,
+        expires_at,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+pub async fn revoke(
+    executor: impl PgExecutor<'_>,
+    code: &str,
+    revoked_at: OffsetDateTime,
+) -> ApiResult<()> {
+    sqlx::query!(
+        "UPDATE server_invites SET revoked_at = $2 WHERE code = $1",
+        code,
+        revoked_at,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+pub async fn insert_use(
+    executor: impl PgExecutor<'_>,
+    code: &str,
+    user_ref: &UserRef,
+) -> ApiResult<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO server_invite_uses (invite_code, user_name, user_host)
+        VALUES ($1, $2, $3)
+        "#,
+        code,
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cached_remote_servers\n        SET title = $3,\n            description = $4,\n            remote_created_at = $5,\n            remote_updated_at = $6,\n            visibility = $7,\n            discoverable = $8,\n            synced_at = NOW()\n        WHERE host = $1 AND id = $2 AND remote_updated_at <= $6\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        {
+          "Custom": {
+            "name": "server_visibility",
+            "kind": {
+              "Enum": [
+                "public",
+                "private"
+              ]
+            }
+          }
+        },
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "981b2fff92767141f62def2c729fc05099e775ca3f8392081b4ba973b9da9993"
+}

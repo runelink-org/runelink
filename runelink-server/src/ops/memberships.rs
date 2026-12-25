@@ -1,10 +1,10 @@
 use runelink_types::{
     server::{
         FullServerMembership, NewServerMembership, ServerMember,
-        ServerMembership, ServerMembershipUpdate, ServerRef, ServerRole,
+        ServerMembership, ServerMembershipUpdate, ServerRef,
     },
     user::{User, UserRef},
-    ws::{FederationWsReply, FederationWsRequest},
+    ws::{ClientWsUpdate, FederationWsReply, FederationWsRequest},
 };
 
 use super::{federation, users};
@@ -28,21 +28,27 @@ pub async fn create(
     if let Locality::Remote(host) =
         state.config.locality(&new_membership.server_ref.host)
     {
-        // A home host only creates memberships for its own users.
-        if state
-            .config
-            .locality(&new_membership.user_ref.host)
-            .is_remote()
-        {
+        let NewServerMembership {
+            user_ref,
+            server_ref,
+            ..
+        } = new_membership;
+        if session.user_ref.as_ref() != Some(user_ref) {
             return Err(ApiError::BadRequest(
-                "User host in membership does not match local host".into(),
+                "Users can only join servers of other hosts themselves".into(),
             ));
         }
-        let user =
-            users::get_by_ref(state, new_membership.user_ref.clone()).await?;
-        // The peer's update for this change, which arrived before the reply,
-        // is what caches it here.
-        return federation::request!(
+        let user = users::get_by_ref(state, user_ref.clone()).await?;
+        // The peer's update for this change, which arrives before the reply,
+        // is what caches it here, and is only accepted because of this.
+        let pending_id = queries::memberships::insert_pending_join(
+            &*state.db_pool,
+            user_ref,
+            host,
+            Some(server_ref.id),
+        )
+        .await?;
+        let created = federation::request!(
             state,
             host,
             Some(session),
@@ -51,7 +57,36 @@ pub async fn create(
             },
             FederationWsReply::MembershipsCreate(membership) => membership
         );
+        // After other errors, such as a timeout, they may have joined.
+        if matches!(
+            created,
+            Err(ApiError::AuthError(_)
+                | ApiError::BadRequest(_)
+                | ApiError::NotFound)
+        ) {
+            queries::memberships::delete_pending_join(
+                &*state.db_pool,
+                pending_id,
+            )
+            .await?;
+        }
+        return created;
     }
+    let is_own = session.user_ref.as_ref() == Some(&new_membership.user_ref);
+    if !is_own
+        && state
+            .config
+            .locality(&new_membership.user_ref.host)
+            .is_remote()
+    {
+        return Err(ApiError::BadRequest(
+            "Users of other hosts can only join servers themselves".into(),
+        ));
+    }
+
+    // Host admins may also add themselves this way.
+    let by_host_admin = !is_own
+        || users::is_host_admin(state, &new_membership.user_ref).await?;
 
     // Fetching a remote user waits on the network, so it stays out of the actor.
     let remote_user = if state
@@ -85,6 +120,7 @@ pub async fn create(
         .create_membership(
             new_membership.clone(),
             remote_user,
+            by_host_admin,
             session.authorization(),
         )
         .await?;
@@ -128,9 +164,10 @@ pub async fn update(
     }
 }
 
-/// Get all members of a server (public).
+/// Get all members of a server.
 pub async fn get_members_by_server(
     state: &AppState,
+    session: &Session,
     server_ref: &ServerRef,
 ) -> ApiResult<Vec<ServerMember>> {
     match state.config.locality(&server_ref.host) {
@@ -145,7 +182,7 @@ pub async fn get_members_by_server(
         Locality::Remote(host) => federation::request!(
             state,
             host,
-            None,
+            Some(session),
             FederationWsRequest::MembershipsGetMembersByServer {
                 server_id: server_ref.id,
             },
@@ -154,9 +191,10 @@ pub async fn get_members_by_server(
     }
 }
 
-/// Get a specific server member (public).
+/// Get a specific server member.
 pub async fn get_member_by_user_and_server(
     state: &AppState,
+    session: &Session,
     server_ref: &ServerRef,
     user_ref: UserRef,
 ) -> ApiResult<ServerMember> {
@@ -174,7 +212,7 @@ pub async fn get_member_by_user_and_server(
         Locality::Remote(host) => federation::request!(
             state,
             host,
-            None,
+            Some(session),
             FederationWsRequest::MembershipsGetByUserAndServer {
                 server_id: server_ref.id,
                 user_ref,
@@ -184,7 +222,7 @@ pub async fn get_member_by_user_and_server(
     }
 }
 
-/// Get all server memberships for a user (public).
+/// Get all server memberships for a user, on every host.
 pub async fn get_by_user(
     state: &AppState,
     user_ref: UserRef,
@@ -222,17 +260,75 @@ pub async fn delete(
             Ok(())
         }
         // The peer's update for this change removes it from the cache.
-        Locality::Remote(host) => federation::request!(
-            state,
-            host,
-            Some(&*session),
-            FederationWsRequest::MembershipsDelete {
-                server_id: server_ref.id,
+        Locality::Remote(host) => {
+            let deleted = federation::request!(
+                state,
+                host,
+                Some(&*session),
+                FederationWsRequest::MembershipsDelete {
+                    server_id: server_ref.id,
+                    user_ref: user_ref.clone(),
+                },
+                FederationWsReply::MembershipsDelete => ()
+            );
+            // If they had already left, an earlier update may have been lost.
+            if matches!(deleted, Err(ApiError::NotFound))
+                && queries::memberships::find_remote_role(
+                    &*state.db_pool,
+                    &user_ref,
+                    server_ref,
+                )
+                .await?
+                .is_some()
+            {
+                return forget_remote(state, server_ref.clone(), user_ref)
+                    .await;
+            }
+            deleted
+        }
+    }
+}
+
+/// Remove a user of any host from a cached server of another host, and tell its
+/// local members.
+pub async fn forget_remote(
+    state: &AppState,
+    server_ref: ServerRef,
+    user_ref: UserRef,
+) -> ApiResult<()> {
+    let Some(mut targets) = queries::memberships::get_remote_server_members(
+        &state.db_pool,
+        &server_ref,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    match queries::memberships::delete_remote(
+        &state.db_pool,
+        &server_ref,
+        user_ref.clone(),
+    )
+    .await
+    {
+        // Not cached here, as for other hosts' users
+        Ok(()) | Err(ApiError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    if state.config.locality(&user_ref.host).is_local() {
+        targets.push(user_ref.clone());
+    }
+    let _ = state
+        .client_ws_manager
+        .send_update_to_users(
+            targets,
+            ClientWsUpdate::MembershipDeleted {
+                server_ref,
                 user_ref,
             },
-            FederationWsReply::MembershipsDelete => ()
-        ),
-    }
+        )
+        .await;
+    Ok(())
 }
 
 /// Auth requirements for membership operations.
@@ -241,31 +337,17 @@ pub mod auth {
     use crate::auth::Requirement as Req;
     use crate::or;
 
-    /// Users may join a server themselves as a member. Anything else (adding
-    /// another user or granting the admin role) needs a server admin.
-    fn create_base(
-        new_membership_user: Req,
-        server_ref: ServerRef,
-        role: ServerRole,
-    ) -> Req {
-        // TODO: create an invite system. Servers should also be public or
-        // private.
-        match role {
-            ServerRole::Member => {
-                or!(new_membership_user, Req::ServerAdmin(server_ref))
-            }
-            ServerRole::Admin => Req::ServerAdmin(server_ref),
-        }
+    /// Users join servers themselves, and host admins add their host's users.
+    /// The server's actor checks that joining is allowed.
+    pub fn create(new_membership: &NewServerMembership) -> Req {
+        Req::User(new_membership.user_ref.clone())
+            .or_admin()
+            .client_only()
     }
 
-    pub fn create(new_membership: &NewServerMembership) -> Req {
-        create_base(
-            Req::User(new_membership.user_ref.clone()),
-            new_membership.server_ref.clone(),
-            new_membership.role,
-        )
-        .or_admin()
-        .client_only()
+    /// Only the user themself, since this includes private servers.
+    pub fn get_by_user(user_ref: UserRef) -> Req {
+        Req::User(user_ref).or_admin().client_only()
     }
 
     pub fn update(server_ref: ServerRef) -> Req {
@@ -281,14 +363,9 @@ pub mod auth {
     pub mod federated {
         use super::*;
 
-        pub fn create(
-            server_ref: ServerRef,
-            user_ref: UserRef,
-            role: ServerRole,
-        ) -> Req {
+        pub fn create(user_ref: UserRef) -> Req {
             // Not `Req::User`, which needs the user to exist locally
-            create_base(Req::FederatedUser(user_ref), server_ref, role)
-                .federated_only()
+            Req::FederatedUser(user_ref).federated_only()
         }
 
         pub fn update(server_ref: ServerRef) -> Req {
@@ -298,50 +375,6 @@ pub mod auth {
         pub fn delete(server_ref: ServerRef, user_ref: UserRef) -> Req {
             or!(Req::FederatedUser(user_ref), Req::ServerAdmin(server_ref))
                 .federated_only()
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        use runelink_types::server::ServerId;
-
-        fn user() -> UserRef {
-            UserRef::parse_subject("alice@example.com").unwrap()
-        }
-
-        fn server_ref() -> ServerRef {
-            ServerRef::new(user().host, ServerId::new())
-        }
-
-        #[test]
-        fn members_may_join_themselves() {
-            let server_ref = server_ref();
-            let req = create_base(
-                Req::User(user()),
-                server_ref.clone(),
-                ServerRole::Member,
-            );
-            let Req::Or(reqs) = req else {
-                panic!("expected an or requirement, got {req:?}");
-            };
-            assert!(matches!(
-                reqs.as_slice(),
-                [Req::User(u), Req::ServerAdmin(s)]
-                    if *u == user() && *s == server_ref
-            ));
-        }
-
-        #[test]
-        fn admin_role_requires_server_admin() {
-            let server_ref = server_ref();
-            let req = create_base(
-                Req::User(user()),
-                server_ref.clone(),
-                ServerRole::Admin,
-            );
-            assert!(matches!(req, Req::ServerAdmin(s) if s == server_ref));
         }
     }
 }

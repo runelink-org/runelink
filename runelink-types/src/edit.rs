@@ -40,6 +40,7 @@ mod tests {
                 "id":"00000000-0000-4000-8000-000000000001",
                 "server_id":"00000000-0000-4000-8000-000000000002",
                 "host":"localhost", "title":"test", "kind":"category",
+                "visibility":"private", "discoverable":false,
                 "position":0, "parent_channel_id":null,
                 "created_at":"2026-11-13T00:00:00Z", "updated_at":"2026-11-13T00:00:00Z"
             });

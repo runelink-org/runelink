@@ -1,16 +1,23 @@
 //! The server actor: the server itself, its channel tree, and its memberships.
 
+use rand::distr::SampleString;
 use runelink_types::{
+    ban::{ServerBan, ServerBanTarget},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
         ServerChannelKind, ServerChannelMove, ServerChannelUpdate,
         TextChannelId, TextChannelOwner,
     },
     host::Host,
+    invite::{
+        MULTI_USE_INVITE_LIFETIME, NewServerInvite, SINGLE_USE_INVITE_LIFETIME,
+        ServerInvite, ServerInviteUpdate,
+    },
     message::{Message, MessageId, NewMessage},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
         ServerMembershipUpdate, ServerRef, ServerRole, ServerUpdate,
+        ServerVisibility,
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
@@ -32,8 +39,12 @@ use crate::{
     auth_service::NAME_REUSE_DELAY,
     channel_tree, db,
     error::{ApiError, ApiResult},
+    ops::read_positions::is_storable,
     queries,
 };
+
+/// Long enough that codes can't be guessed.
+const INVITE_CODE_LENGTH: usize = 22;
 
 #[derive(Debug)]
 pub(super) enum ServerOp {
@@ -56,12 +67,29 @@ pub(super) enum ServerOp {
     CreateMembership {
         new_membership: NewServerMembership,
         remote_user: Option<User>,
+        /// Whether a host admin adds them, which takes no invite.
+        by_host_admin: bool,
     },
     UpdateMembership {
         user_ref: UserRef,
         update: ServerMembershipUpdate,
     },
     DeleteMembership(UserRef),
+    CreateInvite {
+        new_invite: NewServerInvite,
+        creator: UserRef,
+    },
+    UpdateInvite {
+        invite_code: String,
+        update: ServerInviteUpdate,
+    },
+    RevokeInvite(String),
+    /// Keep a user or host out, removing the members it covers.
+    CreateBan {
+        target: ServerBanTarget,
+        creator: UserRef,
+    },
+    DeleteBan(ServerBanTarget),
     CreateThread {
         channel_id: ServerChannelId,
         new_thread: Box<NewServerThread>,
@@ -80,6 +108,9 @@ pub(super) enum ServerOutput {
     Channel(ServerChannel),
     Channels(Vec<ServerChannel>),
     Membership(Box<FullServerMembership>),
+    Invite(Box<ServerInvite>),
+    /// And the members it removed.
+    Ban(Box<ServerBan>, Vec<UserRef>),
     CreatedThread(Box<CreatedServerThread>),
     Thread(Box<ServerThread>),
     Done,
@@ -275,12 +306,53 @@ async fn apply(
         ServerOp::CreateMembership {
             new_membership,
             remote_user,
+            by_host_admin,
         } => {
-            let user_ref = new_membership.user_ref.clone();
-            if state.members.contains_key(&user_ref) {
-                return Err(ApiError::Conflict(format!(
-                    "{user_ref} is already a member of the server"
+            let user_ref = new_membership.user_ref;
+            if let Some(role) = state.members.get(&user_ref) {
+                if remote_user.is_none() {
+                    return Err(ApiError::Conflict(format!(
+                        "{user_ref} is already a member of the server"
+                    )));
+                }
+                // Their home host may have missed the update about their
+                // membership. Saving their role again makes this one newer
+                // than any it had.
+                queries::memberships::update_local(
+                    &mut *conn,
+                    server_id,
+                    &user_ref,
+                    (*role).into(),
+                )
+                .await?;
+                let membership =
+                    get_membership(ctx, conn, server_id, &user_ref).await?;
+                return Ok(Outcome::unchanged(ServerOutput::Membership(
+                    Box::new(membership.clone()),
+                ))
+                .with_user_update(user_ref, membership_upserted(membership)));
+            }
+            if queries::bans::get_by_server(&mut *conn, server_id)
+                .await?
+                .iter()
+                .any(|ban| ban.target.covers(&user_ref))
+            {
+                return Err(ApiError::AuthError(format!(
+                    "{user_ref} is banned from the server"
                 )));
+            }
+            let server =
+                queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
+                    .await?;
+            if server.visibility == ServerVisibility::Private && !by_host_admin
+            {
+                use_invite(
+                    conn,
+                    server_id,
+                    new_membership.invite_code.as_deref(),
+                    &user_ref,
+                )
+                .await?;
             }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(
@@ -290,8 +362,13 @@ async fn apply(
                 )
                 .await?;
             }
-            queries::memberships::insert_local(&mut *conn, &new_membership)
-                .await?;
+            queries::memberships::insert_local(
+                &mut *conn,
+                server_id,
+                &user_ref,
+                ServerRole::Member,
+            )
+            .await?;
             membership_outcome(ctx, conn, server_id, &user_ref)
                 .await?
                 .with_seeded_read_positions(
@@ -323,18 +400,93 @@ async fn apply(
             .await?;
             Ok(Outcome::new(
                 ServerOutput::Done,
-                Update {
-                    client: ClientWsUpdate::MembershipDeleted {
-                        server_ref: ServerRef::new(host.clone(), server_id),
-                        user_ref: user_ref.clone(),
-                    },
-                    federation: FederationWsUpdate::MembershipDeleted {
-                        server_ref: ServerRef::new(host.clone(), server_id),
-                        user_ref: user_ref.clone(),
-                    },
-                },
+                membership_deleted(host, server_id, user_ref.clone()),
             )
             .with_change(Change::RemoveMember(user_ref)))
+        }
+
+        ServerOp::CreateInvite {
+            new_invite,
+            creator,
+        } => {
+            let invite = new_server_invite(new_invite, creator)?;
+            queries::invites::insert(&mut *conn, server_id, &invite).await?;
+            Ok(Outcome::unchanged(ServerOutput::Invite(Box::new(invite))))
+        }
+
+        ServerOp::UpdateInvite {
+            invite_code,
+            update,
+        } => {
+            let mut invite = get_invite(conn, server_id, &invite_code).await?;
+            if invite.is_spent() {
+                return Err(ApiError::BadRequest(
+                    "The invite was revoked or has no uses left".into(),
+                ));
+            }
+            invite.expires_at =
+                update.expires_at.map(invite_expiry).transpose()?;
+            queries::invites::update_expiry(
+                &mut *conn,
+                &invite_code,
+                invite.expires_at,
+            )
+            .await?;
+            Ok(Outcome::unchanged(ServerOutput::Invite(Box::new(invite))))
+        }
+
+        ServerOp::RevokeInvite(invite_code) => {
+            let mut invite = get_invite(conn, server_id, &invite_code).await?;
+            if invite.revoked_at.is_none() {
+                let now = db::now();
+                queries::invites::revoke(&mut *conn, &invite_code, now).await?;
+                invite.revoked_at = Some(now);
+            }
+            Ok(Outcome::unchanged(ServerOutput::Invite(Box::new(invite))))
+        }
+
+        ServerOp::CreateBan { target, creator } => {
+            if target.covers(&creator) {
+                return Err(ApiError::BadRequest(
+                    "You can't ban yourself or your own host".into(),
+                ));
+            }
+            if target.user_name.as_deref() == Some("") {
+                return Err(bad_request("The user to ban needs a name"));
+            }
+            let ban =
+                queries::bans::insert(&mut *conn, server_id, target, creator)
+                    .await?;
+            let removed = state
+                .members
+                .keys()
+                .filter(|user| ban.target.covers(user))
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut outcome = Outcome::unchanged(ServerOutput::Ban(
+                Box::new(ban),
+                removed.clone(),
+            ));
+            for user_ref in removed {
+                queries::memberships::delete_local(
+                    &mut *conn,
+                    server_id,
+                    user_ref.clone(),
+                )
+                .await?;
+                outcome.updates.push(membership_deleted(
+                    host,
+                    server_id,
+                    user_ref.clone(),
+                ));
+                outcome.changes.push(Change::RemoveMember(user_ref));
+            }
+            Ok(outcome)
+        }
+
+        ServerOp::DeleteBan(target) => {
+            queries::bans::delete(&mut *conn, server_id, &target).await?;
+            Ok(Outcome::unchanged(ServerOutput::Done))
         }
 
         ServerOp::CreateThread {
@@ -702,21 +854,20 @@ async fn create(
         &new_server,
     )
     .await?;
-    let new_membership = NewServerMembership {
-        user_ref: creator,
-        server_ref: server.to_ref(),
-        role: ServerRole::Admin,
-    };
-    queries::memberships::insert_local(&mut *conn, &new_membership).await?;
-    let membership =
-        get_membership(ctx, conn, server_id, &new_membership.user_ref).await?;
+    queries::memberships::insert_local(
+        &mut *conn,
+        server_id,
+        &creator,
+        ServerRole::Admin,
+    )
+    .await?;
+    let membership = get_membership(ctx, conn, server_id, &creator).await?;
     // The creator hears about the server before their membership.
     let mut updates = vec![
         server_upserted(server.clone()),
         membership_upserted(membership),
     ];
-    let mut changes =
-        vec![Change::AddMember(new_membership.user_ref, Role::Admin)];
+    let mut changes = vec![Change::AddMember(creator, Role::Admin)];
     if new_server.default_channels {
         let new_channel = NewServerChannel {
             kind: ServerChannelKind::Text,
@@ -743,6 +894,87 @@ async fn create(
         updates,
         user_updates: Vec::new(),
         changes,
+    })
+}
+
+/// Use an invite to let a user join, failing if it doesn't let them.
+async fn use_invite(
+    conn: &mut PgConnection,
+    server_id: ServerId,
+    code: Option<&str>,
+    user_ref: &UserRef,
+) -> ApiResult<()> {
+    let Some(code) = code else {
+        return Err(ApiError::AuthError(
+            "Joining this server takes an invite".into(),
+        ));
+    };
+    let invite = queries::invites::get(&mut *conn, server_id, Some(code))
+        .await?
+        .pop()
+        .filter(|invite| invite.admits(user_ref, db::now()))
+        .ok_or_else(|| ApiError::AuthError("The invite is not valid".into()))?;
+    queries::invites::insert_use(&mut *conn, &invite.code, user_ref).await
+}
+
+async fn get_invite(
+    conn: &mut PgConnection,
+    server_id: ServerId,
+    invite_code: &str,
+) -> ApiResult<ServerInvite> {
+    queries::invites::get(&mut *conn, server_id, Some(invite_code))
+        .await?
+        .pop()
+        .ok_or(ApiError::NotFound)
+}
+
+/// An expiry as the database stores it, failing if it can't.
+fn invite_expiry(expires_at: OffsetDateTime) -> ApiResult<OffsetDateTime> {
+    let expires_at = db::to_microseconds(expires_at);
+    if !is_storable(expires_at) {
+        return Err(ApiError::BadRequest(
+            "The expiration must be between the years 0 and 9999".into(),
+        ));
+    }
+    Ok(expires_at)
+}
+
+fn new_server_invite(
+    new_invite: NewServerInvite,
+    creator: UserRef,
+) -> ApiResult<ServerInvite> {
+    let max_uses = match (&new_invite.user_ref, new_invite.max_uses) {
+        (_, Some(0)) => {
+            return Err(ApiError::BadRequest(
+                "An invite needs at least one use".into(),
+            ));
+        }
+        (Some(_), Some(2..)) => {
+            return Err(ApiError::BadRequest(
+                "An invite for one user can only be used once".into(),
+            ));
+        }
+        (Some(_), _) => Some(1),
+        (None, max_uses) => max_uses,
+    };
+    let now = db::now();
+    let expires_at = match new_invite.expires_at {
+        Some(expires_at) => expires_at
+            .map(|expires_at| invite_expiry(expires_at.0))
+            .transpose()?,
+        None if max_uses == Some(1) => Some(now + SINGLE_USE_INVITE_LIFETIME),
+        None => Some(now + MULTI_USE_INVITE_LIFETIME),
+    };
+    Ok(ServerInvite {
+        code: rand::distr::Alphanumeric
+            .sample_string(&mut rand::rng(), INVITE_CODE_LENGTH),
+        user_ref: new_invite.user_ref,
+        max_uses,
+        creator,
+        created_at: now,
+        expires_at,
+        revoked_at: None,
+        uses: Vec::new(),
     })
 }
 
@@ -797,5 +1029,23 @@ fn membership_upserted(membership: FullServerMembership) -> Update {
     Update {
         client: ClientWsUpdate::MembershipUpserted(membership.clone()),
         federation: FederationWsUpdate::MembershipUpserted(membership),
+    }
+}
+
+fn membership_deleted(
+    host: &Host,
+    server_id: ServerId,
+    user_ref: UserRef,
+) -> Update {
+    let server_ref = ServerRef::new(host.clone(), server_id);
+    Update {
+        client: ClientWsUpdate::MembershipDeleted {
+            server_ref: server_ref.clone(),
+            user_ref: user_ref.clone(),
+        },
+        federation: FederationWsUpdate::MembershipDeleted {
+            server_ref,
+            user_ref,
+        },
     }
 }

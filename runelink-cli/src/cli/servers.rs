@@ -1,16 +1,21 @@
 use runelink_client::requests;
 use runelink_types::server::{
     NewServer, NewServerMembership, ServerId, ServerRef, ServerRole,
+    ServerUpdate, ServerVisibility,
 };
 
-use crate::util::{format_timestamp, parse_optional_host_input, server_label};
+use crate::util::{
+    format_timestamp, parse_optional_host_input, preview_label, server_label,
+};
 use crate::{error::CliError, util::group_memberships_by_host};
 
 use super::{
+    bans::{BanArgs, handle_ban_commands},
     context::CliContext,
     input::{read_input, unwrap_or_prompt},
+    invites::{InviteArgs, handle_invite_commands},
     members::{MemberArgs, handle_member_commands},
-    select::{ServerSelectionType, get_server_selection},
+    select::{ServerSelectionType, get_server_selection, select_inline},
 };
 
 #[derive(clap::Args, Debug)]
@@ -37,6 +42,10 @@ pub enum ServerCommands {
     Delete(ServerDeleteArgs),
     /// Manage a server's members
     Member(MemberArgs),
+    /// Manage invites to a private server (server admins only)
+    Invite(InviteArgs),
+    /// Manage who is kept out of a server (server admins only)
+    Ban(BanArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -67,6 +76,13 @@ pub struct ServerCreateArgs {
     /// Skip description cli prompt
     #[clap(long)]
     pub no_description: bool,
+    /// Who can join: anyone, or only people with an invite
+    #[clap(long, value_enum)]
+    pub visibility: Option<VisibilityArg>,
+    /// Whether to show the server's title and description to people who
+    /// aren't in it (default: only if it's public)
+    #[clap(long, value_name = "BOOL")]
+    pub discoverable: Option<bool>,
     /// Don't create the default "general" text channel
     #[clap(long)]
     pub no_default_channels: bool,
@@ -80,6 +96,9 @@ pub struct ServerJoinArgs {
     /// The ID of the server
     #[clap(long)]
     pub server_id: Option<ServerId>,
+    /// The code of an invite to it, if it's private
+    #[clap(long, requires = "server_id")]
+    pub invite_code: Option<String>,
     /// The host of the server
     #[clap(long)]
     pub host: Option<String>,
@@ -120,16 +139,19 @@ pub async fn handle_server_commands(
             let original = requests::servers::fetch_by_id(
                 ctx.client,
                 &api_url,
+                &access_token,
                 &server_ref,
             )
             .await?;
-            let update = runelink_types::edit::DetailsUpdate {
+            let update = ServerUpdate {
                 title: edit_args.title.clone(),
                 description: if edit_args.clear_description {
                     Some(None)
                 } else {
                     edit_args.description.clone().map(Some)
                 },
+                visibility: edit_args.visibility.map(Into::into),
+                discoverable: edit_args.discoverable,
                 expected_updated_at: original.updated_at,
             };
             let resource = requests::servers::update(
@@ -157,7 +179,7 @@ pub async fn handle_server_commands(
 
             if let Some(host) = &target_host {
                 // List all servers in the specified host
-                let servers = requests::servers::fetch_all(
+                let servers = requests::servers::fetch_discoverable(
                     ctx.client,
                     &api_url,
                     Some(host),
@@ -170,16 +192,18 @@ pub async fn handle_server_commands(
                     for server in &servers {
                         println!(
                             "{}",
-                            server_label(server, ctx.show_ids, ctx.show_hosts)
+                            preview_label(server, ctx.show_ids, ctx.show_hosts)
                         );
                     }
                 })?;
             } else {
                 // List servers the user is a member of (current behavior)
+                let access_token = ctx.get_access_token().await?;
                 let account = ctx.account.ok_or(CliError::MissingAccount)?;
                 let memberships = requests::memberships::fetch_by_user(
                     ctx.client,
                     &api_url,
+                    &access_token,
                     account.user_ref.clone(),
                 )
                 .await?;
@@ -237,9 +261,11 @@ pub async fn handle_server_commands(
                 .to_ref()
             };
             let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
             let server = requests::servers::fetch_by_id(
                 ctx.client,
                 &api_url,
+                &access_token,
                 &server_ref,
             )
             .await?;
@@ -248,6 +274,12 @@ pub async fn handle_server_commands(
                 if let Some(description) = &server.description {
                     println!("Description: {description}");
                 }
+                let visibility = match server.visibility {
+                    ServerVisibility::Public => "public",
+                    ServerVisibility::Private => "private",
+                };
+                println!("Visibility: {visibility}");
+                println!("Discoverable: {}", server.discoverable);
                 println!("Host: {}", server.host);
                 println!("ID: {}", server.id);
                 println!("Created: {}", format_timestamp(server.created_at));
@@ -275,9 +307,30 @@ pub async fn handle_server_commands(
             } else {
                 read_input("Server Description (leave blank for none):\n> ")?
             };
+            let visibility = match create_args.visibility {
+                Some(visibility) => visibility,
+                None => {
+                    let visibility = *select_inline(
+                        &[VisibilityArg::Public, VisibilityArg::Private],
+                        "Who can join",
+                        "--visibility",
+                        |visibility| match visibility {
+                            VisibilityArg::Public => "anyone".into(),
+                            VisibilityArg::Private => {
+                                "only people with an invite".into()
+                            }
+                        },
+                    )?
+                    .ok_or(CliError::Cancellation)?;
+                    eprintln!();
+                    visibility
+                }
+            };
             let new_server = NewServer {
                 title,
                 description,
+                visibility: visibility.into(),
+                discoverable: create_args.discoverable,
                 default_channels: !create_args.no_default_channels,
             };
             let server = requests::servers::create(
@@ -302,16 +355,18 @@ pub async fn handle_server_commands(
             let access_token = ctx.get_access_token().await?;
             let host = ctx.resource_host(join_args.host.as_deref())?;
             let server = if let Some(server_id) = join_args.server_id {
-                requests::servers::fetch_by_id(
+                requests::servers::fetch_preview(
                     ctx.client,
                     &api_url,
+                    &access_token,
                     &ServerRef::new(host, server_id),
+                    join_args.invite_code.as_deref(),
                 )
                 .await?
             } else {
                 get_server_selection(
                     ctx,
-                    ServerSelectionType::NonMemberOnly { host: &host },
+                    ServerSelectionType::Joinable { host: &host },
                     "--server-id",
                 )
                 .await?
@@ -319,7 +374,7 @@ pub async fn handle_server_commands(
             let new_member = NewServerMembership {
                 user_ref: account.user_ref.clone(),
                 server_ref: server.to_ref(),
-                role: ServerRole::Member,
+                invite_code: join_args.invite_code.clone(),
             };
             let membership = requests::memberships::create(
                 ctx.client,
@@ -331,7 +386,7 @@ pub async fn handle_server_commands(
             ctx.output(&membership, || {
                 println!(
                     "Joined server: {}",
-                    server_label(&server, ctx.show_ids, ctx.show_hosts)
+                    preview_label(&server, ctx.show_ids, ctx.show_hosts)
                 )
             })?;
         }
@@ -340,34 +395,31 @@ pub async fn handle_server_commands(
             let account = ctx.account.ok_or(CliError::MissingAccount)?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
-            let server = if let Some(server_id) = leave_args.server_id {
-                let host = ctx.resource_host(leave_args.host.as_deref())?;
-                requests::servers::fetch_by_id(
-                    ctx.client,
-                    &api_url,
-                    &ServerRef::new(host, server_id),
-                )
-                .await?
-            } else {
-                get_server_selection(
-                    ctx,
-                    ServerSelectionType::MemberOnly,
-                    "--server-id",
-                )
-                .await?
-            };
+            let (server_ref, label) =
+                if let Some(server_id) = leave_args.server_id {
+                    // Not looked up, since they may have been removed already
+                    let host = ctx.resource_host(leave_args.host.as_deref())?;
+                    (ServerRef::new(host, server_id), server_id.to_string())
+                } else {
+                    let server = get_server_selection(
+                        ctx,
+                        ServerSelectionType::MemberOnly,
+                        "--server-id",
+                    )
+                    .await?;
+                    let label =
+                        preview_label(&server, ctx.show_ids, ctx.show_hosts);
+                    (server.to_ref(), label)
+                };
             requests::memberships::delete(
                 ctx.client,
                 &api_url,
                 &access_token,
-                &server.to_ref(),
+                &server_ref,
                 account.user_ref.clone(),
             )
             .await?;
-            ctx.message(format!(
-                "Left server: {}",
-                server_label(&server, ctx.show_ids, ctx.show_hosts)
-            ));
+            ctx.message(format!("Left server: {label}"));
         }
 
         ServerCommands::Delete(delete_args) => {
@@ -392,6 +444,7 @@ pub async fn handle_server_commands(
             let server = requests::servers::fetch_by_id(
                 ctx.client,
                 &api_url,
+                &access_token,
                 &server_ref,
             )
             .await?;
@@ -410,6 +463,14 @@ pub async fn handle_server_commands(
 
         ServerCommands::Member(member_args) => {
             handle_member_commands(ctx, member_args).await?;
+        }
+
+        ServerCommands::Invite(invite_args) => {
+            handle_invite_commands(ctx, invite_args).await?;
+        }
+
+        ServerCommands::Ban(ban_args) => {
+            handle_ban_commands(ctx, ban_args).await?;
         }
     }
     Ok(())
@@ -430,4 +491,27 @@ pub struct ServerEditArgs {
     /// Remove the description
     #[clap(long)]
     pub clear_description: bool,
+    /// Who can join: anyone, or only people with an invite
+    #[clap(long, value_enum)]
+    pub visibility: Option<VisibilityArg>,
+    /// Whether to show the server's title and description to people who
+    /// aren't in it. Changing the visibility resets this unless it's also
+    /// given.
+    #[clap(long, value_name = "BOOL")]
+    pub discoverable: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum VisibilityArg {
+    Public,
+    Private,
+}
+
+impl From<VisibilityArg> for ServerVisibility {
+    fn from(visibility: VisibilityArg) -> Self {
+        match visibility {
+            VisibilityArg::Public => Self::Public,
+            VisibilityArg::Private => Self::Private,
+        }
+    }
 }

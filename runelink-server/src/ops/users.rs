@@ -1,5 +1,4 @@
 use runelink_types::{
-    host::Host,
     user::{NewUser, User, UserRef, UserUpdate},
     ws::{FederationWsReply, FederationWsRequest},
 };
@@ -7,7 +6,6 @@ use runelink_types::{
 use super::federation;
 use crate::{
     auth::Session,
-    config::Locality,
     error::{ApiError, ApiResult},
     queries,
     state::AppState,
@@ -36,24 +34,9 @@ pub async fn create(
         .await
 }
 
-/// List all users (public).
-pub async fn get_all(
-    state: &AppState,
-    target_host: Option<&Host>,
-) -> ApiResult<Vec<User>> {
-    match state.config.target_locality(target_host) {
-        Locality::Local => {
-            let users = queries::users::get_all(&state.db_pool).await?;
-            Ok(users)
-        }
-        Locality::Remote(host) => federation::request!(
-            state,
-            host,
-            None,
-            FederationWsRequest::UsersGetAll,
-            FederationWsReply::UsersGetAll(users) => users
-        ),
-    }
+/// List every user this host knows.
+pub async fn get_all(state: &AppState) -> ApiResult<Vec<User>> {
+    queries::users::get_all(&state.db_pool).await
 }
 
 /// Find a user by UserRef (public).
@@ -136,27 +119,17 @@ pub async fn delete_remote_user_record(
         .await
 }
 
-/// Get all hosts associated with a user (public).
-pub async fn get_associated_hosts(
+/// Whether a user is an admin of this host.
+pub async fn is_host_admin(
     state: &AppState,
-    user_ref: UserRef,
-    target_host: Option<&Host>,
-) -> ApiResult<Vec<Host>> {
-    match state.config.target_locality(target_host) {
-        Locality::Local => {
-            let hosts =
-                queries::users::get_associated_hosts(&state.db_pool, &user_ref)
-                    .await?;
-            Ok(hosts)
-        }
-        Locality::Remote(host) => federation::request!(
-            state,
-            host,
-            None,
-            FederationWsRequest::UsersGetAssociatedHosts { user_ref },
-            FederationWsReply::UsersGetAssociatedHosts(hosts) => hosts
-        ),
+    user_ref: &UserRef,
+) -> ApiResult<bool> {
+    if state.config.locality(&user_ref.host).is_remote() {
+        return Ok(false);
     }
+    let user =
+        queries::users::find_by_ref(&*state.db_pool, user_ref.clone()).await?;
+    Ok(user.is_some_and(|user| user.is_admin()))
 }
 
 /// Auth requirements for user operations.
@@ -165,6 +138,10 @@ pub mod auth {
     use crate::auth::Requirement as Req;
 
     pub fn create() -> Req {
+        Req::HostAdmin.client_only()
+    }
+
+    pub fn get_all() -> Req {
         Req::HostAdmin.client_only()
     }
 

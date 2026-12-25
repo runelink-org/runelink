@@ -4,9 +4,11 @@ use runelink_types::capability::CapabilityDiscovery;
 use crate::error::Result;
 
 pub mod auth;
+pub mod bans;
 pub mod channels;
 pub mod dm_channels;
 pub mod generic;
+pub mod invites;
 pub mod memberships;
 pub mod messages;
 pub mod read_positions;

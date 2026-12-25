@@ -38,9 +38,6 @@ pub enum MemberCommands {
     Get(MemberGetArgs),
     /// Add a user to a server, for host admins. The server and user must be on
     /// the admin's host.
-    // TODO: add `rune server member invite` as the way for users who aren't
-    // host admins to add members, with `--role admin` for server admins. The
-    // host should then limit adding members directly to host admins too.
     Add(MemberAddArgs),
     /// Change a server member's role
     Edit(MemberEditArgs),
@@ -83,9 +80,6 @@ pub struct MemberAddArgs {
     /// The user to add
     #[clap(long, value_name = "NAME@HOST")]
     pub user: String,
-    /// The new member's role
-    #[clap(long, value_enum, default_value = "member")]
-    pub role: RoleArg,
 }
 
 #[derive(clap::Args, Debug)]
@@ -141,7 +135,7 @@ fn member_label(member: &ServerMember, user_names: UserNames) -> String {
 }
 
 /// The server that `args` name, or one the user selects from their servers.
-async fn resolve_server_ref(
+pub(super) async fn resolve_server_ref(
     ctx: &mut CliContext<'_>,
     args: &MemberServerArgs,
 ) -> Result<ServerRef, CliError> {
@@ -163,6 +157,7 @@ async fn resolve_server_ref(
 async fn select_member(
     ctx: &CliContext<'_>,
     api_url: &str,
+    access_token: &str,
     server_ref: &ServerRef,
     excluded: Option<&UserRef>,
 ) -> Result<ServerMember, CliError> {
@@ -170,7 +165,10 @@ async fn select_member(
         return Err(missing_argument("--user"));
     }
     let mut members = requests::memberships::fetch_members_by_server(
-        ctx.client, api_url, server_ref,
+        ctx.client,
+        api_url,
+        access_token,
+        server_ref,
     )
     .await?;
     members.retain(|m| excluded.is_none_or(|e| m.user.as_ref() != *e));
@@ -191,17 +189,24 @@ async fn select_member(
 async fn resolve_member(
     ctx: &CliContext<'_>,
     api_url: &str,
+    access_token: &str,
     server_ref: &ServerRef,
     user_ref: Option<UserRef>,
 ) -> Result<ServerMember, CliError> {
     match user_ref {
         Some(user_ref) => {
             Ok(requests::memberships::fetch_member_by_user_and_server(
-                ctx.client, api_url, server_ref, user_ref,
+                ctx.client,
+                api_url,
+                access_token,
+                server_ref,
+                user_ref,
             )
             .await?)
         }
-        None => select_member(ctx, api_url, server_ref, None).await,
+        None => {
+            select_member(ctx, api_url, access_token, server_ref, None).await
+        }
     }
 }
 
@@ -234,9 +239,11 @@ pub async fn handle_member_commands(
         MemberCommands::List(list_args) => {
             let api_url = ctx.home_api_url().await?;
             let server_ref = resolve_server_ref(ctx, list_args).await?;
+            let access_token = ctx.get_access_token().await?;
             let members = requests::memberships::fetch_members_by_server(
                 ctx.client,
                 &api_url,
+                &access_token,
                 &server_ref,
             )
             .await?;
@@ -260,15 +267,23 @@ pub async fn handle_member_commands(
                 ctx.strict_input,
             )?;
             let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
             let server_ref =
                 resolve_server_ref(ctx, &get_args.member.server).await?;
-            let member =
-                resolve_member(ctx, &api_url, &server_ref, user_ref).await?;
+            let member = resolve_member(
+                ctx,
+                &api_url,
+                &access_token,
+                &server_ref,
+                user_ref,
+            )
+            .await?;
             let server = if get_args.show_server && !ctx.json {
                 Some(
                     requests::servers::fetch_by_id(
                         ctx.client,
                         &api_url,
+                        &access_token,
                         &server_ref,
                     )
                     .await?,
@@ -352,7 +367,7 @@ pub async fn handle_member_commands(
                 &NewServerMembership {
                     user_ref,
                     server_ref: server_ref.clone(),
-                    role: add_args.role.into(),
+                    invite_code: None,
                 },
             )
             .await?;
@@ -381,8 +396,14 @@ pub async fn handle_member_commands(
             let server_ref =
                 resolve_server_ref(ctx, &edit_args.member.server).await?;
             // Fetched for the member's current role
-            let member =
-                resolve_member(ctx, &api_url, &server_ref, user_ref).await?;
+            let member = resolve_member(
+                ctx,
+                &api_url,
+                &access_token,
+                &server_ref,
+                user_ref,
+            )
+            .await?;
             let role = match edit_args.role {
                 Some(role) => role.into(),
                 None => {
@@ -460,6 +481,7 @@ pub async fn handle_member_commands(
                 None => select_member(
                     ctx,
                     &api_url,
+                    &access_token,
                     &server_ref,
                     Some(&account.user_ref),
                 )

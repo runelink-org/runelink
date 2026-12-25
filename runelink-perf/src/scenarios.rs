@@ -7,7 +7,7 @@ use futures_util::future::try_join_all;
 use runelink_types::{
     ClientWsReply, ClientWsRequest, Message, MessagePageCursor,
     MessagePagePosition, MessagePageQuery, MessageUpdate, NewServerMembership,
-    ServerRef, ServerRole, ServerWithChannels, TextChannelRef,
+    ServerRef, ServerWithChannels, TextChannelRef,
 };
 use tokio::time::sleep;
 
@@ -114,7 +114,7 @@ pub async fn measure(
     let new_membership = NewServerMembership {
         user_ref: alice.user_ref.clone(),
         server_ref: peer_server_ref.clone(),
-        role: ServerRole::Member,
+        invite_code: None,
     };
     request!(
         alice,

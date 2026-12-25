@@ -41,6 +41,7 @@ use std::{
 };
 
 use runelink_types::{
+    ban::{ServerBan, ServerBanTarget},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
         ServerChannelUpdate, TextChannelId, TextChannelOwner,
@@ -50,6 +51,7 @@ use runelink_types::{
         DmChannelUpdate, FullDmChannelMembership,
     },
     host::Host,
+    invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     message::{Message, MessageId, MessageUpdate, NewMessage},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
@@ -802,12 +804,14 @@ impl Actors {
         &self,
         new_membership: NewServerMembership,
         remote_user: Option<User>,
+        by_host_admin: bool,
         auth: Authorization,
     ) -> ApiResult<FullServerMembership> {
         let server_id = new_membership.server_ref.id;
         let op = ServerOp::CreateMembership {
             new_membership,
             remote_user,
+            by_host_admin,
         };
         match self.server_op(server_id, op, auth).await? {
             ServerOutput::Membership(membership) => Ok(*membership),
@@ -836,6 +840,81 @@ impl Actors {
         auth: Authorization,
     ) -> ApiResult<()> {
         let op = ServerOp::DeleteMembership(user_ref);
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Done => Ok(()),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn create_invite(
+        &self,
+        server_id: ServerId,
+        new_invite: NewServerInvite,
+        creator: UserRef,
+        auth: Authorization,
+    ) -> ApiResult<ServerInvite> {
+        let op = ServerOp::CreateInvite {
+            new_invite,
+            creator,
+        };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Invite(invite) => Ok(*invite),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn update_invite(
+        &self,
+        server_id: ServerId,
+        invite_code: String,
+        update: ServerInviteUpdate,
+        auth: Authorization,
+    ) -> ApiResult<ServerInvite> {
+        let op = ServerOp::UpdateInvite {
+            invite_code,
+            update,
+        };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Invite(invite) => Ok(*invite),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn revoke_invite(
+        &self,
+        server_id: ServerId,
+        invite_code: String,
+        auth: Authorization,
+    ) -> ApiResult<ServerInvite> {
+        let op = ServerOp::RevokeInvite(invite_code);
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Invite(invite) => Ok(*invite),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Keep a user or host out of a server. Returns the members it removed too.
+    pub async fn create_ban(
+        &self,
+        server_id: ServerId,
+        target: ServerBanTarget,
+        creator: UserRef,
+        auth: Authorization,
+    ) -> ApiResult<(ServerBan, Vec<UserRef>)> {
+        let op = ServerOp::CreateBan { target, creator };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Ban(ban, removed) => Ok((*ban, removed)),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    pub async fn delete_ban(
+        &self,
+        server_id: ServerId,
+        target: ServerBanTarget,
+        auth: Authorization,
+    ) -> ApiResult<()> {
+        let op = ServerOp::DeleteBan(target);
         match self.server_op(server_id, op, auth).await? {
             ServerOutput::Done => Ok(()),
             output => Err(unexpected(output)),
@@ -1269,11 +1348,15 @@ mod tests {
     use runelink_types::{
         capability::{Capability, NegotiatedCapabilities, preferred_version},
         channel::{NewServerChannel, ServerChannelContent, ServerChannelKind},
+        invite::{
+            MULTI_USE_INVITE_LIFETIME, SINGLE_USE_INVITE_LIFETIME, Timestamp,
+        },
         message::MessageIdempotencyKey,
         read_position::{MessagePosition, ReadPosition},
-        server::ServerRole,
+        server::{ServerRole, ServerVisibility},
         ws::ClientWsEnvelope,
     };
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
     use super::*;
     use crate::auth::Requirement;
@@ -1346,6 +1429,19 @@ mod tests {
             pool,
             user_ref,
             updates,
+        }
+    }
+
+    fn new_server(
+        visibility: ServerVisibility,
+        default_channels: bool,
+    ) -> NewServer {
+        NewServer {
+            title: "actors test".into(),
+            description: None,
+            visibility,
+            discoverable: None,
+            default_channels,
         }
     }
 
@@ -1445,11 +1541,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: false,
-                },
+                new_server(ServerVisibility::Public, false),
                 f.user_ref.clone(),
                 Authorization::host(),
             )
@@ -1556,11 +1648,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: true,
-                },
+                new_server(ServerVisibility::Public, true),
                 f.user_ref.clone(),
                 Authorization::host(),
             )
@@ -1677,11 +1765,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: false,
-                },
+                new_server(ServerVisibility::Public, false),
                 f.user_ref.clone(),
                 Authorization::host(),
             )
@@ -1799,11 +1883,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: false,
-                },
+                new_server(ServerVisibility::Public, false),
                 owner.clone(),
                 Authorization::host(),
             )
@@ -1819,17 +1899,13 @@ mod tests {
             .await
             .unwrap();
         let (user_ref, server_ref) = (f.user_ref.clone(), server.to_ref());
-        let join = |role| NewServerMembership {
+        let join = || NewServerMembership {
             user_ref: user_ref.clone(),
             server_ref: server_ref.clone(),
-            role,
+            invite_code: None,
         };
         f.actors
-            .create_membership(
-                join(ServerRole::Member),
-                None,
-                Authorization::host(),
-            )
+            .create_membership(join(), None, false, Authorization::host())
             .await
             .unwrap();
         // Only the channel with a message gets a position.
@@ -1883,11 +1959,7 @@ mod tests {
         // isn't a member doesn't add them.
         let result = f
             .actors
-            .create_membership(
-                join(ServerRole::Member),
-                None,
-                Authorization::host(),
-            )
+            .create_membership(join(), None, false, Authorization::host())
             .await;
         assert!(matches!(result, Err(ApiError::Conflict(_))), "{result:?}");
         assert_eq!(
@@ -1900,6 +1972,367 @@ mod tests {
         let result = update(&outsider, ServerRole::Member).await;
         assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
         assert!(f.received().is_empty());
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        f.cleanup_user(&owner).await;
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn private_servers_take_an_invite_to_join() {
+        let f = fixture().await;
+        let owner = f.other_user("owner").await;
+        let guests = [
+            f.other_user("a").await,
+            f.other_user("b").await,
+            f.other_user("c").await,
+        ];
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Private, false),
+                owner.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        assert!(!server.discoverable);
+        let join = async |user_ref: &UserRef, code: Option<&str>| {
+            let new_membership = NewServerMembership {
+                user_ref: user_ref.clone(),
+                server_ref: server.to_ref(),
+                invite_code: code.map(Into::into),
+            };
+            f.actors
+                .create_membership(
+                    new_membership,
+                    None,
+                    false,
+                    Authorization::host(),
+                )
+                .await
+        };
+        let leave = async |user_ref: &UserRef| {
+            f.actors
+                .delete_membership(
+                    server.id,
+                    user_ref.clone(),
+                    Authorization::host(),
+                )
+                .await
+                .unwrap();
+        };
+        let invite = async |new_invite: NewServerInvite| {
+            f.actors
+                .create_invite(
+                    server.id,
+                    new_invite,
+                    owner.clone(),
+                    Authorization::host(),
+                )
+                .await
+        };
+        let set_expiry = async |code: &str, expires_at| {
+            f.actors
+                .update_invite(
+                    server.id,
+                    code.into(),
+                    ServerInviteUpdate { expires_at },
+                    Authorization::host(),
+                )
+                .await
+        };
+        let refused = |result: ApiResult<FullServerMembership>| {
+            assert!(
+                matches!(result, Err(ApiError::AuthError(_))),
+                "{result:?}"
+            );
+        };
+        let [a, b, c] = &guests;
+        refused(join(a, None).await);
+        refused(join(a, Some("wrong")).await);
+
+        // For one user, once.
+        let for_a = invite(NewServerInvite {
+            user_ref: Some(a.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            for_a.expires_at.unwrap() - for_a.created_at,
+            SINGLE_USE_INVITE_LIFETIME
+        );
+        refused(join(b, Some(&for_a.code)).await);
+        let joined = join(a, Some(&for_a.code)).await.unwrap();
+        assert_eq!(joined.role, ServerRole::Member);
+        leave(a).await;
+        refused(join(a, Some(&for_a.code)).await);
+        assert!(set_expiry(&for_a.code, None).await.is_err());
+
+        // For the first two people, however fast they are.
+        let for_two = invite(NewServerInvite {
+            max_uses: Some(2),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            for_two.expires_at.unwrap() - for_two.created_at,
+            MULTI_USE_INVITE_LIFETIME
+        );
+        let joined =
+            join_all(guests.iter().map(|user| join(user, Some(&for_two.code))))
+                .await;
+        assert_eq!(joined.iter().filter(|result| result.is_ok()).count(), 2);
+        for (user_ref, result) in guests.iter().zip(&joined) {
+            if result.is_ok() {
+                leave(user_ref).await;
+            }
+        }
+
+        // For anyone until it expires, which can be undone, or is revoked,
+        // which can't.
+        let open = invite(NewServerInvite {
+            expires_at: Some(None),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(open.expires_at, None);
+        join(a, Some(&open.code)).await.unwrap();
+        set_expiry(&open.code, Some(open.created_at)).await.unwrap();
+        refused(join(b, Some(&open.code)).await);
+        set_expiry(&open.code, None).await.unwrap();
+        join(b, Some(&open.code)).await.unwrap();
+        // The database can't store or give back these, which are in the years
+        // 10000 and -1 in UTC
+        for expires_at in
+            ["9999-12-31T23:59:59-23:59", "0000-01-01T00:00:00+23:59"]
+        {
+            let expires_at = OffsetDateTime::parse(expires_at, &Rfc3339);
+            let expires_at = expires_at.unwrap();
+            let result = invite(NewServerInvite {
+                expires_at: Some(Some(Timestamp(expires_at))),
+                ..Default::default()
+            });
+            assert!(matches!(result.await, Err(ApiError::BadRequest(_))));
+            let result = set_expiry(&open.code, Some(expires_at)).await;
+            assert!(matches!(result, Err(ApiError::BadRequest(_))));
+        }
+        for _ in 0..2 {
+            f.actors
+                .revoke_invite(
+                    server.id,
+                    open.code.clone(),
+                    Authorization::host(),
+                )
+                .await
+                .unwrap();
+        }
+        refused(join(c, Some(&open.code)).await);
+        assert!(set_expiry(&open.code, None).await.is_err());
+
+        for (user_ref, max_uses) in [(None, Some(0)), (Some(a), Some(2))] {
+            let new_invite = NewServerInvite {
+                user_ref: user_ref.cloned(),
+                max_uses,
+                expires_at: None,
+            };
+            assert!(invite(new_invite).await.is_err());
+        }
+
+        // Everything stays on record.
+        let mut invites = queries::invites::get(&*f.pool, server.id, None)
+            .await
+            .unwrap();
+        invites.reverse();
+        let users = invites.iter().map(|invite| {
+            invite.uses.iter().map(|u| &u.user_ref).collect::<Vec<_>>()
+        });
+        let users: Vec<_> = users.collect();
+        assert_eq!(users[0], [a]);
+        assert_eq!(users[1].len(), 2);
+        assert_eq!(users[2], [a, b]);
+        assert!(
+            invites
+                .iter()
+                .all(|invite| { invite.is_spent() && invite.creator == owner })
+        );
+
+        // Once public, the server takes no invite.
+        let update = ServerUpdate {
+            title: None,
+            description: None,
+            visibility: Some(ServerVisibility::Public),
+            discoverable: None,
+            expected_updated_at: server.updated_at,
+        };
+        let updated = f
+            .actors
+            .update_server(server.id, update, Authorization::host())
+            .await
+            .unwrap();
+        assert!(updated.discoverable);
+        join(c, None).await.unwrap();
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        for user_ref in guests.iter().chain([&owner]) {
+            f.cleanup_user(user_ref).await;
+        }
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn bans_remove_members_and_keep_them_out() {
+        let mut f = fixture().await;
+        let owner = f.other_user("owner").await;
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Public, false),
+                owner.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let join = async |by_host_admin| {
+            let new_membership = NewServerMembership {
+                user_ref: f.user_ref.clone(),
+                server_ref: server.to_ref(),
+                invite_code: None,
+            };
+            f.actors
+                .create_membership(
+                    new_membership,
+                    None,
+                    by_host_admin,
+                    Authorization::host(),
+                )
+                .await
+        };
+        let ban = async |target: &ServerBanTarget| {
+            f.actors
+                .create_ban(
+                    server.id,
+                    target.clone(),
+                    owner.clone(),
+                    Authorization::host(),
+                )
+                .await
+        };
+        let user = ServerBanTarget {
+            host: f.user_ref.host.clone(),
+            user_name: Some(f.user_ref.name.clone()),
+        };
+        join(false).await.unwrap();
+        let (_, removed) = ban(&user).await.unwrap();
+        assert_eq!(removed, [f.user_ref.clone()]);
+        assert!(matches!(ban(&user).await, Err(ApiError::Conflict(_))));
+        for by_host_admin in [false, true] {
+            let result = join(by_host_admin).await;
+            assert!(
+                matches!(result, Err(ApiError::AuthError(_))),
+                "{result:?}"
+            );
+        }
+        // Neither the creator nor their own host.
+        for user_name in [Some(owner.name.clone()), None] {
+            let own = ServerBanTarget {
+                host: owner.host.clone(),
+                user_name,
+            };
+            assert!(ban(&own).await.is_err());
+        }
+        let unnamed = ServerBanTarget {
+            host: Host::parse("banned.example.com").unwrap(),
+            user_name: Some(String::new()),
+        };
+        assert!(matches!(ban(&unnamed).await, Err(ApiError::BadRequest(_))));
+        // Another host's ban doesn't affect this one.
+        let other_host = ServerBanTarget {
+            host: Host::parse("banned.example.com").unwrap(),
+            user_name: None,
+        };
+        ban(&other_host).await.unwrap();
+        let unban = async |target: &ServerBanTarget| {
+            f.actors
+                .delete_ban(server.id, target.clone(), Authorization::host())
+                .await
+        };
+        unban(&user).await.unwrap();
+        assert!(matches!(unban(&user).await, Err(ApiError::NotFound)));
+        join(false).await.unwrap();
+        let bans = queries::bans::get_by_server(&*f.pool, server.id)
+            .await
+            .unwrap();
+        assert_eq!(bans.len(), 1);
+        assert_eq!(bans[0].target, other_host);
+        assert!(matches!(
+            f.received().as_slice(),
+            [
+                ClientWsUpdate::MembershipUpserted(_),
+                ClientWsUpdate::MembershipDeleted { .. },
+                ClientWsUpdate::MembershipUpserted(_),
+            ]
+        ));
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        f.cleanup_user(&owner).await;
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn deleting_a_reply_shows_the_original_only_to_members() {
+        let f = fixture().await;
+        let owner = f.other_user("owner").await;
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Private, false),
+                owner.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let (_, text_channel_id) = f.text_channel(server.id, "general").await;
+        let send = async |reply_to| {
+            let mut message = f.message("message".into());
+            message.reply_to = reply_to;
+            f.actors
+                .create_message(text_channel_id, message, Authorization::host())
+                .await
+                .unwrap()
+        };
+        let original = send(None).await;
+        // The owner is a member, and the author isn't
+        for (user_ref, sees_original) in [(&owner, true), (&f.user_ref, false)]
+        {
+            let reply = send(Some(original.id)).await;
+            let auth = Authorization::for_test_user(
+                user_ref.clone(),
+                Requirement::User(user_ref.clone()),
+            );
+            let deleted = f
+                .actors
+                .delete_message(text_channel_id, reply.id, auth)
+                .await
+                .unwrap();
+            assert!(deleted.content.body().is_none());
+            assert_eq!(deleted.reply_preview.is_some(), sees_original);
+        }
 
         f.actors
             .delete_server(server.id, Authorization::host())
@@ -1958,11 +2391,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: false,
-                },
+                new_server(ServerVisibility::Public, false),
                 f.user_ref.clone(),
                 Authorization::host(),
             )
@@ -2021,11 +2450,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: false,
-                },
+                new_server(ServerVisibility::Public, false),
                 f.user_ref.clone(),
                 Authorization::host(),
             )
@@ -2408,11 +2833,7 @@ mod tests {
         let server = f
             .actors
             .create_server(
-                NewServer {
-                    title: "actors test".into(),
-                    description: None,
-                    default_channels: false,
-                },
+                new_server(ServerVisibility::Public, false),
                 f.user_ref.clone(),
                 Authorization::host(),
             )
