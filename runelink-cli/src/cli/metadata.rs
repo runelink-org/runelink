@@ -12,13 +12,19 @@ pub struct MetadataArgs {
 
 impl MetadataArgs {
     pub fn value(&self) -> Result<Option<Metadata>, CliError> {
-        self.metadata
-            .as_deref()
-            .map(serde_json::from_str::<Option<Metadata>>)
-            .transpose()
-            .map(Option::flatten)
-            .map_err(|e| CliError::InvalidArgument(e.to_string()))
+        read_metadata(self.metadata.as_deref())
     }
+}
+
+/// The metadata that a flag was given, which `parse_metadata` checked.
+pub fn read_metadata(
+    input: Option<&str>,
+) -> Result<Option<Metadata>, CliError> {
+    input
+        .map(serde_json::from_str::<Option<Metadata>>)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(|e| CliError::InvalidArgument(e.to_string()))
 }
 
 #[derive(clap::Args, Debug)]
@@ -42,7 +48,7 @@ impl MetadataEditArgs {
     }
 }
 
-fn parse_metadata(input: &str) -> Result<String, String> {
+pub fn parse_metadata(input: &str) -> Result<String, String> {
     let metadata: Option<Metadata> =
         serde_json::from_str(input).map_err(|e| e.to_string())?;
     if let Some(metadata) = metadata {
