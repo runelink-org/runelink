@@ -64,7 +64,7 @@ async fn fanout_remote_dm_channel_update(
 
 /// Handle a federation websocket update from `sender`, which must own what
 /// the update is about.
-pub(super) async fn handle_federation_update(
+pub(crate) async fn handle_federation_update(
     state: &AppState,
     sender: &Host,
     update: FederationWsUpdate,
@@ -82,6 +82,23 @@ pub(super) async fn handle_federation_update(
             "{sender} cannot send updates about resources on {owner}"
         )));
     }
+    // Held until clients hear about the removal
+    let order = &state.read_position_order;
+    let _removing = match &update {
+        FederationWsUpdate::ThreadDeleted { thread_id, .. } => {
+            Some(order.remove_remote(sender, thread_id.as_uuid()).await)
+        }
+        FederationWsUpdate::ChannelDeleted { channel_id, .. } => {
+            Some(order.remove_remote(sender, channel_id.as_uuid()).await)
+        }
+        FederationWsUpdate::MembershipDeleted { .. }
+        | FederationWsUpdate::ServerDeleted { .. }
+        | FederationWsUpdate::DmMembershipDeleted { .. }
+        | FederationWsUpdate::DmChannelDeleted { .. } => {
+            Some(order.remove().await)
+        }
+        _ => None,
+    };
     match update {
         FederationWsUpdate::MembershipUpserted(membership) => {
             // Only local users' memberships, and the servers they are in, are

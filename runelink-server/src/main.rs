@@ -10,6 +10,7 @@ use crate::{
     config::HostConfig,
     key_manager::KeyManager,
     peer_policy::PeerPolicy,
+    read_position_order::ReadPositionOrder,
     state::AppState,
 };
 
@@ -31,6 +32,7 @@ mod ops;
 mod peer_policy;
 mod presence;
 mod queries;
+mod read_position_order;
 mod state;
 mod ws;
 
@@ -84,11 +86,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config.public_host()
             );
         }
+        let read_position_order = ReadPositionOrder::new();
         let actors = Actors::new(ActorCtx::new(
             db_pool.clone(),
             config.clone(),
             client_ws_manager.clone(),
             federation_ws_manager.clone(),
+            read_position_order.clone(),
         ));
         let app_state = AppState {
             config: config.clone(),
@@ -109,6 +113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
             actors,
             presence,
+            read_position_order,
         };
         app_state.federation_ws_manager.set_state(app_state.clone());
         tokio::spawn(presence::run(app_state.clone(), presence_events));

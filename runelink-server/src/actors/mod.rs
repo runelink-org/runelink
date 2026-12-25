@@ -24,8 +24,8 @@
 //! actors to remove a deleted user's memberships first. Owner actors never
 //! wait on user actors.
 //!
-//! Lock order: the registry, then an owner's state. An actor never takes the
-//! registry while it holds its owner's state.
+//! Lock order: the registry, then an owner's state, then the read position
+//! order. An actor never takes the registry while it holds its owner's state.
 //!
 //! Actors serialize changes within one process only, and no database locks
 //! back them up, so only one process may serve a database at a time.
@@ -71,6 +71,7 @@ use crate::{
     db::{self, DbPool},
     error::{ApiError, ApiResult},
     queries,
+    read_position_order::ReadPositionOrder,
     ws::{ClientWsManager, FederationWsManager},
 };
 
@@ -89,6 +90,7 @@ pub struct ActorCtx {
     config: Arc<HostConfig>,
     client_ws_manager: ClientWsManager,
     federation_ws_manager: FederationWsManager,
+    read_position_order: ReadPositionOrder,
 }
 
 impl ActorCtx {
@@ -97,12 +99,14 @@ impl ActorCtx {
         config: Arc<HostConfig>,
         client_ws_manager: ClientWsManager,
         federation_ws_manager: FederationWsManager,
+        read_position_order: ReadPositionOrder,
     ) -> Self {
         Self {
             db_pool,
             config,
             client_ws_manager,
             federation_ws_manager,
+            read_position_order,
         }
     }
 
@@ -292,6 +296,15 @@ enum Change {
     Delete,
 }
 
+impl Change {
+    fn removes_read_positions(&self) -> bool {
+        matches!(
+            self,
+            Self::RemoveMember(_) | Self::RemoveTextChannel(_) | Self::Delete
+        )
+    }
+}
+
 /// The result of an operation, applied once its transaction commits.
 struct Outcome<Output> {
     output: Output,
@@ -472,6 +485,8 @@ async fn run_owner<A: OwnerActor>(
                 // Members who leave still hear about it, and new ones hear
                 // about joining.
                 let mut targets = state.targets(&ctx.config);
+                let removes_read_positions =
+                    changes.iter().any(Change::removes_read_positions);
                 for change in changes {
                     match change {
                         Change::AddMember(user, role) => {
@@ -505,6 +520,12 @@ async fn run_owner<A: OwnerActor>(
                         Change::Delete => stop = true,
                     }
                 }
+                // Positions written before the commit are announced first
+                let _removing = if removes_read_positions {
+                    Some(ctx.read_position_order.remove().await)
+                } else {
+                    None
+                };
                 ctx.fanout(&targets, updates).await;
                 for (user_ref, update) in user_updates {
                     let mut targets = Targets::default();
@@ -1280,6 +1301,7 @@ mod tests {
             Arc::new(config),
             clients,
             FederationWsManager::new(),
+            ReadPositionOrder::new(),
         ));
         Fixture {
             actors,

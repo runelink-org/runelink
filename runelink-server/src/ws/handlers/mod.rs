@@ -2,6 +2,9 @@ mod client;
 mod federation;
 mod shared;
 
+#[cfg(test)]
+pub(crate) use federation::handle_federation_update;
+
 use std::sync::Arc;
 
 use runelink_types::{

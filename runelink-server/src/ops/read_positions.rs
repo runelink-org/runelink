@@ -25,6 +25,7 @@ use crate::{
     config::Locality,
     error::{ApiError, ApiResult},
     queries::{self, read_positions::PositionWrite},
+    read_position_order::RemoteDeletions,
     state::AppState,
 };
 
@@ -367,7 +368,9 @@ pub async fn mark(
     message_ref: &MessageRef,
 ) -> ApiResult<ReadPosition> {
     let user_ref = reader(session)?;
+    let deletions = state.read_position_order.watch_deletions();
     let located = locate(state, session, message_ref).await?;
+    let _writing = state.read_position_order.write(deletions, &located).await?;
     let text_channel_ref = &located.read_position.text_channel_ref;
     let message = located
         .read_position
@@ -553,7 +556,9 @@ async fn write(
     write: PositionWrite,
 ) -> ApiResult<Option<ReadPosition>> {
     let user_ref = reader(session)?;
+    let deletions = state.read_position_order.watch_deletions();
     let located = locate(state, session, message_ref).await?;
+    let _writing = state.read_position_order.write(deletions, &located).await?;
     if let Some(moved) = upsert(state, user_ref, &located, write).await? {
         notify(state, user_ref, vec![moved.clone()]).await;
         return Ok(Some(moved));
@@ -704,17 +709,20 @@ pub async fn store_seeded(
 
 /// Join the session user to a thread at `position`, its latest message, if it
 /// has any, and tell their clients. Joining a thread they are in already
-/// changes nothing.
+/// changes nothing. `deletions` started before asking the thread's host about
+/// it.
 pub async fn join(
     state: &AppState,
     session: &Session,
     position: &OwnedReadPosition,
+    deletions: RemoteDeletions,
 ) -> ApiResult<()> {
     let user_ref = reader(session)?;
     let host = &position.read_position.text_channel_ref.host;
     if let Locality::Remote(host) = state.config.locality(host) {
         check_owned(host, position)?;
     }
+    let _writing = state.read_position_order.write(deletions, position).await?;
     if let Some(position) =
         upsert(state, user_ref, position, PositionWrite::Join).await?
     {
@@ -733,6 +741,7 @@ pub async fn leave(
     thread_ref: &ServerThreadRef,
 ) -> ApiResult<()> {
     let user_ref = reader(session)?;
+    let _removing = state.read_position_order.remove().await;
     let left = queries::read_positions::delete_by_thread(
         &*state.db_pool,
         state.config.public_host(),
@@ -853,7 +862,29 @@ pub mod auth {
 
 #[cfg(test)]
 mod tests {
+    use runelink_types::{
+        auth::ClientAccessClaims,
+        capability::{Capability, preferred_version},
+        channel::{
+            NewServerChannel, ServerChannelContent, ServerChannelKind,
+            ServerChannelRef, TextChannelOwner,
+        },
+        message::NewMessage,
+        server::{
+            FullServerMembership, NewServer, Server, ServerId, ServerRole,
+        },
+        thread::NewServerThread,
+        ws::{ClientWsEnvelope, FederationWsUpdate},
+    };
+    use tokio::{sync::mpsc, task::JoinHandle};
+
     use super::*;
+    use crate::{
+        auth::{Authorization, Principal, Requirement, authorize},
+        bearer_auth::ClientAuth,
+        ops::threads,
+        ws::handle_federation_update,
+    };
 
     #[test]
     fn peers_summaries_take_the_threads_this_host_stored() {
@@ -886,5 +917,372 @@ mod tests {
         // A text channel without a thread position here isn't a thread's.
         assert!(!attribute(&mut summary(Some(joined)), &threads));
         assert!(attribute(&mut summary(None), &threads));
+    }
+
+    /// A host with a user connected as a client, and what their client hears
+    /// about read positions, threads, and memberships.
+    struct Fixture {
+        state: AppState,
+        session: Session,
+        user_ref: UserRef,
+        updates: mpsc::UnboundedReceiver<ClientWsEnvelope>,
+    }
+
+    impl Fixture {
+        /// The host stores what it does, so this names its user uniquely.
+        async fn new() -> Self {
+            let state = AppState::for_test(
+                std::env::var("DATABASE_URL")
+                    .expect("Set DATABASE_URL to a migrated test database"),
+            )
+            .await;
+            let user_ref = UserRef::new(
+                format!("positions-test-{}", ServerId::new().as_uuid()),
+                state.config.public_host().clone(),
+            );
+            sqlx::query(
+                "INSERT INTO users (name, host, role) VALUES ($1, $2, 'user')",
+            )
+            .bind(&user_ref.name)
+            .bind(&user_ref.host)
+            .execute(&*state.db_pool)
+            .await
+            .unwrap();
+            let claims = ClientAccessClaims::new(
+                &user_ref,
+                "test".into(),
+                state.config.api_url(),
+                "openid".into(),
+                time::Duration::minutes(5),
+            );
+            let session = authorize(
+                &state,
+                Principal::Client(ClientAuth { claims }),
+                Requirement::Client,
+            )
+            .await
+            .unwrap();
+            let (sender, updates) = mpsc::unbounded_channel();
+            let capabilities = [
+                Capability::MembershipsEvents,
+                Capability::ReadPositionsEvents,
+                Capability::ThreadsEvents,
+            ]
+            .into_iter()
+            .map(|capability| {
+                let version = preferred_version(
+                    crate::capabilities::client_websocket,
+                    &capability,
+                );
+                (capability, version.unwrap())
+            })
+            .collect();
+            let conn_id = state
+                .client_ws_manager
+                .register_connection(sender, capabilities)
+                .await;
+            state
+                .client_ws_manager
+                .authenticate_connection(conn_id, user_ref.clone())
+                .await;
+            Self {
+                state,
+                session,
+                user_ref,
+                updates,
+            }
+        }
+
+        fn received(&mut self) -> Vec<ClientWsUpdate> {
+            std::iter::from_fn(|| self.updates.try_recv().ok())
+                .filter_map(|envelope| match envelope {
+                    ClientWsEnvelope::Update { update, .. } => Some(update),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        async fn position(
+            &self,
+            text_channel_ref: &TextChannelRef,
+        ) -> Option<ReadPosition> {
+            queries::read_positions::get(
+                &*self.state.db_pool,
+                self.state.config.public_host(),
+                &self.user_ref,
+                text_channel_ref,
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn delete_user(&self) {
+            sqlx::query("DELETE FROM users WHERE name = $1 AND host = $2")
+                .bind(&self.user_ref.name)
+                .bind(&self.user_ref.host)
+                .execute(&*self.state.db_pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Asserts that `operation` waits, and returns it to finish later.
+    async fn waits<T: Send + 'static>(
+        operation: impl Future<Output = T> + Send + 'static,
+    ) -> JoinHandle<T> {
+        let mut operation = tokio::spawn(operation);
+        let wait = std::time::Duration::from_millis(200);
+        assert!(tokio::time::timeout(wait, &mut operation).await.is_err());
+        operation
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn clients_hear_of_positions_before_their_removal() {
+        let mut f = Fixture::new().await;
+        let (state, session) = (f.state.clone(), f.session.clone());
+        let actors = &state.actors;
+        let new_server = NewServer {
+            title: "positions test".into(),
+            description: None,
+            default_channels: false,
+        };
+        let server = actors
+            .create_server(
+                new_server,
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let new_channel = NewServerChannel {
+            kind: ServerChannelKind::Text,
+            title: "test".into(),
+            description: None,
+            metadata: None,
+            parent_channel_id: None,
+        };
+        let channel = actors
+            .create_channel(server.id, new_channel, Authorization::host())
+            .await
+            .unwrap();
+        let ServerChannelContent::Text { text_channel_id } = channel.content
+        else {
+            panic!("expected a text channel");
+        };
+        let new_message = NewMessage {
+            author: f.user_ref.clone(),
+            body: "test".into(),
+            reply_to: None,
+            metadata: None,
+            idempotency_key: None,
+        };
+        let send = async |text_channel_id| {
+            actors
+                .create_message(
+                    text_channel_id,
+                    new_message.clone(),
+                    Authorization::host(),
+                )
+                .await
+                .unwrap()
+        };
+        let new_thread = NewServerThread {
+            starter_message_id: Some(send(text_channel_id).await.id),
+            starter_message: None,
+            title: None,
+            first_message: None,
+            metadata: None,
+        };
+        let thread = threads::create(
+            &state,
+            &session,
+            &ServerChannelRef::new(server.host.clone(), channel.id),
+            &new_thread,
+        )
+        .await
+        .unwrap()
+        .thread;
+        let thread_ref = thread.to_ref();
+        let text_channel_ref = thread.text_channel_ref();
+        let first = send(thread.text_channel_id).await.to_ref();
+        let second = send(thread.text_channel_id).await.to_ref();
+        f.received();
+
+        // While something is being removed, no position changes.
+        let removing = state.read_position_order.remove().await;
+        let setting = waits({
+            let (state, session) = (state.clone(), session.clone());
+            async move { set(&state, &session, &first).await }
+        })
+        .await;
+        let marking = waits({
+            let (state, session) = (state.clone(), session.clone());
+            let second = second.clone();
+            async move { mark(&state, &session, &second).await }
+        })
+        .await;
+        assert_eq!(f.position(&text_channel_ref).await.unwrap().message, None);
+        assert_eq!(f.received(), vec![]);
+        drop(removing);
+        setting.await.unwrap().unwrap();
+        marking.await.unwrap().unwrap();
+        assert_eq!(f.received().len(), 2);
+
+        // While a position is written and announced, nobody leaves, and
+        // nobody hears that the thread is gone.
+        let located = queries::read_positions::locate(
+            &*state.db_pool,
+            &second.host,
+            second.id,
+        )
+        .await
+        .unwrap();
+        let write = async || {
+            let order = &state.read_position_order;
+            order
+                .write(order.watch_deletions(), &located)
+                .await
+                .unwrap()
+        };
+        let writing = write().await;
+        let leaving = waits({
+            let (state, session) = (state.clone(), session.clone());
+            let thread_ref = thread_ref.clone();
+            async move { leave(&state, &session, &thread_ref).await }
+        })
+        .await;
+        assert!(f.position(&text_channel_ref).await.is_some());
+        assert_eq!(f.received(), vec![]);
+        drop(writing);
+        leaving.await.unwrap().unwrap();
+        assert_eq!(
+            f.received(),
+            vec![ClientWsUpdate::ReadPositionsDeleted {
+                text_channel_refs: vec![text_channel_ref],
+            }]
+        );
+        let writing = write().await;
+        let deleting = waits({
+            let actors = actors.clone();
+            async move {
+                actors
+                    .delete_thread(server.id, thread.id, Authorization::host())
+                    .await
+            }
+        })
+        .await;
+        assert_eq!(f.received(), vec![]);
+        drop(writing);
+        deleting.await.unwrap().unwrap();
+        assert!(matches!(
+            f.received().as_slice(),
+            [ClientWsUpdate::ThreadDeleted { .. }]
+        ));
+
+        actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        f.delete_user().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn positions_dont_start_in_threads_their_host_just_deleted() {
+        let mut f = Fixture::new().await;
+        let state = f.state.clone();
+        let peer = Host::parse("positions-test.example").unwrap();
+        let handle = async |update| {
+            handle_federation_update(&state, &peer, update)
+                .await
+                .unwrap();
+        };
+        let now = crate::db::now();
+        let server = Server {
+            id: ServerId::new(),
+            host: peer.clone(),
+            title: "positions test".into(),
+            description: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let server_ref = server.to_ref();
+        let user =
+            queries::users::get_by_ref(&*state.db_pool, f.user_ref.clone())
+                .await
+                .unwrap();
+        handle(FederationWsUpdate::MembershipUpserted(
+            FullServerMembership {
+                server,
+                user,
+                role: ServerRole::Member,
+                joined_at: now,
+                updated_at: now,
+                synced_at: None,
+            },
+        ))
+        .await;
+        f.received();
+
+        let position = || OwnedReadPosition {
+            owner: TextChannelOwner::Server(server_ref.id),
+            channel_id: Some(ServerChannelId::new()),
+            thread_id: Some(ServerThreadId::new()),
+            read_position: ReadPosition::new(
+                TextChannelRef::new(peer.clone(), TextChannelId::new()),
+                None,
+            ),
+        };
+        // The peer describes the threads, and then the updates that delete
+        // the first and the channel of the second are handled before their
+        // joins continue. The third is in another channel.
+        let [deleted, in_deleted_channel, other] =
+            [position(), position(), position()];
+        let [first, second, third] =
+            [(); 3].map(|()| state.read_position_order.watch_deletions());
+        handle(FederationWsUpdate::ThreadDeleted {
+            server_ref: server_ref.clone(),
+            channel_id: deleted.channel_id.unwrap(),
+            thread_id: deleted.thread_id.unwrap(),
+            text_channel_id: deleted.read_position.text_channel_ref.id,
+        })
+        .await;
+        handle(FederationWsUpdate::ChannelDeleted {
+            server_ref: server_ref.clone(),
+            channel_id: in_deleted_channel.channel_id.unwrap(),
+        })
+        .await;
+        f.received();
+        for (position, deletions) in
+            [(&deleted, first), (&in_deleted_channel, second)]
+        {
+            let joined = join(&state, &f.session, position, deletions).await;
+            assert!(matches!(joined, Err(ApiError::NotFound)), "{joined:?}");
+            let text_channel_ref = &position.read_position.text_channel_ref;
+            assert_eq!(f.position(text_channel_ref).await, None);
+        }
+        assert_eq!(f.received(), vec![]);
+        join(&state, &f.session, &other, third).await.unwrap();
+        assert_eq!(
+            f.received(),
+            vec![ClientWsUpdate::ReadPositionsUpdated(vec![
+                other.read_position.clone()
+            ])]
+        );
+
+        // Its deletion still drops a position that started before it.
+        handle(FederationWsUpdate::ThreadDeleted {
+            server_ref: server_ref.clone(),
+            channel_id: other.channel_id.unwrap(),
+            thread_id: other.thread_id.unwrap(),
+            text_channel_id: other.read_position.text_channel_ref.id,
+        })
+        .await;
+        let text_channel_ref = &other.read_position.text_channel_ref;
+        assert_eq!(f.position(text_channel_ref).await, None);
+
+        handle(FederationWsUpdate::ServerDeleted { server_ref }).await;
+        f.delete_user().await;
     }
 }

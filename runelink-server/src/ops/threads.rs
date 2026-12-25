@@ -50,12 +50,15 @@ fn thread_position(
 /// a retry with the idempotency key of a message sent with it gets the thread
 /// and joins it. Without such a key, a retry can't get the thread, so the
 /// failure is only logged. A retry also joins a creator who left meanwhile.
+/// If the thread, or the creator's membership, is gone already, there is
+/// nothing to join.
 pub async fn create(
     state: &AppState,
     session: &Session,
     channel_ref: &ServerChannelRef,
     new_thread: &NewServerThread,
 ) -> ApiResult<CreatedServerThread> {
+    let deletions = state.read_position_order.watch_deletions();
     let created = start(state, session, channel_ref, new_thread).await?;
     if state.config.locality(&user(session)?.host).is_local() {
         let message =
@@ -72,7 +75,8 @@ pub async fn create(
             .iter()
             .chain(&new_thread.starter_message)
             .any(|message| message.idempotency_key.is_some());
-        match read_positions::join(state, session, &position).await {
+        match read_positions::join(state, session, &position, deletions).await {
+            Err(ApiError::NotFound) => {}
             Err(error) if !retryable => log::warn!(
                 "Failed to join the creator to thread {}: {error}",
                 created.thread.id
@@ -333,11 +337,13 @@ pub async fn join(
     session: &Session,
     thread_ref: &ServerThreadRef,
 ) -> ApiResult<()> {
+    let deletions = state.read_position_order.watch_deletions();
     let thread = get_by_id(state, session, thread_ref).await?;
     read_positions::join(
         state,
         session,
         &thread_position(&thread, thread.latest_message),
+        deletions,
     )
     .await
 }
