@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -15,10 +17,20 @@ pub struct Document {
 }
 
 /// Replaces a document's text, unless it changed since `expected_updated_at`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentUpdate {
     #[serde(with = "time::serde::rfc3339")]
     pub expected_updated_at: OffsetDateTime,
     pub body: String,
+}
+
+/// Leaves out the text, since hosts log requests, and it can be long or have
+/// secrets that the owning host takes out.
+impl fmt::Debug for DocumentUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DocumentUpdate")
+            .field("expected_updated_at", &self.expected_updated_at)
+            .finish_non_exhaustive()
+    }
 }
