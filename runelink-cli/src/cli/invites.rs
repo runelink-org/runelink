@@ -39,7 +39,7 @@ pub enum InviteCommands {
 pub struct InviteCreateArgs {
     #[clap(flatten)]
     pub server: MemberServerArgs,
-    /// Only let this user join, once
+    /// Only let this user join, once. They must have an account already
     #[clap(long, value_name = "NAME@HOST", conflicts_with = "max_uses")]
     pub user: Option<String>,
     /// How many people can join (default: any number)

@@ -4,11 +4,16 @@ use runelink_types::{
     ws::{FederationWsReply, FederationWsRequest},
 };
 
-use super::federation;
+use super::{federation, users};
 use crate::{
-    auth::Session, config::Locality, error::ApiResult, queries, state::AppState,
+    auth::Session,
+    config::Locality,
+    error::{ApiError, ApiResult},
+    queries,
+    state::AppState,
 };
 
+/// Create an invite. If it is for a user, they must exist.
 pub async fn create(
     state: &AppState,
     session: &Session,
@@ -17,6 +22,16 @@ pub async fn create(
 ) -> ApiResult<ServerInvite> {
     match state.config.locality(&server_ref.host) {
         Locality::Local => {
+            if let Some(user_ref) = &new_invite.user_ref {
+                users::get_by_ref(state, user_ref.clone()).await.map_err(
+                    |error| match error {
+                        ApiError::NotFound => ApiError::BadRequest(format!(
+                            "{user_ref} doesn't exist"
+                        )),
+                        error => error,
+                    },
+                )?;
+            }
             state
                 .actors
                 .create_invite(
