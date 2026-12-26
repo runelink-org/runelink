@@ -8,7 +8,7 @@ use runelink_types::{
     capability::{Capability, CapabilityVersion, preferred_version},
     host::Host,
     ids::RequestId,
-    user::UserRef,
+    user::UserAccount,
     ws::{
         ClientWsEnvelope, ClientWsRequest, FederationWsEnvelope,
         FederationWsRequest, FederationWsUpdate, WsError,
@@ -20,6 +20,7 @@ use crate::{
     admission,
     capabilities::{client_websocket, federation_websocket},
     ids::ConnId,
+    ops,
     state::AppState,
 };
 
@@ -197,7 +198,7 @@ pub async fn handle_federation_message(
     match message {
         FederationWsEnvelope::Request {
             request_id,
-            delegated_user_ref,
+            delegated_user,
             request,
             ..
         } => {
@@ -208,7 +209,7 @@ pub async fn handle_federation_message(
                     conn_id,
                     &sender,
                     request_id,
-                    delegated_user_ref,
+                    delegated_user,
                     request,
                 )
                 .await;
@@ -289,7 +290,7 @@ async fn handle_federation_request(
     conn_id: ConnId,
     sender: &Host,
     request_id: RequestId,
-    delegated_user_ref: Option<UserRef>,
+    delegated_user: Option<UserAccount>,
     request: FederationWsRequest,
 ) {
     let capability = request.capability();
@@ -330,12 +331,21 @@ async fn handle_federation_request(
             .await;
         return;
     }
-    let result = federation::handle_federation_request(
-        state,
-        conn_id,
-        delegated_user_ref,
-        request,
-    )
+    let result = async {
+        // Peers acting for another host's user are refused when authorized
+        if let Some(account) = &delegated_user
+            && account.user_ref.host == *sender
+        {
+            ops::users::forget_other_account(state, account).await?;
+        }
+        federation::handle_federation_request(
+            state,
+            conn_id,
+            delegated_user.map(|account| account.user_ref),
+            request,
+        )
+        .await
+    }
     .await;
     match result {
         Ok(reply) => {

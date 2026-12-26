@@ -1,12 +1,12 @@
 use runelink_client::validation::validate_username;
 use runelink_types::{
-    user::{NewUser, User, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
     ws::{FederationWsReply, FederationWsRequest},
 };
 
 use super::federation;
 use crate::{
-    auth::Session,
+    auth::{Authorization, Session},
     error::{ApiError, ApiResult},
     queries,
     state::AppState,
@@ -68,8 +68,33 @@ pub async fn get_by_ref(
                 "{host} returned another user than {user_ref}"
             )));
         }
+        forget_other_account(state, &user.clone().into()).await?;
         Ok(user)
     }
+}
+
+/// Delete what this host holds for a remote user, as when it is told of their
+/// deletion, unless it is of `account`, which their home host says is the
+/// current one. Someone else may have taken the name without this host hearing
+/// of the deletion, so this comes before anything that trusts the stored
+/// memberships. Both dates are the home host's, so they compare exactly.
+pub async fn forget_other_account(
+    state: &AppState,
+    account: &UserAccount,
+) -> ApiResult<()> {
+    let user_ref = &account.user_ref;
+    let stored =
+        queries::users::find_by_ref(&*state.db_pool, user_ref.clone()).await?;
+    if let Some(stored) = stored
+        && stored.created_at != account.created_at
+    {
+        state
+            .actors
+            .delete_remote_user(stored.into(), Authorization::host())
+            .await?;
+        state.presence.left(user_ref.clone());
+    }
+    Ok(())
 }
 
 /// Change a user, which only they can do, on their home host.
@@ -99,27 +124,6 @@ pub async fn delete_home_user(
     state
         .actors
         .delete_home_user(user_ref.clone(), session.authorization())
-        .await
-}
-
-/// Delete the record of the remote user a peer acts for, which only their
-/// home host can do (see `FederationAuth::new`).
-pub async fn delete_remote_user_record(
-    state: &AppState,
-    session: &Session,
-) -> ApiResult<()> {
-    let user_ref = session.user_ref.as_ref().ok_or_else(|| {
-        ApiError::AuthError("A delegated user is required".into())
-    })?;
-    if state.config.locality(&user_ref.host).is_local() {
-        return Err(ApiError::BadRequest(
-            "Cannot delete local users via federation".into(),
-        ));
-    }
-
-    state
-        .actors
-        .delete_remote_user(user_ref.clone(), session.authorization())
         .await
 }
 
@@ -155,13 +159,5 @@ pub mod auth {
 
     pub fn delete(user_ref: UserRef) -> Req {
         Req::User(user_ref).or_admin().client_only()
-    }
-
-    pub mod federated {
-        use super::*;
-
-        pub fn delete(user_ref: UserRef) -> Req {
-            Req::FederatedUser(user_ref).federated_only()
-        }
     }
 }

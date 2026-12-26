@@ -1,10 +1,12 @@
 use log::debug;
 use runelink_types::{
     channel::TextChannelOwner,
-    dm_channel::{DmChannelRef, NewDmChannelMembership},
+    dm_channel::{
+        DmChannelRef, FullDmChannelMembership, NewDmChannelMembership,
+    },
     host::Host,
     presence::OwnedChannelTyping,
-    server::ServerRef,
+    server::{FullServerMembership, ServerRef},
     user::UserRef,
     ws::{
         ClientWsUpdate, FederationWsConnectionState, FederationWsReply,
@@ -82,6 +84,27 @@ pub(super) async fn handle_federation_update(
         return Err(ApiError::AuthError(format!(
             "{sender} cannot send updates about resources on {owner}"
         )));
+    }
+    // A peer that didn't hear of a deletion may still have the memberships of
+    // an earlier account with a local user's name, which aren't theirs.
+    if let FederationWsUpdate::MembershipUpserted(FullServerMembership {
+        user,
+        ..
+    })
+    | FederationWsUpdate::DmMembershipUpserted(FullDmChannelMembership {
+        user,
+        ..
+    }) = &update
+        && state.config.locality(&user.host).is_local()
+        && queries::users::find_by_ref(&*state.db_pool, user.as_ref())
+            .await?
+            .is_none_or(|current| current.created_at != user.created_at)
+    {
+        log::warn!(
+            "Ignored a membership from {sender} of an account that {} no longer names",
+            user.as_ref(),
+        );
+        return Ok(());
     }
     match update {
         FederationWsUpdate::MembershipUpserted(membership) => {
@@ -374,19 +397,21 @@ pub(super) async fn handle_federation_update(
         }
 
         FederationWsUpdate::RemoteUserUpserted(user) => {
+            ops::users::forget_other_account(state, &user.clone().into())
+                .await?;
             state
                 .actors
                 .upsert_remote_user(user, Authorization::host())
                 .await?;
         }
 
-        FederationWsUpdate::RemoteUserDeleted { user_ref } => {
+        FederationWsUpdate::RemoteUserDeleted(account) => {
             // Removes the record and its memberships, then tells clients.
             state
                 .actors
-                .delete_remote_user(user_ref.clone(), Authorization::host())
+                .delete_remote_user(account.clone(), Authorization::host())
                 .await?;
-            state.presence.left(user_ref);
+            state.presence.left(account.user_ref);
         }
 
         FederationWsUpdate::PresenceStatusUpdated(status) => {
@@ -455,19 +480,6 @@ pub(super) async fn handle_federation_request(
             }
             let user = ops::users::get_by_ref(state, user_ref).await?;
             Ok(FederationWsReply::UsersGetByRef(user))
-        }
-
-        FederationWsRequest::UsersDelete { user_ref } => {
-            let session = authorize_federation(
-                state,
-                conn_id,
-                Some(user_ref.clone()),
-                ops::users::auth::federated::delete(user_ref.clone()),
-            )
-            .await?;
-            ops::users::delete_remote_user_record(state, &session).await?;
-            state.presence.left(user_ref);
-            Ok(FederationWsReply::UsersDelete)
         }
 
         FederationWsRequest::MembershipsCreate { new_membership } => {

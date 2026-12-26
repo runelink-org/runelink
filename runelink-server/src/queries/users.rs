@@ -1,30 +1,44 @@
 use runelink_types::{
-    Host, NewUser, User, UserRef, UserRole, user::UserUpdate,
+    Host, NewUser, User, UserRef, UserRole,
+    user::{UserAccount, UserUpdate},
 };
 use sqlx::{PgConnection, PgExecutor};
-use time::Duration;
 use unicode_properties::{
     GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory,
 };
 
 use crate::{
+    auth_service::NAME_REUSE_DELAY,
     db::DbPool,
     error::{ApiError, ApiResult},
 };
 
-/// Insert a new user, unless the name was deleted less than `reuse_delay` ago.
+/// Insert a new user, unless the name was deleted less than
+/// [`NAME_REUSE_DELAY`] ago.
 pub async fn insert(
     conn: &mut PgConnection,
     new_user: &NewUser,
-    reuse_delay: Duration,
 ) -> ApiResult<User> {
-    lock_unless_recently_deleted(
-        conn,
-        &new_user.name,
-        &new_user.host,
-        reuse_delay,
+    lock_user_name(conn, &new_user.name, &new_user.host).await?;
+    let recently_deleted = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM deleted_users
+            WHERE name = $1 AND host = $2
+                AND deleted_at > NOW() - make_interval(secs => $3)
+        ) AS "exists!";
+        "#,
+        new_user.name,
+        new_user.host.as_str(),
+        NAME_REUSE_DELAY.as_seconds_f64(),
     )
+    .fetch_one(&mut *conn)
     .await?;
+    if recently_deleted {
+        return Err(ApiError::Conflict(
+            "This name was recently deleted; try again later".into(),
+        ));
+    }
     let user = sqlx::query_as!(
         User,
         r#"
@@ -48,37 +62,6 @@ pub async fn insert(
     Ok(user)
 }
 
-/// Take the name lock (see [`lock_user_name`]), failing if the name was deleted
-/// less than `reuse_delay` ago.
-async fn lock_unless_recently_deleted(
-    conn: &mut PgConnection,
-    name: &str,
-    host: &Host,
-    reuse_delay: Duration,
-) -> ApiResult<()> {
-    lock_user_name(conn, name, host).await?;
-    let recently_deleted = sqlx::query_scalar!(
-        r#"
-        SELECT EXISTS (
-            SELECT 1 FROM deleted_users
-            WHERE name = $1 AND host = $2
-                AND deleted_at > NOW() - make_interval(secs => $3)
-        ) AS "exists!";
-        "#,
-        name,
-        host.as_str(),
-        reuse_delay.as_seconds_f64(),
-    )
-    .fetch_one(conn)
-    .await?;
-    if recently_deleted {
-        return Err(ApiError::Conflict(
-            "This name was recently deleted; try again later".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// Serializes creating and deleting a user name until the transaction ends,
 /// so a signup cannot miss a deletion's reservation that commits meanwhile.
 async fn lock_user_name(
@@ -93,22 +76,35 @@ async fn lock_user_name(
     Ok(())
 }
 
-/// Store a remote user's record, unless a newer one is stored or it was
-/// deleted less than `reuse_delay` ago, so that a request still in flight
-/// cannot bring back what it fetched before that. Returns the record if it
-/// was stored, without a display name this host would refuse.
+/// Store a remote user's record, unless a newer one is stored or their account
+/// was deleted less than [`NAME_REUSE_DELAY`] ago, so that a request still in
+/// flight cannot bring back what it fetched before that. A record of another
+/// account with the name is never replaced, since its memberships would become
+/// this one's (see `ops::users::forget_other_account`). Returns the record if
+/// it was stored, without a display name this host would refuse.
 pub async fn upsert_remote(
     conn: &mut PgConnection,
     remote_user: &User,
-    reuse_delay: Duration,
 ) -> ApiResult<Option<User>> {
-    lock_unless_recently_deleted(
-        conn,
-        &remote_user.name,
-        &remote_user.host,
-        reuse_delay,
+    lock_user_name(conn, &remote_user.name, &remote_user.host).await?;
+    let is_deleted = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM deleted_users
+            WHERE name = $1 AND host = $2 AND created_at = $3
+                AND deleted_at > NOW() - make_interval(secs => $4)
+        ) AS "exists!";
+        "#,
+        remote_user.name,
+        remote_user.host.as_str(),
+        remote_user.created_at,
+        NAME_REUSE_DELAY.as_seconds_f64(),
     )
+    .fetch_one(&mut *conn)
     .await?;
+    if is_deleted {
+        return Err(ApiError::Conflict("The user was deleted".into()));
+    }
     let display_name = remote_user
         .display_name
         .as_deref()
@@ -123,10 +119,10 @@ pub async fn upsert_remote(
         ON CONFLICT (name, host) DO UPDATE SET
             display_name = EXCLUDED.display_name,
             role = EXCLUDED.role,
-            created_at = EXCLUDED.created_at,
             updated_at = EXCLUDED.updated_at,
             synced_at = EXCLUDED.synced_at
         WHERE users.updated_at <= EXCLUDED.updated_at
+            AND users.created_at = EXCLUDED.created_at
         RETURNING
             name,
             host AS "host: Host",
@@ -300,15 +296,10 @@ pub async fn get_by_ref(
     Ok(user)
 }
 
-/// Delete a user and record the deletion, which blocks reusing a home user's
-/// name, or recreating a remote user's record, for `reuse_delay`. Records past
-/// that delay are removed along the way. Fails with `NotFound` if the user
-/// does not exist.
-pub async fn delete(
-    pool: &DbPool,
-    user_ref: UserRef,
-    reuse_delay: Duration,
-) -> ApiResult<()> {
+/// Delete an account and record the deletion, which blocks reusing a home
+/// user's name, or recreating a remote user's record, for [`NAME_REUSE_DELAY`].
+/// Records past that delay are removed along the way.
+pub async fn delete(pool: &DbPool, account: &UserAccount) -> ApiResult<()> {
     // Outside the transaction, so concurrent deletions never lock the same
     // expired rows while holding different name locks.
     sqlx::query!(
@@ -316,56 +307,65 @@ pub async fn delete(
         DELETE FROM deleted_users
         WHERE deleted_at <= NOW() - make_interval(secs => $1);
         "#,
-        reuse_delay.as_seconds_f64(),
+        NAME_REUSE_DELAY.as_seconds_f64(),
     )
     .execute(pool)
     .await?;
 
+    let UserRef { name, host } = &account.user_ref;
     let mut tx = pool.begin().await?;
-    lock_user_name(&mut tx, &user_ref.name, &user_ref.host).await?;
-    let deleted = sqlx::query!(
-        "DELETE FROM users WHERE name = $1 AND host = $2",
-        user_ref.name,
-        user_ref.host.as_str()
+    lock_user_name(&mut tx, name, host).await?;
+    sqlx::query!(
+        "DELETE FROM users WHERE name = $1 AND host = $2 AND created_at = $3",
+        name,
+        host.as_str(),
+        account.created_at,
     )
     .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if deleted == 0 {
-        return Err(ApiError::NotFound);
-    }
-    insert_deleted(&mut tx, &user_ref).await?;
+    .await?;
+    insert_deleted(&mut tx, account).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Record a user as deleted without deleting their record yet, so that
+/// Record an account as deleted without deleting its record yet, so that
 /// [`upsert_remote`] refuses it from now on.
-pub async fn mark_deleted(pool: &DbPool, user_ref: &UserRef) -> ApiResult<()> {
+pub async fn mark_deleted(
+    pool: &DbPool,
+    account: &UserAccount,
+) -> ApiResult<()> {
+    let UserRef { name, host } = &account.user_ref;
     let mut tx = pool.begin().await?;
-    lock_user_name(&mut tx, &user_ref.name, &user_ref.host).await?;
-    insert_deleted(&mut tx, user_ref).await?;
+    lock_user_name(&mut tx, name, host).await?;
+    insert_deleted(&mut tx, account).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Record a user as deleted and delete their unused invites, which would
-/// otherwise work for whoever takes the name next.
+/// Record an account as deleted, unless it is already, and delete the user's
+/// unused invites, which would otherwise work for whoever takes the name next.
 async fn insert_deleted(
     conn: &mut PgConnection,
-    user_ref: &UserRef,
+    account: &UserAccount,
 ) -> ApiResult<()> {
-    sqlx::query!(
+    let UserRef { name, host } = &account.user_ref;
+    let inserted = sqlx::query!(
         r#"
-        INSERT INTO deleted_users (name, host) VALUES ($1, $2)
-        ON CONFLICT (name, host) DO UPDATE SET deleted_at = EXCLUDED.deleted_at;
+        INSERT INTO deleted_users (name, host, created_at) VALUES ($1, $2, $3)
+        ON CONFLICT (name, host, created_at) DO NOTHING;
         "#,
-        user_ref.name,
-        user_ref.host.as_str()
+        name,
+        host.as_str(),
+        account.created_at,
     )
     .execute(&mut *conn)
-    .await?;
-    super::invites::delete_unused_for(conn, user_ref).await
+    .await?
+    .rows_affected();
+    // Later invites may be for the name's next account.
+    if inserted > 0 {
+        super::invites::delete_unused_for(conn, &account.user_ref).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

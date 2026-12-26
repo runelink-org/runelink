@@ -18,7 +18,6 @@ use super::{
 };
 use crate::{
     auth::Authorization,
-    auth_service::NAME_REUSE_DELAY,
     error::{ApiError, ApiResult},
     queries,
 };
@@ -122,12 +121,7 @@ async fn apply(
                 (a.host.as_str(), &a.name).cmp(&(b.host.as_str(), &b.name))
             });
             for remote_user in &remote_users {
-                queries::users::upsert_remote(
-                    &mut *conn,
-                    remote_user,
-                    NAME_REUSE_DELAY,
-                )
-                .await?;
+                queries::users::upsert_remote(&mut *conn, remote_user).await?;
             }
             queries::dm_channels::insert(conn, &dm_channel).await?;
             let mut changes =
@@ -183,12 +177,7 @@ async fn apply(
                 )));
             }
             if let Some(remote_user) = &remote_user {
-                queries::users::upsert_remote(
-                    &mut *conn,
-                    remote_user,
-                    NAME_REUSE_DELAY,
-                )
-                .await?;
+                queries::users::upsert_remote(&mut *conn, remote_user).await?;
             }
             queries::dm_channels::insert_member(
                 &mut *conn,

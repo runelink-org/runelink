@@ -503,6 +503,8 @@ pub async fn create_membership(
     )
     .await?;
     check_group(&dm_channel)?;
+    // First, since it forgets an earlier account with the name
+    let user = users::get_by_ref(state, user_ref.clone()).await?;
     // The actor checks this again. Checking first keeps the user's home host
     // from caching a new membership over the one they have.
     if queries::dm_channels::find_role(&*state.db_pool, dm_channel.id, user_ref)
@@ -515,7 +517,6 @@ pub async fn create_membership(
     }
     let mut remote_user = None;
     let mut cached = Ok(());
-    let user = users::get_by_ref(state, user_ref.clone()).await?;
     let is_remote = state.config.locality(&user.host).is_remote();
     if is_remote {
         remote_user = Some(user);

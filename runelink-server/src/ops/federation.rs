@@ -8,6 +8,7 @@ use runelink_types::{
 use crate::{
     auth::Session,
     error::{ApiError, ApiResult},
+    queries,
     state::AppState,
     ws::error::FederationRequestError,
 };
@@ -61,20 +62,26 @@ pub(super) async fn send(
     session: Option<&Session>,
     request: FederationWsRequest,
 ) -> ApiResult<FederationWsReply> {
-    let delegated_user_ref = session
-        .map(|session| {
-            session.user_ref.clone().ok_or_else(|| {
+    let delegated_user = match session {
+        Some(session) => {
+            let user_ref = session.user_ref.clone().ok_or_else(|| {
                 ApiError::Internal(
                     "User reference required for federated requests".into(),
                 )
-            })
-        })
-        .transpose()?;
+            })?;
+            Some(
+                queries::users::get_by_ref(&*state.db_pool, user_ref)
+                    .await?
+                    .into(),
+            )
+        }
+        None => None,
+    };
     let request_future =
         Box::pin(state.federation_ws_manager.send_request_to_host(
             state,
             host,
-            delegated_user_ref,
+            delegated_user,
             request,
             REQUEST_TIMEOUT,
         ));

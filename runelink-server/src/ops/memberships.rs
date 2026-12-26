@@ -285,7 +285,9 @@ pub async fn forget_remote(
     server_ref: ServerRef,
     user_ref: UserRef,
 ) -> ApiResult<()> {
-    let Some(mut targets) = queries::memberships::get_remote_server_members(
+    // Collected first, so that a local user who left hears about it, but not one
+    // who only has the name of an earlier member.
+    let Some(targets) = queries::memberships::get_remote_server_members(
         &state.db_pool,
         &server_ref,
     )
@@ -303,9 +305,6 @@ pub async fn forget_remote(
         // Not cached here, as for other hosts' users
         Ok(()) | Err(ApiError::NotFound) => {}
         Err(error) => return Err(error),
-    }
-    if state.config.locality(&user_ref.host).is_local() {
-        targets.push(user_ref.clone());
     }
     let _ = state
         .client_ws_manager

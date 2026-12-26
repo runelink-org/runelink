@@ -41,6 +41,25 @@ pub struct UserRef {
     pub host: Host,
 }
 
+/// One account of the possibly several that have had its name, each taking it
+/// after the one before was deleted. Hosts tell them apart by when their home
+/// host created them, since they may not have heard of a deletion.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserAccount {
+    pub user_ref: UserRef,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+impl From<User> for UserAccount {
+    fn from(user: User) -> Self {
+        Self {
+            created_at: user.created_at,
+            user_ref: user.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewUser {
     pub name: String,

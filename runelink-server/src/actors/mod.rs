@@ -62,7 +62,7 @@ use runelink_types::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
         ServerThreadUpdate,
     },
-    user::{NewUser, User, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -1130,14 +1130,16 @@ impl Actors {
         }
     }
 
-    /// Delete a remote user's record along with their memberships here.
+    /// Delete a remote user's account along with its memberships here.
     pub async fn delete_remote_user(
         &self,
-        user_ref: UserRef,
+        account: UserAccount,
         auth: Authorization,
     ) -> ApiResult<()> {
         // Unknown users are recorded as deleted too.
-        match self.user_op(user_ref, UserOp::DeleteRemote, auth).await? {
+        let user_ref = account.user_ref.clone();
+        let op = UserOp::DeleteRemote(account);
+        match self.user_op(user_ref, op, auth).await? {
             UserOutput::Done => Ok(()),
             output => Err(unexpected(output)),
         }
@@ -1548,6 +1550,19 @@ mod tests {
                 )
                 .await
                 .unwrap()
+        }
+
+        /// An account on another host, which this one has no record of.
+        fn remote_user(&self, label: &str, created_at: OffsetDateTime) -> User {
+            User {
+                name: format!("{}-{label}", self.user_ref.name),
+                host: Host::parse("remote.example").unwrap(),
+                display_name: None,
+                role: runelink_types::user::UserRole::User,
+                created_at,
+                updated_at: created_at,
+                synced_at: None,
+            }
         }
 
         async fn cleanup_user(&self, user_ref: &UserRef) {
@@ -2656,10 +2671,8 @@ mod tests {
         let f = fixture().await;
         let home_user = f.other_user("home").await;
         // Invited without this host ever having seen them.
-        let remote_user = UserRef::new(
-            f.user_ref.name.clone(),
-            Host::parse("remote.example").unwrap(),
-        );
+        let remote_account = f.remote_user("remote", db::now());
+        let remote_user = remote_account.as_ref();
         let server = f
             .actors
             .create_server(
@@ -2708,7 +2721,7 @@ mod tests {
             [used.code.as_str(), &for_remote.code, &open.code]
         );
         f.actors
-            .delete_remote_user(remote_user.clone(), Authorization::host())
+            .delete_remote_user(remote_account.into(), Authorization::host())
             .await
             .unwrap();
         assert_eq!(codes().await, [used.code.as_str(), &open.code]);
@@ -2736,28 +2749,9 @@ mod tests {
             )
             .await
             .unwrap();
-        // A user whose account was created some time after now, of whom this
-        // host still has the record of an earlier user with the name.
-        let user = async |label: &str, created_after: time::Duration| {
-            let now = db::now();
-            let user = User {
-                name: format!("{}-{label}", f.user_ref.name),
-                host: Host::parse("remote.example").unwrap(),
-                display_name: None,
-                role: runelink_types::user::UserRole::User,
-                created_at: now - time::Duration::days(1),
-                updated_at: now - time::Duration::days(1),
-                synced_at: None,
-            };
-            f.actors
-                .upsert_remote_user(user.clone(), Authorization::host())
-                .await
-                .unwrap();
-            User {
-                created_at: now + created_after,
-                updated_at: now + created_after,
-                ..user
-            }
+        // A user whose account was created some time after now.
+        let user = |label: &str, created_after| {
+            f.remote_user(label, db::now() + created_after)
         };
         let join = async |user: &User, code: Option<&str>| {
             f.actors
@@ -2775,7 +2769,7 @@ mod tests {
         };
 
         // Who took the name as soon as they could.
-        let later = user("later", crate::auth_service::NAME_REUSE_DELAY).await;
+        let later = user("later", crate::auth_service::NAME_REUSE_DELAY);
         let for_earlier = f.invite(server.id, Some(&later.as_ref())).await;
         for code in [None, Some(for_earlier.code.as_str())] {
             let result = join(&later, code).await;
@@ -2789,7 +2783,7 @@ mod tests {
         join(&later, Some(&open.code)).await.unwrap();
 
         // Whose home host's clock is ahead.
-        let ahead = user("ahead", time::Duration::minutes(20)).await;
+        let ahead = user("ahead", time::Duration::minutes(20));
         f.invite(server.id, Some(&ahead.as_ref())).await;
         join(&ahead, None).await.unwrap();
 
@@ -2800,6 +2794,165 @@ mod tests {
         for user in [&later, &ahead] {
             f.cleanup_user(&user.as_ref()).await;
         }
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn accounts_never_take_over_what_an_earlier_one_with_the_name_had() {
+        let mut f = fixture().await;
+        let earlier =
+            f.remote_user("user", db::now() - time::Duration::days(1));
+        let user_ref = earlier.as_ref();
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Public, false),
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let join = async |user: &User| {
+            let new_membership = NewServerMembership {
+                user_ref: user.as_ref(),
+                server_ref: server.to_ref(),
+                invite_code: None,
+            };
+            f.actors
+                .create_membership(
+                    new_membership,
+                    Some(user.clone()),
+                    false,
+                    Authorization::host(),
+                )
+                .await
+                .unwrap()
+        };
+        join(&earlier).await;
+        f.actors
+            .update_membership(
+                server.id,
+                user_ref.clone(),
+                ServerMembershipUpdate {
+                    role: ServerRole::Admin,
+                },
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let now = db::now();
+        let dm_channel = DmChannel {
+            id: DmChannelId::new(),
+            host: f.user_ref.host.clone(),
+            content: runelink_types::dm_channel::DmChannelContent::Group {
+                title: None,
+            },
+            text_channel_id: TextChannelId::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        f.actors
+            .create_dm_channel(
+                dm_channel.clone(),
+                vec![
+                    (f.user_ref.clone(), DmChannelRole::Admin),
+                    (user_ref.clone(), DmChannelRole::Member),
+                ],
+                vec![earlier.clone()],
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.invite(server.id, Some(&user_ref)).await;
+        let roles = async || {
+            let server_role =
+                queries::memberships::find_role(&*f.pool, server.id, &user_ref);
+            let dm_role = queries::dm_channels::find_role(
+                &*f.pool,
+                dm_channel.id,
+                &user_ref,
+            );
+            (server_role.await.unwrap(), dm_role.await.unwrap())
+        };
+        let before = (Some(ServerRole::Admin), Some(DmChannelRole::Member));
+
+        // Storing a new account's record doesn't make it that one's.
+        let current = User {
+            display_name: Some("Current".into()),
+            created_at: now,
+            updated_at: now,
+            ..earlier.clone()
+        };
+        f.actors
+            .upsert_remote_user(current.clone(), Authorization::host())
+            .await
+            .unwrap();
+        let stored = queries::users::get_by_ref(&*f.pool, user_ref.clone());
+        assert_eq!(stored.await.unwrap().created_at, earlier.created_at);
+
+        assert_eq!(roles().await, before);
+
+        let delete_earlier = async || {
+            f.actors
+                .delete_remote_user(
+                    earlier.clone().into(),
+                    Authorization::host(),
+                )
+                .await
+                .unwrap();
+        };
+        while f.updates.try_recv().is_ok() {}
+        delete_earlier().await;
+        assert_eq!(roles().await, (None, None));
+        let invites = async || {
+            queries::invites::get(&*f.pool, server.id, None, None)
+                .await
+                .unwrap()
+        };
+        assert!(invites().await.is_empty());
+        // A request in flight can't bring the deleted account back.
+        let refused = f
+            .actors
+            .upsert_remote_user(earlier.clone(), Authorization::host())
+            .await;
+        assert!(matches!(refused, Err(ApiError::Conflict(_))), "{refused:?}");
+
+        // The new account isn't kept out, and keeps what it gets even if the
+        // earlier one's deletion is only heard of now.
+        assert_eq!(join(&current).await.role, ServerRole::Member);
+        f.invite(server.id, Some(&user_ref)).await;
+        delete_earlier().await;
+        assert_eq!(roles().await, (Some(ServerRole::Member), None));
+        assert_eq!(invites().await.len(), 1);
+        assert!(matches!(
+            f.received().as_slice(),
+            [
+                ClientWsUpdate::MembershipDeleted { .. },
+                ClientWsUpdate::DmMembershipDeleted { .. },
+                ClientWsUpdate::UserDeleted { .. },
+                ClientWsUpdate::MembershipUpserted(_),
+            ]
+        ));
+
+        f.actors
+            .delete_remote_user(current.into(), Authorization::host())
+            .await
+            .unwrap();
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        // Its last member's leaving deletes the DM channel.
+        f.actors
+            .delete_dm_membership(
+                dm_channel.id,
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.cleanup_user(&user_ref).await;
         f.cleanup().await;
     }
 
