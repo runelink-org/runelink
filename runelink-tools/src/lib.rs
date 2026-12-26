@@ -4,8 +4,14 @@
 //! model can use them, such as a host's MCP endpoint.
 
 use reqwest::StatusCode;
-use runelink_types::{NewMessage, UserRef};
-use schemars::generate::SchemaSettings;
+use runelink_types::{
+    NewMessage, UserRef, message::MessageIdempotencyKey, metadata::Metadata,
+};
+use schemars::{
+    Schema,
+    generate::SchemaSettings,
+    transform::{AddNullable, RecursiveTransform},
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -14,22 +20,31 @@ mod tools;
 
 pub use tools::{call, definitions};
 
+use text::Text;
+
 /// The user that tools act as, through their home host.
 pub struct Session {
     pub client: reqwest::Client,
     pub api_url: String,
+    /// Where the user's host is reached from outside, and apps send users to.
+    pub public_url: String,
     pub access_token: String,
     pub user_ref: UserRef,
 }
 
 impl Session {
-    fn new_message(&self, body: String) -> NewMessage {
+    fn new_message(
+        &self,
+        body: String,
+        metadata: Option<Metadata>,
+        idempotency_key: Option<Text<MessageIdempotencyKey>>,
+    ) -> NewMessage {
         NewMessage {
             author: self.user_ref.clone(),
             body,
             reply_to: None,
-            metadata: None,
-            idempotency_key: None,
+            metadata,
+            idempotency_key: idempotency_key.map(|key| key.0),
         }
     }
 }
@@ -55,6 +70,8 @@ pub enum Effect {
     Update,
     /// Overwrites or deletes something, which repeating it leaves as it is.
     Destroy,
+    /// Overwrites something, and again if it is repeated.
+    Replace,
 }
 
 /// Why a tool call failed, worded for the model.
@@ -82,11 +99,26 @@ trait Tool: DeserializeOwned + schemars::JsonSchema {
     ) -> impl Future<Output = Result<Self::Output>> + Send;
 }
 
+/// Models only need to know which arguments they can leave out, so the rest
+/// would only take up their context.
+fn shorten(schema: &mut Schema) {
+    for key in ["default", "format", "nullable", "additionalProperties"] {
+        schema.remove(key);
+    }
+    if let Some(Value::Array(options)) = schema.get_mut("enum") {
+        options.retain(|option| !option.is_null());
+    }
+}
+
 fn define<T: Tool>() -> ToolDefinition {
     // Some clients don't follow references in schemas
     let settings = SchemaSettings::draft2020_12().with(|settings| {
         settings.inline_subschemas = true;
         settings.meta_schema = None;
+        settings.transforms.push(Box::new(AddNullable::default()));
+        settings
+            .transforms
+            .push(Box::new(RecursiveTransform(shorten)));
     });
     let mut schema = settings.into_generator().into_root_schema_for::<T>();
     let input_schema = schema.ensure_object();
@@ -107,13 +139,18 @@ fn define<T: Tool>() -> ToolDefinition {
     }
 }
 
+fn parse<T: Tool>(mut arguments: Map<String, Value>) -> Result<T> {
+    // Some clients send null for what a model leaves out
+    arguments.retain(|_, value| !value.is_null());
+    serde_path_to_error::deserialize(Value::Object(arguments))
+        .map_err(|error| Error::InvalidArguments(error.to_string()))
+}
+
 async fn run<T: Tool>(
     session: &Session,
     arguments: Map<String, Value>,
 ) -> Result<String> {
-    let tool: T = serde_json::from_value(Value::Object(arguments))
-        .map_err(|error| Error::InvalidArguments(error.to_string()))?;
-    let output = tool.run(session).await?;
+    let output = parse::<T>(arguments)?.run(session).await?;
     Ok(serde_json::to_string(&output).map_err(runelink_client::Error::from)?)
 }
 
@@ -123,7 +160,7 @@ fn client_error_message(error: &runelink_client::Error) -> String {
         runelink_client::Error::Status(status, body) => (status, body),
         // These name the URL of the API
         runelink_client::Error::Reqwest(_) => {
-            return "The host didn't answer".into();
+            return "Got no valid answer from the host".into();
         }
         _ => return error.to_string(),
     };
@@ -147,15 +184,10 @@ mod tests {
             assert!(!tool.description.is_empty(), "{}", tool.name);
             assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
             assert!(tool.input_schema["properties"].is_object());
-            // Models have to learn of arguments that do nothing
-            assert_eq!(
-                tool.input_schema["additionalProperties"], false,
-                "{}",
-                tool.name
-            );
             let schema =
                 serde_json::to_string(&tool.input_schema).expect("valid JSON");
             assert!(!schema.contains("$ref"), "{}: {schema}", tool.name);
+            assert!(!schema.contains("null"), "{}: {schema}", tool.name);
         }
     }
 }

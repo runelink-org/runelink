@@ -21,3 +21,4 @@ futures-util = "0.3.34"
 rand = "0.10.3"
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 log = "0.4.34"
+percent-encoding = "2.3.2"

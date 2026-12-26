@@ -1,19 +1,22 @@
-use futures_util::{StreamExt, stream};
 use runelink_client::requests;
 use runelink_types::{
-    DmChannel, DmChannelContent, DmChannelKind, NewDmChannel, NewServerChannel,
-    ServerChannel, ServerChannelKind, ServerChannelRef, ServerRef,
-    TextChannelRef, UserRef,
+    NewServerChannel, ServerChannel, ServerChannelKind, ServerChannelMove,
+    ServerChannelRef, ServerChannelUpdate, ServerRef, TextChannelRef,
+    metadata::Metadata,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
-use super::{MAX_CONCURRENT_REQUESTS, UserView};
-use crate::{Effect, Result, Session, Tool, text::Text};
+use super::{Done, is_empty, metadata_patch, text_patch};
+use crate::{
+    Effect, Result, Session, Tool,
+    text::{OrNone, Text, id_on},
+};
 
-/// List the channels of a server. Text channels hold messages, forums hold
-/// posts, which are threads, documents hold a page of text, and categories
-/// group other channels.
+/// List the channels of a server, in order within each category. Text channels
+/// hold messages, forums hold posts, which are threads, documents hold text,
+/// and categories group other channels.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListChannels {
@@ -32,6 +35,10 @@ pub struct ChannelView {
     category_ref: Option<Text<ServerChannelRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text_channel_ref: Option<Text<TextChannelRef>>,
+    #[serde(skip_serializing_if = "is_empty")]
+    metadata: Option<Metadata>,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 impl From<ServerChannel> for ChannelView {
@@ -50,6 +57,8 @@ impl From<ServerChannel> for ChannelView {
                 .map(Text),
             title: channel.title,
             description: channel.description,
+            metadata: channel.metadata,
+            updated_at: channel.updated_at,
         }
     }
 }
@@ -71,7 +80,41 @@ impl Tool for ListChannels {
     }
 }
 
-/// Create a channel in a server, which only its admins can.
+/// Get a channel and the server it is in.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetChannel {
+    channel_ref: Text<ServerChannelRef>,
+}
+
+#[derive(Serialize)]
+pub struct FoundChannel {
+    server_ref: Text<ServerRef>,
+    #[serde(flatten)]
+    channel: ChannelView,
+}
+
+impl Tool for GetChannel {
+    const NAME: &'static str = "get_channel";
+    const EFFECT: Effect = Effect::Read;
+    type Output = FoundChannel;
+
+    async fn run(self, session: &Session) -> Result<FoundChannel> {
+        let channel = requests::channels::fetch_by_id(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.channel_ref.0,
+        )
+        .await?;
+        Ok(FoundChannel {
+            server_ref: Text(channel.server_ref()),
+            channel: channel.into(),
+        })
+    }
+}
+
+/// Create a channel in a server. Server admins only.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateChannel {
@@ -84,8 +127,10 @@ pub struct CreateChannel {
         extend("enum" = ["text", "category", "forum", "document"])
     )]
     kind: Option<ServerChannelKind>,
-    /// The `channel_ref` of the category to create it in, if any.
+    /// The `channel_ref` of a category to put it in.
     category_ref: Option<Text<ServerChannelRef>>,
+    /// Data for apps.
+    metadata: Option<Metadata>,
 }
 
 impl Tool for CreateChannel {
@@ -94,6 +139,11 @@ impl Tool for CreateChannel {
     type Output = ChannelView;
 
     async fn run(self, session: &Session) -> Result<ChannelView> {
+        let host = &self.server_ref.0.host;
+        let parent_channel_id = self
+            .category_ref
+            .map(|Text(category_ref)| id_on(host, "category_ref", category_ref))
+            .transpose()?;
         let channel = requests::channels::create(
             &session.client,
             &session.api_url,
@@ -102,11 +152,9 @@ impl Tool for CreateChannel {
             &NewServerChannel {
                 kind: self.kind.unwrap_or(ServerChannelKind::Text),
                 title: self.title,
-                description: self.description,
-                metadata: None,
-                parent_channel_id: self
-                    .category_ref
-                    .map(|category_ref| category_ref.0.id),
+                description: self.description.filter(|text| !text.is_empty()),
+                metadata: self.metadata,
+                parent_channel_id,
             },
         )
         .await?;
@@ -114,191 +162,107 @@ impl Tool for CreateChannel {
     }
 }
 
-/// List your direct message (DM) channels, with one other user or a group.
+/// Edit a channel, but not the text of a document, which `update_document`
+/// does. Server admins only.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListDms {}
-
-#[derive(Serialize)]
-pub struct Dm {
-    pub text_channel_ref: Text<TextChannelRef>,
-    pub kind: DmChannelKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Left out for a group whose host can't be reached.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub other_users: Option<Vec<UserView>>,
-}
-
-impl Dm {
-    pub async fn fetch(session: &Session, dm_channel: DmChannel) -> Self {
-        Self {
-            text_channel_ref: Text(dm_channel.text_channel_ref()),
-            kind: dm_channel.kind(),
-            title: dm_channel.title().map(Into::into),
-            other_users: fetch_other_users(session, &dm_channel).await,
-        }
-    }
-}
-
-async fn fetch_other_users(
-    session: &Session,
-    dm_channel: &DmChannel,
-) -> Option<Vec<UserView>> {
-    let Session {
-        client,
-        api_url,
-        access_token,
-        user_ref: own_ref,
-    } = session;
-    match &dm_channel.content {
-        DmChannelContent::OneToOne { user_refs } => {
-            let user_ref = user_refs.iter().find(|user| *user != own_ref)?;
-            let user = requests::users::fetch_by_ref(
-                client,
-                api_url,
-                user_ref.clone(),
-            )
-            .await;
-            Some(vec![user.map_or_else(
-                |_| UserView {
-                    user_ref: Text(user_ref.clone()),
-                    display_name: None,
-                },
-                Into::into,
-            )])
-        }
-        DmChannelContent::Group { .. } => {
-            let members = requests::dm_channels::fetch_members(
-                client,
-                api_url,
-                access_token,
-                &dm_channel.to_ref(),
-            )
-            .await
-            .ok()?;
-            Some(
-                members
-                    .into_iter()
-                    .map(|member| UserView::from(member.user))
-                    .filter(|user| user.user_ref.0 != *own_ref)
-                    .collect(),
-            )
-        }
-    }
-}
-
-impl Tool for ListDms {
-    const NAME: &'static str = "list_dms";
-    const EFFECT: Effect = Effect::Read;
-    type Output = Vec<Dm>;
-
-    async fn run(self, session: &Session) -> Result<Vec<Dm>> {
-        let dms = stream::iter(fetch_dm_channels(session).await?)
-            .map(|dm_channel| Dm::fetch(session, dm_channel))
-            .buffered(MAX_CONCURRENT_REQUESTS)
-            .collect()
-            .await;
-        Ok(dms)
-    }
-}
-
-/// Get your direct message (DM) channel with a user, opening one if there is
-/// none.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OpenDm {
-    /// The other user, as `name@host`.
-    user_ref: Text<UserRef>,
-}
-
-impl Tool for OpenDm {
-    const NAME: &'static str = "open_dm";
-    const EFFECT: Effect = Effect::Update;
-    type Output = Dm;
-
-    async fn run(self, session: &Session) -> Result<Dm> {
-        let Text(user_ref) = self.user_ref;
-        // Not one with someone else if a model gives the user's own reference
-        let is_with_user = |dm_channel: &DmChannel| {
-            matches!(
-                &dm_channel.content,
-                DmChannelContent::OneToOne { user_refs }
-                    if user_ref != session.user_ref
-                        && user_refs.contains(&user_ref)
-            )
-        };
-        // Two users can have several, of which clients use the first
-        let existing = fetch_dm_channels(session)
-            .await?
-            .into_iter()
-            .filter(is_with_user)
-            .min_by_key(|dm_channel| {
-                let id = dm_channel.id.as_uuid();
-                (dm_channel.created_at, dm_channel.host.to_string(), id)
-            });
-        let dm_channel = match existing {
-            Some(dm_channel) => dm_channel,
-            None => {
-                create_dm(session, NewDmChannel::OneToOne { user_ref }).await?
-            }
-        };
-        Ok(Dm::fetch(session, dm_channel).await)
-    }
-}
-
-/// Create a group direct message (DM) channel with several users.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CreateGroupDm {
-    /// The other users, as `name@host`.
-    #[schemars(length(min = 1))]
-    user_refs: Vec<Text<UserRef>>,
+pub struct UpdateChannel {
+    channel_ref: Text<ServerChannelRef>,
+    /// From `list_channels`.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String")]
+    updated_at: OffsetDateTime,
     title: Option<String>,
+    /// Empty to remove it.
+    description: Option<String>,
+    /// Replaces all of it. Empty to remove it.
+    metadata: Option<Metadata>,
 }
 
-impl Tool for CreateGroupDm {
-    const NAME: &'static str = "create_group_dm";
-    const EFFECT: Effect = Effect::Create;
-    type Output = Dm;
+impl Tool for UpdateChannel {
+    const NAME: &'static str = "update_channel";
+    const EFFECT: Effect = Effect::Destroy;
+    type Output = ChannelView;
 
-    async fn run(self, session: &Session) -> Result<Dm> {
-        let new_dm_channel = NewDmChannel::Group {
-            title: self.title,
-            user_refs: self.user_refs.into_iter().map(|user| user.0).collect(),
-        };
-        let dm_channel = create_dm(session, new_dm_channel).await?;
-        Ok(Dm::fetch(session, dm_channel).await)
+    async fn run(self, session: &Session) -> Result<ChannelView> {
+        let channel = requests::channels::update(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.channel_ref.0,
+            &ServerChannelUpdate {
+                expected_updated_at: self.updated_at,
+                title: self.title,
+                description: text_patch(self.description),
+                metadata: metadata_patch(self.metadata),
+            },
+        )
+        .await?;
+        Ok(channel.into())
     }
 }
 
-async fn create_dm(
-    session: &Session,
-    new_dm_channel: NewDmChannel,
-) -> Result<DmChannel> {
-    Ok(requests::dm_channels::create(
-        &session.client,
-        &session.api_url,
-        &session.access_token,
-        &new_dm_channel,
-        None,
-    )
-    .await?)
+/// Move a channel within its server. Server admins only. A category moves with
+/// its channels. Returns only the channels that changed.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveChannel {
+    channel_ref: Text<ServerChannelRef>,
+    /// The `channel_ref` of the category to put it in, even if it is already
+    /// there, or empty for none.
+    // Not optional, so that leaving it out doesn't take it out of its category
+    category_ref: Text<OrNone<ServerChannelRef>>,
+    /// Its place in the category, from 0. Last by default.
+    index: Option<u32>,
 }
 
-/// The DM channels that the user is in.
-pub async fn fetch_dm_channels(
-    session: &Session,
-) -> runelink_client::Result<Vec<DmChannel>> {
-    let memberships = requests::dm_channels::fetch_by_user(
-        &session.client,
-        &session.api_url,
-        &session.access_token,
-        &session.user_ref,
-    )
-    .await?;
-    Ok(memberships
-        .into_iter()
-        .map(|membership| membership.dm_channel)
-        .collect())
+impl Tool for MoveChannel {
+    const NAME: &'static str = "move_channel";
+    const EFFECT: Effect = Effect::Update;
+    type Output = Vec<ChannelView>;
+
+    async fn run(self, session: &Session) -> Result<Vec<ChannelView>> {
+        let host = &self.channel_ref.0.host;
+        let Text(OrNone(category_ref)) = self.category_ref;
+        let parent_channel_id = category_ref
+            .map(|category_ref| id_on(host, "category_ref", category_ref))
+            .transpose()?;
+        let channels = requests::channels::move_channel(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.channel_ref.0,
+            &ServerChannelMove {
+                parent_channel_id,
+                index: self.index.unwrap_or(u32::MAX),
+            },
+        )
+        .await?;
+        Ok(channels.into_iter().map(Into::into).collect())
+    }
+}
+
+/// Delete a channel and everything in it for good, or an empty category.
+/// Server admins only.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteChannel {
+    channel_ref: Text<ServerChannelRef>,
+}
+
+impl Tool for DeleteChannel {
+    const NAME: &'static str = "delete_channel";
+    const EFFECT: Effect = Effect::Destroy;
+    type Output = Done;
+
+    async fn run(self, session: &Session) -> Result<Done> {
+        requests::channels::delete(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.channel_ref.0,
+        )
+        .await?;
+        Ok(Done { done: true })
+    }
 }

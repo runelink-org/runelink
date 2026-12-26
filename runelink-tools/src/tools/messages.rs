@@ -1,32 +1,33 @@
 use runelink_client::requests;
 use runelink_types::{
-    Message, MessagePageCursor, MessagePageQuery, MessageRef, MessageUpdate,
-    NewMessage, ServerThreadRef, TextChannelRef,
+    Message, MessagePageCursor, MessagePagePosition, MessagePageQuery,
+    MessageRef, MessageUpdate, NewMessage, ServerThreadRef, TextChannelRef,
+    message::MessageIdempotencyKey, metadata::Metadata,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::UserView;
+use super::{Done, UserView, is_empty, metadata_patch};
 use crate::{
     Effect, Error, Result, Session, Tool,
-    text::{Position, Text},
+    text::{Position, Text, id_on},
 };
 
-/// Read messages in a text channel, thread, or DM, the newest ones by default.
-/// This doesn't mark them as read. Deleted messages have no body.
+/// Read messages in a text channel, thread, or DM, the newest ones by default,
+/// without marking them as read. Deleted ones have no body.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadMessages {
     /// From `list_channels`, `get_thread`, `list_dms`, or `list_unread`.
     text_channel_ref: Text<TextChannelRef>,
-    /// Get the messages just before this `message_ref` or RFC 3339 time.
+    /// Get those just before this `message_ref` or RFC 3339 time.
     before: Option<Text<Position>>,
-    /// Get the messages just after this `message_ref` or RFC 3339 time.
+    /// Like `before`, but just after.
     after: Option<Text<Position>>,
-    /// Get the messages around this `message_ref` or RFC 3339 time.
+    /// Like `before`, but around.
     around: Option<Text<Position>>,
-    /// The most messages to get, 50 by default. Hosts usually allow up to 100.
+    /// 50 by default, and usually at most 100.
     #[schemars(range(min = 1))]
     limit: Option<u32>,
 }
@@ -53,13 +54,16 @@ pub struct MessageView {
     /// The thread started from the message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_ref: Option<Text<ServerThreadRef>>,
+    #[serde(skip_serializing_if = "is_empty")]
+    pub metadata: Option<Metadata>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Left out if it didn't change since it was sent.
     #[serde(
         with = "time::serde::rfc3339::option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub edited_at: Option<OffsetDateTime>,
+    pub updated_at: Option<OffsetDateTime>,
 }
 
 impl From<Message> for MessageView {
@@ -75,8 +79,10 @@ impl From<Message> for MessageView {
                 .thread_id
                 .map(|id| Text(ServerThreadRef::new(host.clone(), id))),
             author: message.author.map(Into::into),
+            metadata: message.metadata,
             created_at: message.created_at,
-            edited_at: message.edited_at,
+            updated_at: Some(message.updated_at)
+                .filter(|updated_at| *updated_at != message.created_at),
         }
     }
 }
@@ -87,16 +93,23 @@ impl Tool for ReadMessages {
     type Output = Page;
 
     async fn run(self, session: &Session) -> Result<Page> {
+        let position = |name, position| match position {
+            Position::Message(message_ref) => {
+                id_on(&self.text_channel_ref.0.host, name, message_ref)
+                    .map(MessagePagePosition::Message)
+            }
+            Position::Time(time) => Ok(MessagePagePosition::Time(time)),
+        };
         let cursor = match (self.before, self.after, self.around) {
             (None, None, None) => None,
             (Some(Text(before)), None, None) => {
-                Some(MessagePageCursor::Before(before.0))
+                Some(MessagePageCursor::Before(position("before", before)?))
             }
             (None, Some(Text(after)), None) => {
-                Some(MessagePageCursor::After(after.0))
+                Some(MessagePageCursor::After(position("after", after)?))
             }
             (None, None, Some(Text(around))) => {
-                Some(MessagePageCursor::Around(around.0))
+                Some(MessagePageCursor::Around(position("around", around)?))
             }
             _ => {
                 return Err(Error::InvalidArguments(
@@ -123,17 +136,51 @@ impl Tool for ReadMessages {
     }
 }
 
-/// Mark a message and every message before it in its text channel as read,
-/// for all of the user's apps.
+/// Get a message and the text channel it is in.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MarkRead {
+pub struct GetMessage {
     message_ref: Text<MessageRef>,
 }
 
 #[derive(Serialize)]
-pub struct Done {
-    done: bool,
+pub struct FoundMessage {
+    text_channel_ref: Text<TextChannelRef>,
+    #[serde(flatten)]
+    message: MessageView,
+}
+
+impl Tool for GetMessage {
+    const NAME: &'static str = "get_message";
+    const EFFECT: Effect = Effect::Read;
+    type Output = FoundMessage;
+
+    async fn run(self, session: &Session) -> Result<FoundMessage> {
+        let message = requests::messages::fetch_by_id(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.message_ref.0,
+        )
+        .await?;
+        Ok(FoundMessage {
+            text_channel_ref: Text(TextChannelRef::new(
+                message.host.clone(),
+                message.text_channel_id,
+            )),
+            message: message.into(),
+        })
+    }
+}
+
+/// Mark a message and all before it in its text channel as read.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarkRead {
+    message_ref: Text<MessageRef>,
+    /// Leave those before it as they are, such as for one post in a forum.
+    #[serde(default)]
+    only_this: bool,
 }
 
 impl Tool for MarkRead {
@@ -142,13 +189,30 @@ impl Tool for MarkRead {
     type Output = Done;
 
     async fn run(self, session: &Session) -> Result<Done> {
-        requests::read_positions::set(
-            &session.client,
-            &session.api_url,
-            &session.access_token,
-            &self.message_ref.0,
-        )
-        .await?;
+        let Session {
+            client,
+            api_url,
+            access_token,
+            ..
+        } = session;
+        let message_ref = &self.message_ref.0;
+        if self.only_this {
+            requests::read_positions::mark(
+                client,
+                api_url,
+                access_token,
+                message_ref,
+            )
+            .await?;
+        } else {
+            requests::read_positions::set(
+                client,
+                api_url,
+                access_token,
+                message_ref,
+            )
+            .await?;
+        }
         Ok(Done { done: true })
     }
 }
@@ -160,8 +224,12 @@ pub struct SendMessage {
     /// From `list_channels`, `get_thread`, `list_dms`, or `list_unread`.
     text_channel_ref: Text<TextChannelRef>,
     body: String,
-    /// The message to reply to, in the same text channel.
+    /// A message in the same text channel.
     reply_to: Option<Text<MessageRef>>,
+    /// Data for apps.
+    metadata: Option<Metadata>,
+    /// A UUID that keeps retries from sending it twice.
+    idempotency_key: Option<Text<MessageIdempotencyKey>>,
 }
 
 impl Tool for SendMessage {
@@ -170,14 +238,23 @@ impl Tool for SendMessage {
     type Output = MessageView;
 
     async fn run(self, session: &Session) -> Result<MessageView> {
+        let host = &self.text_channel_ref.0.host;
+        let reply_to = self
+            .reply_to
+            .map(|Text(message_ref)| id_on(host, "reply_to", message_ref))
+            .transpose()?;
         let message = requests::messages::create(
             &session.client,
             &session.api_url,
             &session.access_token,
             &self.text_channel_ref.0,
             &NewMessage {
-                reply_to: self.reply_to.map(|message_ref| message_ref.0.id),
-                ..session.new_message(self.body)
+                reply_to,
+                ..session.new_message(
+                    self.body,
+                    self.metadata,
+                    self.idempotency_key,
+                )
             },
             false,
         )
@@ -186,12 +263,18 @@ impl Tool for SendMessage {
     }
 }
 
-/// Replace the body of a message you sent.
+/// Edit a message you sent.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditMessage {
     message_ref: Text<MessageRef>,
-    body: String,
+    /// Its `updated_at`, or its `created_at` if it has none.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String")]
+    updated_at: OffsetDateTime,
+    body: Option<String>,
+    /// Replaces all of it. Empty to remove it.
+    metadata: Option<Metadata>,
 }
 
 impl Tool for EditMessage {
@@ -200,23 +283,15 @@ impl Tool for EditMessage {
     type Output = MessageView;
 
     async fn run(self, session: &Session) -> Result<MessageView> {
-        let message_ref = &self.message_ref.0;
-        let message = requests::messages::fetch_by_id(
-            &session.client,
-            &session.api_url,
-            &session.access_token,
-            message_ref,
-        )
-        .await?;
         let message = requests::messages::update(
             &session.client,
             &session.api_url,
             &session.access_token,
-            message_ref,
+            &self.message_ref.0,
             &MessageUpdate {
-                body: Some(self.body),
-                metadata: None,
-                expected_updated_at: message.updated_at,
+                body: self.body,
+                metadata: metadata_patch(self.metadata),
+                expected_updated_at: self.updated_at,
             },
         )
         .await?;

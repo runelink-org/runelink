@@ -1,33 +1,61 @@
+use std::collections::HashSet;
+
+use futures_util::try_join;
 use runelink_client::requests;
 use runelink_types::{
-    MessageRef, NewServerThread, ServerChannelRef, ServerThread,
+    MessageRef, NewServerThread, ServerChannelRef, ServerRef, ServerThread,
     ServerThreadPageCursor, ServerThreadPageQuery, ServerThreadRef,
-    TextChannelRef,
+    ServerThreadSort, ServerThreadUpdate, SortDirection, TextChannelRef,
+    message::MessageIdempotencyKey, metadata::Metadata,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
-use super::UserView;
-use crate::{Effect, Result, Session, Tool, text::Text};
+use super::{Done, UserView, is_empty, metadata_patch, text_patch};
+use crate::{
+    Effect, Error, Result, Session, Tool,
+    text::{Text, id_on},
+};
 
 /// List the threads in a text channel or the posts in a forum, most recently
-/// active first.
+/// active first by default.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListThreads {
-    /// From `list_channels` or `list_unread`.
     channel_ref: Text<ServerChannelRef>,
-    /// Only threads with this text in their title.
+    /// Text in the title.
     title: Option<String>,
-    /// Include archived threads, which are closed until someone sends a
-    /// message in them.
+    /// Text in the creator's name or display name, or in `name@host` if it has
+    /// an `@`.
+    creator: Option<String>,
+    /// Only those you joined, or only those you didn't.
+    joined: Option<bool>,
+    /// Archived ones, which are closed until someone writes in them, are left
+    /// out by default.
+    archived: Option<Archived>,
+    /// `latest_activity` by default.
+    #[schemars(
+        with = "Option<String>",
+        extend("enum" = ["latest_activity", "created"])
+    )]
+    sort: Option<ServerThreadSort>,
     #[serde(default)]
-    include_archived: bool,
-    /// The `next_cursor` of the page before, to get the next one.
+    oldest_first: bool,
+    #[schemars(range(min = 1))]
+    limit: Option<u32>,
+    /// The `next_cursor` of the page before. Keep the other arguments the
+    /// same.
     #[schemars(with = "Option<Map<String, Value>>")]
     cursor: Option<ServerThreadPageCursor>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Archived {
+    Include,
+    Only,
 }
 
 #[derive(Serialize)]
@@ -41,6 +69,8 @@ pub struct Page {
 #[derive(Serialize)]
 pub struct ThreadView {
     thread_ref: Text<ServerThreadRef>,
+    /// The channel it is beneath.
+    channel_ref: Text<ServerChannelRef>,
     title: String,
     /// The text channel that holds its messages.
     text_channel_ref: Text<TextChannelRef>,
@@ -54,6 +84,10 @@ pub struct ThreadView {
     #[serde(with = "time::serde::rfc3339")]
     latest_activity_at: OffsetDateTime,
     is_archived: bool,
+    #[serde(skip_serializing_if = "is_empty")]
+    metadata: Option<Metadata>,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
 }
 
 #[derive(Serialize)]
@@ -71,6 +105,10 @@ impl From<ServerThread> for ThreadView {
     fn from(thread: ServerThread) -> Self {
         Self {
             thread_ref: Text(thread.to_ref()),
+            channel_ref: Text(ServerChannelRef::new(
+                thread.host.clone(),
+                thread.parent_channel_id,
+            )),
             title: thread.display_title(),
             text_channel_ref: Text(thread.text_channel_ref()),
             message_count: thread.message_count,
@@ -78,6 +116,8 @@ impl From<ServerThread> for ThreadView {
                 .latest_message
                 .map_or(thread.created_at, |message| message.created_at),
             is_archived: thread.is_archived(),
+            metadata: thread.metadata,
+            updated_at: thread.updated_at,
             starter_message: thread.starter_preview.map(|preview| {
                 StarterMessage {
                     message_ref: thread
@@ -104,8 +144,20 @@ impl Tool for ListThreads {
             &session.access_token,
             &self.channel_ref.0,
             &ServerThreadPageQuery {
+                sort: self.sort.unwrap_or_default(),
+                direction: match self.oldest_first {
+                    true => SortDirection::Ascending,
+                    false => SortDirection::Descending,
+                },
                 title: self.title,
-                archived: (!self.include_archived).then_some(false),
+                creator: self.creator,
+                joined: self.joined,
+                limit: self.limit,
+                archived: match self.archived {
+                    None => Some(false),
+                    Some(Archived::Include) => None,
+                    Some(Archived::Only) => Some(true),
+                },
                 after_time: self.cursor.map(|cursor| cursor.after_time),
                 after_id: self.cursor.map(|cursor| cursor.after_id),
                 ..Default::default()
@@ -119,8 +171,48 @@ impl Tool for ListThreads {
     }
 }
 
-/// Get a thread or post, such as the one started from a message. Its
-/// `text_channel_ref` holds its messages.
+/// List the threads you joined in a server, except archived ones and posts in
+/// forums, which `list_threads` gives.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListJoinedThreads {
+    server_ref: Text<ServerRef>,
+}
+
+impl Tool for ListJoinedThreads {
+    const NAME: &'static str = "list_joined_threads";
+    const EFFECT: Effect = Effect::Read;
+    type Output = Vec<ThreadView>;
+
+    async fn run(self, session: &Session) -> Result<Vec<ThreadView>> {
+        let Session {
+            client,
+            api_url,
+            access_token,
+            ..
+        } = session;
+        let (threads, positions) = try_join!(
+            requests::threads::fetch_by_server(
+                client,
+                api_url,
+                access_token,
+                &self.server_ref.0,
+            ),
+            requests::read_positions::fetch_all(client, api_url, access_token),
+        )?;
+        let joined: HashSet<_> = positions
+            .into_iter()
+            .map(|position| position.text_channel_ref)
+            .collect();
+        Ok(threads
+            .into_iter()
+            .filter(|thread| joined.contains(&thread.text_channel_ref()))
+            .map(Into::into)
+            .collect())
+    }
+}
+
+/// Get a thread or post. Its messages are in its `text_channel_ref`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetThread {
@@ -149,15 +241,19 @@ impl Tool for GetThread {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateThread {
-    /// From `list_channels` or `list_unread`.
     channel_ref: Text<ServerChannelRef>,
-    /// The message to start the thread from, except in a forum.
+    /// The message to start from, except in a forum.
     starter_message_ref: Option<Text<MessageRef>>,
     /// Needed in a forum.
     title: Option<String>,
-    /// The post in a forum, or the first message to send in the thread, as
-    /// Markdown.
+    /// The post, or the first message in the thread, as Markdown.
     body: Option<String>,
+    /// Data for apps.
+    metadata: Option<Metadata>,
+    /// Data for apps on the message that `body` sends.
+    message_metadata: Option<Metadata>,
+    /// A UUID that keeps retries from sending `body` twice.
+    idempotency_key: Option<Text<MessageIdempotencyKey>>,
 }
 
 impl Tool for CreateThread {
@@ -166,8 +262,29 @@ impl Tool for CreateThread {
     type Output = ThreadView;
 
     async fn run(self, session: &Session) -> Result<ThreadView> {
-        let message = self.body.map(|body| session.new_message(body));
-        let (starter_message, first_message) = match self.starter_message_ref {
+        if self.body.is_none()
+            && (self.message_metadata.is_some()
+                || self.idempotency_key.is_some())
+        {
+            return Err(Error::InvalidArguments(
+                "message_metadata and idempotency_key need a body".into(),
+            ));
+        }
+        let message = self.body.map(|body| {
+            session.new_message(
+                body,
+                self.message_metadata,
+                self.idempotency_key,
+            )
+        });
+        let host = &self.channel_ref.0.host;
+        let starter_message_id = self
+            .starter_message_ref
+            .map(|Text(message_ref)| {
+                id_on(host, "starter_message_ref", message_ref)
+            })
+            .transpose()?;
+        let (starter_message, first_message) = match starter_message_id {
             Some(_) => (None, message),
             None => (message, None),
         };
@@ -177,16 +294,128 @@ impl Tool for CreateThread {
             &session.access_token,
             &self.channel_ref.0,
             &NewServerThread {
-                starter_message_id: self
-                    .starter_message_ref
-                    .map(|message_ref| message_ref.0.id),
+                starter_message_id,
                 starter_message,
-                title: self.title,
-                metadata: None,
+                title: self.title.filter(|text| !text.is_empty()),
+                metadata: self.metadata,
                 first_message,
             },
         )
         .await?;
         Ok(created.thread.into())
+    }
+}
+
+/// Edit, archive, or reopen a thread or post. Its creator and server admins
+/// only.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateThread {
+    thread_ref: Text<ServerThreadRef>,
+    /// From `get_thread` or `list_threads`.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String")]
+    updated_at: OffsetDateTime,
+    /// Empty to go by the message it started from, except in a forum.
+    title: Option<String>,
+    is_archived: Option<bool>,
+    /// Replaces all of it. Empty to remove it.
+    metadata: Option<Metadata>,
+}
+
+impl Tool for UpdateThread {
+    const NAME: &'static str = "update_thread";
+    const EFFECT: Effect = Effect::Destroy;
+    type Output = ThreadView;
+
+    async fn run(self, session: &Session) -> Result<ThreadView> {
+        let thread = requests::threads::update(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.thread_ref.0,
+            &ServerThreadUpdate {
+                expected_updated_at: self.updated_at,
+                title: text_patch(self.title),
+                metadata: metadata_patch(self.metadata),
+                archived: self.is_archived,
+            },
+        )
+        .await?;
+        Ok(thread.into())
+    }
+}
+
+/// Delete a thread or post and its messages for good. Server admins only,
+/// except for your own posts.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteThread {
+    thread_ref: Text<ServerThreadRef>,
+}
+
+impl Tool for DeleteThread {
+    const NAME: &'static str = "delete_thread";
+    const EFFECT: Effect = Effect::Destroy;
+    type Output = Done;
+
+    async fn run(self, session: &Session) -> Result<Done> {
+        requests::threads::delete(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.thread_ref.0,
+        )
+        .await?;
+        Ok(Done { done: true })
+    }
+}
+
+/// Join a thread or post, so that `list_unread` includes it. Sending a message
+/// in it does so too.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JoinThread {
+    thread_ref: Text<ServerThreadRef>,
+}
+
+impl Tool for JoinThread {
+    const NAME: &'static str = "join_thread";
+    const EFFECT: Effect = Effect::Update;
+    type Output = Done;
+
+    async fn run(self, session: &Session) -> Result<Done> {
+        requests::threads::join(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.thread_ref.0,
+        )
+        .await?;
+        Ok(Done { done: true })
+    }
+}
+
+/// Leave a thread or post, which forgets what you read in it.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LeaveThread {
+    thread_ref: Text<ServerThreadRef>,
+}
+
+impl Tool for LeaveThread {
+    const NAME: &'static str = "leave_thread";
+    const EFFECT: Effect = Effect::Destroy;
+    type Output = Done;
+
+    async fn run(self, session: &Session) -> Result<Done> {
+        requests::threads::leave(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.thread_ref.0,
+        )
+        .await?;
+        Ok(Done { done: true })
     }
 }

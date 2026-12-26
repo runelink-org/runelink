@@ -59,6 +59,7 @@ pub fn router(
     let tools = Tools {
         client: reqwest::Client::builder().no_proxy().build()?,
         api_url: format!("http://{}", reachable(local_addr)),
+        public_url: state.config.public_url.clone(),
     };
     // Every request is on its own, and is authenticated by its token, so
     // neither sessions nor checks of where it came from are needed.
@@ -142,6 +143,7 @@ fn challenge(
 struct Tools {
     client: reqwest::Client,
     api_url: String,
+    public_url: String,
 }
 
 impl Tools {
@@ -149,6 +151,7 @@ impl Tools {
         Some(Session {
             client: self.client.clone(),
             api_url: self.api_url.clone(),
+            public_url: self.public_url.clone(),
             access_token: extract_bearer_token(&request.headers).ok()?,
             user_ref: request.extensions.get::<ClientAuth>()?.user_ref.clone(),
         })
@@ -215,6 +218,7 @@ fn describe(tool: ToolDefinition) -> Tool {
         Effect::Create => annotations.destructive(false).idempotent(false),
         Effect::Update => annotations.destructive(false).idempotent(true),
         Effect::Destroy => annotations.destructive(true).idempotent(true),
+        Effect::Replace => annotations.destructive(true).idempotent(false),
     };
     Tool::new(tool.name, tool.description, Arc::new(tool.input_schema))
         .with_annotations(annotations)

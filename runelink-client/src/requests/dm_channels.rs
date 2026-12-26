@@ -15,6 +15,7 @@ use crate::error::Result;
 
 use super::{
     delete_authed, fetch_json_authed, patch_json_authed, post_json_authed,
+    user_path,
 };
 
 fn dm_channel_url(api_url: &str, dm_channel_ref: &DmChannelRef) -> String {
@@ -87,10 +88,7 @@ pub async fn fetch_by_user(
     access_token: &str,
     user_ref: &UserRef,
 ) -> Result<Vec<DmChannelMembership>> {
-    let url = format!(
-        "{api_url}/users/{}/{}/dm_channels",
-        user_ref.host, user_ref.name
-    );
+    let url = format!("{api_url}/users/{}/dm_channels", user_path(user_ref));
     info!("fetching DM channels by user: {url}");
     fetch_json_authed(client, &url, access_token, Capability::DmMembershipsRead)
         .await
@@ -140,10 +138,9 @@ pub async fn update_membership(
     membership_update: &DmChannelMembershipUpdate,
 ) -> Result<FullDmChannelMembership> {
     let url = format!(
-        "{}/users/{}/{}",
+        "{}/users/{}",
         dm_channel_url(api_url, dm_channel_ref),
-        user_ref.host,
-        user_ref.name
+        user_path(user_ref)
     );
     info!("updating DM channel membership: {url}");
     patch_json_authed(
@@ -165,10 +162,9 @@ pub async fn delete_membership(
     user_ref: &UserRef,
 ) -> Result<()> {
     let url = format!(
-        "{}/users/{}/{}",
+        "{}/users/{}",
         dm_channel_url(api_url, dm_channel_ref),
-        user_ref.host,
-        user_ref.name
+        user_path(user_ref)
     );
     info!("deleting DM channel membership: {url}");
     delete_authed(client, &url, access_token, Capability::DmMembershipsWrite)
