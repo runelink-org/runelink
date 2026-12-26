@@ -9,7 +9,7 @@ use crate::error::Result;
 
 use super::{
     delete_authed, fetch_json, fetch_json_authed, patch_json_authed,
-    post_json_authed,
+    post_json_authed, user_path,
 };
 
 pub async fn create(
@@ -51,11 +51,7 @@ pub async fn fetch_by_ref(
     api_url: &str,
     user_ref: UserRef,
 ) -> Result<User> {
-    let url = format!(
-        "{api_url}/users/{host}/{name}",
-        host = user_ref.host,
-        name = user_ref.name
-    );
+    let url = format!("{api_url}/users/{}", user_path(&user_ref));
     info!("fetching user: {url}");
     fetch_json::<User>(client, &url, Capability::UsersRead).await
 }
@@ -67,7 +63,7 @@ pub async fn update(
     user_ref: &UserRef,
     update: &UserUpdate,
 ) -> Result<User> {
-    let url = format!("{api_url}/users/{}/{}", user_ref.host, user_ref.name);
+    let url = format!("{api_url}/users/{}", user_path(user_ref));
     info!("updating user: {url}");
     patch_json_authed(
         client,
@@ -85,11 +81,7 @@ pub async fn delete(
     access_token: &str,
     user_ref: UserRef,
 ) -> Result<()> {
-    let url = format!(
-        "{api_url}/users/{host}/{name}",
-        host = user_ref.host,
-        name = user_ref.name
-    );
+    let url = format!("{api_url}/users/{}", user_path(&user_ref));
     info!("deleting user: {url}");
     delete_authed(client, &url, access_token, Capability::UsersDelete).await
 }

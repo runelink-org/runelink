@@ -8,7 +8,9 @@ use runelink_types::{
 
 use crate::error::Result;
 
-use super::{fetch_json_authed, patch_json_authed, post_json_authed};
+use super::{
+    fetch_json_authed, patch_json_authed, path_segment, post_json_authed,
+};
 
 pub async fn create(
     client: &Client,
@@ -56,7 +58,7 @@ pub async fn update(
     let url = invites_url(api_url, server_ref);
     // Codes let people join, so they stay out of logs
     info!("updating invite: {url}");
-    let url = format!("{url}/{invite_code}");
+    let url = format!("{url}/{}", path_segment(invite_code));
     patch_json_authed(
         client,
         &url,
@@ -76,7 +78,7 @@ pub async fn revoke(
 ) -> Result<ServerInvite> {
     let url = invites_url(api_url, server_ref);
     info!("revoking invite: {url}");
-    let url = format!("{url}/{invite_code}/revoke");
+    let url = format!("{url}/{}/revoke", path_segment(invite_code));
     post_json_authed(
         client,
         &url,

@@ -1,5 +1,6 @@
 use runelink_types::host::Host;
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, str::FromStr};
+use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const MAX_USERNAME_LENGTH: usize = 32;
 pub const MAX_LOGIN_NAME_LENGTH: usize = 100;
@@ -95,6 +96,29 @@ pub fn validate_host(input: &str) -> Result<Host, ValidationError> {
         .map_err(|_| ValidationError::InvalidHost)
 }
 
+/// When something expires, as people enter it, or `None` for never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expiry(pub Option<OffsetDateTime>);
+
+impl FromStr for Expiry {
+    type Err = &'static str;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        if input == "never" {
+            return Ok(Self(None));
+        }
+        let days = input.strip_suffix('d').and_then(|days| days.parse().ok());
+        match days {
+            Some(days @ 1u32..) => OffsetDateTime::now_utc()
+                .checked_add(Duration::days(days.into())),
+            _ => OffsetDateTime::parse(input, &Rfc3339).ok(),
+        }
+        .filter(|expires_at| *expires_at > OffsetDateTime::now_utc())
+        .map(|expires_at| Self(Some(expires_at)))
+        .ok_or("use days such as 7d, a future RFC 3339 time, or never")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +170,27 @@ mod tests {
             ["example.com:abc", "example.com:7000:1", "exa$mple.com", ""]
         {
             assert!(validate_host(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn expiry_takes_days_times_and_never() {
+        assert_eq!("never".parse(), Ok(Expiry(None)));
+        let Expiry(time) = "9999-01-01T00:00:00Z".parse().unwrap();
+        assert_eq!(time.unwrap().unix_timestamp(), 253_370_764_800);
+        let Expiry(week) = "7d".parse().unwrap();
+        let left = week.unwrap() - OffsetDateTime::now_utc();
+        assert_eq!(left.whole_hours(), 7 * 24 - 1);
+        for invalid in [
+            "",
+            "7",
+            "0d",
+            "-1d",
+            "4294967295d",
+            "tomorrow",
+            "1970-01-01T00:00:00Z",
+        ] {
+            assert!(invalid.parse::<Expiry>().is_err(), "{invalid}");
         }
     }
 }

@@ -1,11 +1,9 @@
-use std::str::FromStr;
-
-use runelink_client::requests;
+use runelink_client::{requests, validation::Expiry};
 use runelink_types::{
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate, Timestamp},
     server::ServerRef,
 };
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use time::OffsetDateTime;
 
 use crate::{
     error::CliError,
@@ -79,28 +77,6 @@ pub struct InviteEditArgs {
     /// When it expires, such as 7d, 2027-01-31T12:00:00Z, or never
     #[clap(long, value_name = "WHEN")]
     pub expires: Expiry,
-}
-
-/// When an invite expires, or `None` for never.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Expiry(Option<OffsetDateTime>);
-
-impl FromStr for Expiry {
-    type Err = &'static str;
-
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        if input == "never" {
-            return Ok(Self(None));
-        }
-        let days = input.strip_suffix('d').and_then(|days| days.parse().ok());
-        match days {
-            Some(days @ 1u32..) => OffsetDateTime::now_utc()
-                .checked_add(Duration::days(days.into())),
-            _ => OffsetDateTime::parse(input, &Rfc3339).ok(),
-        }
-        .map(|expires_at| Self(Some(expires_at)))
-        .ok_or("use a number of days such as 7d, an RFC 3339 time, or never")
-    }
 }
 
 fn print_invite(invite: &ServerInvite, server_ref: &ServerRef) {
@@ -246,24 +222,4 @@ pub async fn handle_invite_commands(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expiry_takes_days_times_and_never() {
-        assert_eq!("never".parse(), Ok(Expiry(None)));
-        assert_eq!(
-            "1970-01-01T00:00:00Z".parse(),
-            Ok(Expiry(Some(OffsetDateTime::UNIX_EPOCH)))
-        );
-        let Expiry(week) = "7d".parse().unwrap();
-        let left = week.unwrap() - OffsetDateTime::now_utc();
-        assert_eq!(left.whole_hours(), 7 * 24 - 1);
-        for invalid in ["", "7", "0d", "-1d", "4294967295d", "tomorrow"] {
-            assert!(invalid.parse::<Expiry>().is_err(), "{invalid}");
-        }
-    }
 }

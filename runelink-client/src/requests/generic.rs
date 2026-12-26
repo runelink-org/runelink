@@ -1,12 +1,29 @@
+use std::fmt::Debug;
+
 use log::debug;
+use percent_encoding::{NON_ALPHANUMERIC, PercentEncode, utf8_percent_encode};
 use reqwest::Client;
-use runelink_types::capability::{Capability, HTTP_CAPABILITY_HEADER};
+use runelink_types::{
+    UserRef,
+    capability::{Capability, HTTP_CAPABILITY_HEADER},
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     capabilities::http_header_value,
     error::{Error, Result},
 };
+
+/// Escapes text for a URL's path, so that it stays a single segment, unless it
+/// is `.` or `..`.
+pub fn path_segment(text: &str) -> PercentEncode<'_> {
+    utf8_percent_encode(text, NON_ALPHANUMERIC)
+}
+
+/// The path of a user beneath a list of users.
+pub fn user_path(user_ref: &UserRef) -> String {
+    format!("{}/{}", user_ref.host, path_segment(&user_ref.name))
+}
 
 pub async fn fetch_text(client: &Client, url: &str) -> Result<String> {
     debug!("fetching text: {url}");
@@ -54,13 +71,10 @@ pub async fn post_json<I, O>(
     capability: Capability,
 ) -> Result<O>
 where
-    I: Serialize,
+    I: Debug + Serialize,
     O: DeserializeOwned,
 {
-    debug!(
-        "posting json: {url}\n{}",
-        serde_json::to_string_pretty(request_body).unwrap()
-    );
+    debug!("posting json: {url}\n{request_body:#?}");
     let response = client
         .post(url)
         .header(HTTP_CAPABILITY_HEADER, http_header_value(&capability)?)
@@ -138,13 +152,10 @@ pub async fn post_json_authed<I, O>(
     capability: Capability,
 ) -> Result<O>
 where
-    I: Serialize,
+    I: Debug + Serialize,
     O: DeserializeOwned,
 {
-    debug!(
-        "posting json (authenticated): {url}\n{}",
-        serde_json::to_string_pretty(request_body).unwrap()
-    );
+    debug!("posting json (authenticated): {url}\n{request_body:#?}");
     let response = client
         .post(url)
         .header("Authorization", format!("Bearer {access_token}"))
@@ -214,13 +225,10 @@ pub async fn patch_json_authed<I, O>(
     capability: Capability,
 ) -> Result<O>
 where
-    I: Serialize,
+    I: Debug + Serialize,
     O: DeserializeOwned,
 {
-    debug!(
-        "patching json (authenticated): {url}\n{}",
-        serde_json::to_string_pretty(request_body).unwrap()
-    );
+    debug!("patching json (authenticated): {url}\n{request_body:#?}");
     let response = client
         .patch(url)
         .header("Authorization", format!("Bearer {access_token}"))
@@ -237,4 +245,19 @@ where
     }
     let data = response.json::<O>().await?;
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_stay_a_single_segment_of_the_path() {
+        let host = "example.com".parse().expect("a valid host");
+        let user_ref = UserRef::new("../../a/users?b#c%2F d+e".into(), host);
+        assert_eq!(
+            user_path(&user_ref),
+            "example.com/%2E%2E%2F%2E%2E%2Fa%2Fusers%3Fb%23c%252F%20d%2Be"
+        );
+    }
 }

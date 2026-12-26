@@ -2487,6 +2487,7 @@ version = "0.10.4"
 dependencies = [
  "futures-util",
  "log",
+ "percent-encoding",
  "rand 0.10.3",
  "reqwest",
  "runelink-types",
@@ -2563,6 +2564,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "thiserror 2.0.21",
  "time",
 ]

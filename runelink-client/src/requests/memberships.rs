@@ -13,6 +13,7 @@ use crate::error::Result;
 
 use super::{
     delete_authed, fetch_json_authed, patch_json_authed, post_json_authed,
+    user_path,
 };
 
 pub async fn fetch_by_user(
@@ -21,11 +22,7 @@ pub async fn fetch_by_user(
     access_token: &str,
     user_ref: UserRef,
 ) -> Result<Vec<ServerMembership>> {
-    let url = format!(
-        "{api_url}/users/{host}/{name}/servers",
-        host = user_ref.host,
-        name = user_ref.name
-    );
+    let url = format!("{api_url}/users/{}/servers", user_path(&user_ref));
     info!("fetching memberships by user: {url}");
     fetch_json_authed::<Vec<ServerMembership>>(
         client,
@@ -64,8 +61,10 @@ pub async fn fetch_member_by_user_and_server(
     user_ref: UserRef,
 ) -> Result<runelink_types::ServerMember> {
     let url = format!(
-        "{api_url}/servers/{}/{}/users/{}/{}",
-        server_ref.host, server_ref.id, user_ref.host, user_ref.name
+        "{api_url}/servers/{}/{}/users/{}",
+        server_ref.host,
+        server_ref.id,
+        user_path(&user_ref)
     );
     info!("fetching member by user and server: {url}");
     fetch_json_authed::<runelink_types::ServerMember>(
@@ -108,8 +107,10 @@ pub async fn update(
     membership_update: &ServerMembershipUpdate,
 ) -> Result<FullServerMembership> {
     let url = format!(
-        "{api_url}/servers/{}/{}/users/{}/{}",
-        server_ref.host, server_ref.id, user_ref.host, user_ref.name
+        "{api_url}/servers/{}/{}/users/{}",
+        server_ref.host,
+        server_ref.id,
+        user_path(user_ref)
     );
     info!("updating server membership: {url}");
     patch_json_authed(
@@ -130,8 +131,10 @@ pub async fn delete(
     user_ref: UserRef,
 ) -> Result<()> {
     let url = format!(
-        "{api_url}/servers/{}/{}/users/{}/{}",
-        server_ref.host, server_ref.id, user_ref.host, user_ref.name
+        "{api_url}/servers/{}/{}/users/{}",
+        server_ref.host,
+        server_ref.id,
+        user_path(&user_ref)
     );
     info!("deleting server membership: {url}");
     delete_authed(client, &url, access_token, Capability::MembershipsWrite)

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     MAX_CONCURRENT_REQUESTS,
-    channels::{Dm, fetch_dm_channels},
+    dms::{Dm, fetch_dm_channels},
 };
 use crate::{Effect, Result, Session, Tool, text::Text};
 
@@ -63,6 +63,7 @@ impl Tool for ListUnread {
             api_url,
             access_token,
             user_ref,
+            ..
         } = session;
         let (positions, servers, dms) = try_join!(
             requests::read_positions::fetch_all(client, api_url, access_token),
