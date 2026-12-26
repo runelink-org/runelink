@@ -2182,6 +2182,26 @@ mod tests {
         refused(join(a, Some(&for_a.code)).await);
         assert!(set_expiry(&for_a.code, None).await.is_err());
 
+        // Which they can use without its code.
+        invite(NewServerInvite {
+            user_ref: Some(b.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        refused(join(a, None).await);
+        join(b, None).await.unwrap();
+        // Leaving revokes one they didn't use.
+        let unused = invite(NewServerInvite {
+            user_ref: Some(b.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        leave(b).await;
+        refused(join(b, None).await);
+        refused(join(b, Some(&unused.code)).await);
+
         // For the first two people, however fast they are.
         let for_two = invite(NewServerInvite {
             max_uses: Some(2),
@@ -2212,6 +2232,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(open.expires_at, None);
+        refused(join(a, None).await);
         join(a, Some(&open.code)).await.unwrap();
         set_expiry(&open.code, Some(open.created_at)).await.unwrap();
         refused(join(b, Some(&open.code)).await);
@@ -2255,17 +2276,20 @@ mod tests {
         }
 
         // Everything stays on record.
-        let mut invites = queries::invites::get(&*f.pool, server.id, None)
-            .await
-            .unwrap();
+        let mut invites =
+            queries::invites::get(&*f.pool, server.id, None, None)
+                .await
+                .unwrap();
         invites.reverse();
         let users = invites.iter().map(|invite| {
             invite.uses.iter().map(|u| &u.user_ref).collect::<Vec<_>>()
         });
         let users: Vec<_> = users.collect();
         assert_eq!(users[0], [a]);
-        assert_eq!(users[1].len(), 2);
-        assert_eq!(users[2], [a, b]);
+        assert_eq!(users[1], [b]);
+        assert!(users[2].is_empty());
+        assert_eq!(users[3].len(), 2);
+        assert_eq!(users[4], [a, b]);
         assert!(
             invites
                 .iter()
