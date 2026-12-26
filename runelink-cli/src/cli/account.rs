@@ -12,7 +12,7 @@ use crate::{
     },
     error::CliError,
     storage::{AccountConfig, resolve_api_url},
-    storage_auth::{AccountAuth, AuthCache},
+    storage_auth::AccountAuth,
     util::{self, parse_user_ref_input},
 };
 
@@ -310,11 +310,9 @@ pub async fn handle_account_commands(
                 requests::auth::signup(ctx.client, &api_url, &signup_req)
                     .await?;
             let user_ref = user.as_ref();
-            ctx.config.get_or_create_account_config(user_ref.clone());
-            if ctx.config.accounts.len() == 1 {
-                ctx.config.active_account = Some(user_ref.clone());
-            }
-            ctx.config.save()?;
+            ctx.config.update(|config| {
+                config.get_or_create_account_config(user_ref.clone());
+            })?;
             if let Err(error) =
                 ctx.login_with_password(&user_ref, Some(password)).await
             {
@@ -390,8 +388,9 @@ pub async fn handle_account_commands(
                         )),
                         error => error.into(),
                     })?;
-                    ctx.config.get_or_create_account_config(user.as_ref());
-                    ctx.config.save()?;
+                    ctx.config.update(|config| {
+                        config.get_or_create_account_config(user.as_ref());
+                    })?;
                     ctx.config
                         .get_account_config(user_ref)
                         .expect("Account should exist after creation")
@@ -429,10 +428,11 @@ pub async fn handle_account_commands(
                         .await?;
                 }
             }
-            if login_args.switch || ctx.config.get_active_account().is_none() {
-                ctx.config.active_account = Some(account_user_ref.clone());
-                ctx.config.save()?;
-            }
+            ctx.config.update(|config| {
+                if login_args.switch || config.get_active_account().is_none() {
+                    config.active_account = Some(account_user_ref.clone());
+                }
+            })?;
 
             let status = AccountStatus::new(
                 &account_user_ref,
@@ -465,10 +465,11 @@ pub async fn handle_account_commands(
                     "Couldn't end the session on the host: it didn't respond."
                 ),
             }
-            *ctx.auth_cache = AuthCache::load()?;
-            let message = if ctx.auth_cache.remove(&account.user_ref).is_some()
-            {
-                ctx.auth_cache.save()?;
+            let mut logged_out = false;
+            ctx.auth_cache.update(|auth_cache| {
+                logged_out = auth_cache.remove(&account.user_ref).is_some();
+            })?;
+            let message = if logged_out {
                 "Logged out successfully"
             } else {
                 "Not logged in"
@@ -563,14 +564,15 @@ pub async fn handle_account_commands(
             )
             .await?;
 
-            *ctx.auth_cache = AuthCache::load()?;
-            ctx.auth_cache.remove(&user_ref);
-            ctx.config.accounts.retain(|a| a.user_ref != user_ref);
-            if ctx.config.active_account.as_ref() == Some(&user_ref) {
-                ctx.config.active_account = None;
-            }
-            ctx.config.save()?;
-            ctx.auth_cache.save()?;
+            ctx.config.update(|config| {
+                config.accounts.retain(|a| a.user_ref != user_ref);
+                if config.active_account.as_ref() == Some(&user_ref) {
+                    config.active_account = None;
+                }
+            })?;
+            ctx.auth_cache.update(|auth_cache| {
+                auth_cache.remove(&user_ref);
+            })?;
 
             ctx.message(format!("Deleted account/user: {user_ref}"));
         }
@@ -608,8 +610,9 @@ pub async fn handle_account_commands(
                 eprintln!("Logging in to {user_ref}");
                 ctx.login_with_password(&user_ref, None).await?;
             }
-            ctx.config.active_account = Some(user_ref.clone());
-            ctx.config.save()?;
+            ctx.config.update(|config| {
+                config.active_account = Some(user_ref.clone());
+            })?;
             let status = AccountStatus::new(
                 &user_ref,
                 ctx.auth_cache.get(&user_ref),
