@@ -4,8 +4,10 @@ use runelink_client::{Error as ClientError, requests};
 use runelink_types::{Host, UserRef};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::{fmt, fs};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::{fmt, mem};
 use uuid::Uuid;
 
 use crate::cli::input::{can_prompt, confirm};
@@ -13,7 +15,7 @@ use crate::error::CliError;
 
 const CONFIG_FILENAME: &str = "config.json";
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 pub struct AppConfig {
     pub active_account: Option<UserRef>,
     pub default_server: Option<Uuid>,
@@ -25,13 +27,13 @@ pub struct AppConfig {
     pub http_approved_hosts: Vec<Host>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AccountConfig {
     #[serde(flatten)]
     pub user_ref: UserRef,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct HostConfig {
     #[serde(default = "default_secure")]
     pub secure: bool,
@@ -49,12 +51,19 @@ impl fmt::Display for AccountConfig {
 #[allow(dead_code)]
 impl AppConfig {
     pub fn load() -> Result<Self, CliError> {
-        let config: AppConfig = load_data(CONFIG_FILENAME)?;
-        Ok(config)
+        load_data(&get_data_file_path(CONFIG_FILENAME)?)
     }
 
-    pub fn save(&self) -> Result<(), CliError> {
-        save_data(self, CONFIG_FILENAME)
+    /// Reloads the config, applies `change`, and saves it if that changed it.
+    pub fn update(
+        &mut self,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<(), CliError> {
+        let mut config =
+            update_data(&get_data_file_path(CONFIG_FILENAME)?, change)?;
+        config.http_approved_hosts = mem::take(&mut self.http_approved_hosts);
+        *self = config;
+        Ok(())
     }
 
     pub fn get_active_account(&self) -> Option<&AccountConfig> {
@@ -151,23 +160,25 @@ pub async fn resolve_api_url(
                     if !config.http_approved_hosts.contains(host) {
                         confirm_insecure_host(host)?;
                     }
-                    config.hosts.insert(
-                        host.clone(),
-                        HostConfig {
-                            secure: false,
-                            allow_insecure: true,
-                        },
-                    );
-                    config.save()?;
+                    config.update(|config| {
+                        config.hosts.insert(
+                            host.clone(),
+                            HostConfig {
+                                secure: false,
+                                allow_insecure: true,
+                            },
+                        );
+                    })?;
                     return Ok(api_url);
                 }
                 let changed = config
                     .host_config(host)
                     .map(|host_config| host_config.secure != secure)
                     .unwrap_or(true);
-                config.set_host_secure(host, secure);
                 if changed {
-                    config.save()?;
+                    config.update(|config| {
+                        config.set_host_secure(host, secure)
+                    })?;
                 }
                 return Ok(api_url);
             }
@@ -241,9 +252,9 @@ fn is_transport_error(error: &ClientError) -> bool {
 pub fn get_data_dir() -> Result<PathBuf, CliError> {
     if let Some(proj_dirs) = ProjectDirs::from("com", "RuneLink", "RuneLink") {
         let data_dir = proj_dirs.data_dir();
-        if !data_dir.exists() {
-            fs::create_dir_all(data_dir)?;
-        }
+        fs::create_dir_all(data_dir)?;
+        #[cfg(unix)]
+        restrict_dir(data_dir);
         Ok(data_dir.to_path_buf())
     } else {
         Err(CliError::ConfigError(
@@ -256,19 +267,97 @@ pub fn get_data_file_path(filename: &str) -> Result<PathBuf, CliError> {
     Ok(get_data_dir()?.join(filename))
 }
 
-pub fn load_data<T>(filename: &str) -> Result<T, CliError>
+pub fn load_data<T>(file_path: &Path) -> Result<T, CliError>
 where
     T: for<'de> Deserialize<'de> + Default,
 {
-    let file_path = get_data_file_path(filename)?;
-    if !file_path.exists() {
-        return Ok(T::default());
+    // Saves replace the file, so it is never read while partly written.
+    if let Ok(data) = read_data(file_path)? {
+        return Ok(data);
     }
-    let data = fs::read(&file_path)?;
+    let _lock = lock_data(file_path)?;
+    load_locked(file_path)
+}
+
+/// Reloads the data, applies `change`, and saves it if that changed it, without
+/// losing changes that other commands make at the same time.
+pub fn update_data<T>(
+    file_path: &Path,
+    change: impl FnOnce(&mut T),
+) -> Result<T, CliError>
+where
+    T: Serialize + for<'de> Deserialize<'de> + Default + Clone + PartialEq,
+{
+    let _lock = lock_data(file_path)?;
+    let mut data: T = load_locked(file_path)?;
+    let saved = data.clone();
+    change(&mut data);
+    if data != saved {
+        // If it is a symlink, replace the file it links to
+        let file_path = fs::canonicalize(file_path)
+            .unwrap_or_else(|_| file_path.to_path_buf());
+        // The lock keeps other commands from using the same temporary file
+        let temp_path = file_path.with_extension("json.tmp");
+        let mut file = open_private(&temp_path)?;
+        file.set_len(0)?;
+        file.write_all(&serde_json::to_vec_pretty(&data)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(temp_path, file_path)?;
+    }
+    Ok(data)
+}
+
+/// Keeps other commands from saving the data, or moving it to a backup, until
+/// the returned file is dropped. Don't hold it during requests or prompts.
+fn lock_data(file_path: &Path) -> Result<File, CliError> {
+    let file = open_private(&file_path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Opens a file for writing, creating it so that only its owner can access it.
+fn open_private(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Keeps other users out of the data directory, as older versions let them read
+/// the files in it. Errors are ignored, since the data may still be usable.
+#[cfg(unix)]
+fn restrict_dir(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(metadata) = fs::metadata(dir) {
+        // Without making a read-only directory writable
+        let mode = metadata.permissions().mode() & 0o700;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode));
+    }
+}
+
+/// Reads the saved data, or the default if there is none. The inner error is
+/// for data that can't be parsed.
+fn read_data<T>(file_path: &Path) -> Result<serde_json::Result<T>, CliError>
+where
+    T: for<'de> Deserialize<'de> + Default,
+{
+    let data = match fs::read(file_path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        result => result?,
+    };
     if data.iter().all(u8::is_ascii_whitespace) {
-        return Ok(T::default());
+        return Ok(Ok(T::default()));
     }
-    match serde_json::from_slice(&data) {
+    Ok(serde_json::from_slice(&data))
+}
+
+fn load_locked<T>(file_path: &Path) -> Result<T, CliError>
+where
+    T: for<'de> Deserialize<'de> + Default,
+{
+    match read_data(file_path)? {
         Ok(data) => Ok(data),
         // Such as one saved by an older version, which isn't migrated
         Err(error) => {
@@ -280,7 +369,7 @@ where
                     file_path.with_extension(format!("json.bak.{index}"));
                 index += 1;
             }
-            fs::rename(&file_path, &backup_path)?;
+            fs::rename(file_path, &backup_path)?;
             eprintln!(
                 "Couldn't read {} ({error}), so it was moved to {} and a new one will be created.",
                 file_path.display(),
@@ -291,19 +380,58 @@ where
     }
 }
 
-pub fn save_data<T>(data: &T, filename: &str) -> Result<(), CliError>
-where
-    T: Serialize,
-{
-    let file_path = get_data_file_path(filename)?;
-    let data_str = serde_json::to_string_pretty(data)?;
-    fs::write(file_path, data_str)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_data_path() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rune-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        dir.join("data.json")
+    }
+
+    #[test]
+    fn simultaneous_updates_are_all_saved() {
+        let path = temp_data_path();
+        std::thread::scope(|scope| {
+            for i in 0..20 {
+                let path = &path;
+                scope.spawn(move || {
+                    update_data(path, |data: &mut Vec<i32>| data.push(i))
+                        .unwrap();
+                });
+            }
+        });
+        let mut data: Vec<i32> = load_data(&path).unwrap();
+        data.sort();
+        assert_eq!(data, (0..20).collect::<Vec<_>>());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_is_private_and_saved_through_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let link = temp_data_path();
+        let dir = link.parent().unwrap();
+        let target = dir.join("target.json");
+        fs::write(&target, "[1]").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        restrict_dir(dir);
+        update_data(&link, |data: &mut Vec<i32>| data.push(2)).unwrap();
+
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"[\n  1,\n  2\n]");
+        for (path, mode) in [(dir, 0o700), (&target, 0o600)] {
+            let permissions = fs::metadata(path).unwrap().permissions();
+            assert_eq!(permissions.mode() & 0o777, mode);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn discovered_http_is_not_approval() {

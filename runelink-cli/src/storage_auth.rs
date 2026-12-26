@@ -3,12 +3,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::error::CliError;
-use crate::storage::{load_data, save_data};
+use crate::storage::{get_data_file_path, load_data, update_data};
 
 const AUTH_CACHE_FILENAME: &str = "auth.json";
 
 /// Cached authentication data for a single account.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AccountAuth {
     /// Long-lived refresh token, unless logged in with an API token
     pub refresh_token: Option<String>,
@@ -24,7 +24,7 @@ pub struct AccountAuth {
 
 /// Auth cache storing authentication data for multiple accounts.
 /// Keys are "name@host" identity strings (JSON requires string keys).
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 pub struct AuthCache {
     pub accounts: HashMap<String, AccountAuth>,
 }
@@ -32,12 +32,17 @@ pub struct AuthCache {
 impl AuthCache {
     /// Load auth cache from disk.
     pub fn load() -> Result<Self, CliError> {
-        load_data(AUTH_CACHE_FILENAME)
+        load_data(&get_data_file_path(AUTH_CACHE_FILENAME)?)
     }
 
-    /// Save auth cache to disk.
-    pub fn save(&self) -> Result<(), CliError> {
-        save_data(self, AUTH_CACHE_FILENAME)
+    /// Reloads the auth cache, applies `change`, and saves it if that changed
+    /// it.
+    pub fn update(
+        &mut self,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<(), CliError> {
+        *self = update_data(&get_data_file_path(AUTH_CACHE_FILENAME)?, change)?;
+        Ok(())
     }
 
     /// Get auth data for a user.

@@ -216,13 +216,13 @@ impl<'a> CliContext<'a> {
 
         // Keep a logout, or a newer token from another command, made while
         // this refresh was in flight.
-        *self.auth_cache = AuthCache::load()?;
-        if self.auth_cache.get(user_ref).is_some_and(|stored| {
-            stored.refresh_token.as_ref() == Some(&sent_refresh_token)
-        }) {
-            self.auth_cache.set(user_ref, auth);
-            self.auth_cache.save()?;
-        }
+        self.auth_cache.update(|auth_cache| {
+            if auth_cache.get(user_ref).is_some_and(|stored| {
+                stored.refresh_token.as_ref() == Some(&sent_refresh_token)
+            }) {
+                auth_cache.set(user_ref, auth);
+            }
+        })?;
 
         Ok(Some(token_response.access_token))
     }
@@ -337,21 +337,17 @@ impl<'a> CliContext<'a> {
         tokens: TokenResponse,
         client_id: String,
     ) -> Result<(), CliError> {
-        *self.auth_cache = AuthCache::load()?;
-        self.auth_cache.set(
-            user_ref,
-            AccountAuth {
-                refresh_token: Some(tokens.refresh_token),
-                access_token: Some(tokens.access_token),
-                expires_at: Some(
-                    OffsetDateTime::now_utc().unix_timestamp()
-                        + tokens.expires_in,
-                ),
-                client_id: Some(client_id),
-                scope: None,
-            },
-        );
-        self.auth_cache.save()
+        let auth = AccountAuth {
+            refresh_token: Some(tokens.refresh_token),
+            access_token: Some(tokens.access_token),
+            expires_at: Some(
+                OffsetDateTime::now_utc().unix_timestamp() + tokens.expires_in,
+            ),
+            client_id: Some(client_id),
+            scope: None,
+        };
+        self.auth_cache
+            .update(|auth_cache| auth_cache.set(user_ref, auth))
     }
 
     /// Logs in with an API token, which is stored after checking that it
@@ -377,18 +373,15 @@ impl<'a> CliContext<'a> {
                 user_info.sub
             )));
         }
-        *self.auth_cache = AuthCache::load()?;
-        self.auth_cache.set(
-            user_ref,
-            AccountAuth {
-                refresh_token: None,
-                access_token: Some(token),
-                expires_at: None,
-                client_id: None,
-                scope: None,
-            },
-        );
-        self.auth_cache.save()
+        let auth = AccountAuth {
+            refresh_token: None,
+            access_token: Some(token),
+            expires_at: None,
+            client_id: None,
+            scope: None,
+        };
+        self.auth_cache
+            .update(|auth_cache| auth_cache.set(user_ref, auth))
     }
 
     /// Ends the stored session on the home host. API tokens stay valid, as

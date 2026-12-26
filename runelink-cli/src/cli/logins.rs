@@ -7,7 +7,6 @@ use time::{Duration, OffsetDateTime};
 
 use crate::{
     error::CliError,
-    storage_auth::AuthCache,
     util::{ShowIds, format_timestamp, list_label},
 };
 
@@ -201,9 +200,9 @@ async fn fetch_sessions(
 /// Removes the account's stored credentials after its own session has ended.
 fn forget_session(ctx: &mut CliContext<'_>) -> Result<(), CliError> {
     let account = ctx.account.ok_or(CliError::MissingAccount)?;
-    *ctx.auth_cache = AuthCache::load()?;
-    ctx.auth_cache.remove(&account.user_ref);
-    ctx.auth_cache.save()
+    ctx.auth_cache.update(|auth_cache| {
+        auth_cache.remove(&account.user_ref);
+    })
 }
 
 pub async fn handle_password_commands(

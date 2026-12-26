@@ -127,11 +127,12 @@ pub async fn handle_linked_account_commands(
             if !already_logged_in {
                 ctx.login_with_link(&user_ref).await?;
             }
-            ctx.config.get_or_create_account_config(user_ref.clone());
-            if args.switch {
-                ctx.config.active_account = Some(user_ref.clone());
-            }
-            ctx.config.save()?;
+            ctx.config.update(|config| {
+                config.get_or_create_account_config(user_ref.clone());
+                if args.switch {
+                    config.active_account = Some(user_ref.clone());
+                }
+            })?;
             let status = AccountStatus::new(
                 &user_ref,
                 ctx.auth_cache.get(&user_ref),
