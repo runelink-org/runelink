@@ -14,7 +14,7 @@ use crate::{
     auth::Session,
     auth_service,
     bearer_auth::Credential,
-    db::DbPool,
+    db::{self, DbPool},
     error::{ApiError, ApiResult},
     ids::ConnId,
     queries,
@@ -71,7 +71,7 @@ pub async fn create_api_token(
         &auth.user_ref,
         &name,
         &auth_service::hash_api_token(&token),
-        new_token.expires_at,
+        new_token.expires_at.map(db::storable_expiry).transpose()?,
     )
     .await?;
     Ok(CreatedApiToken { login, token })

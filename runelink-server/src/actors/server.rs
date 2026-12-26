@@ -40,7 +40,6 @@ use crate::{
     auth_service::NAME_REUSE_DELAY,
     channel_tree, db,
     error::{ApiError, ApiResult},
-    ops::read_positions::is_storable,
     queries,
 };
 
@@ -449,7 +448,7 @@ async fn apply(
                 ));
             }
             invite.expires_at =
-                update.expires_at.map(invite_expiry).transpose()?;
+                update.expires_at.map(db::storable_expiry).transpose()?;
             queries::invites::update_expiry(
                 &mut *conn,
                 &invite_code,
@@ -954,17 +953,6 @@ async fn get_invite(
         .ok_or(ApiError::NotFound)
 }
 
-/// An expiry as the database stores it, failing if it can't.
-fn invite_expiry(expires_at: OffsetDateTime) -> ApiResult<OffsetDateTime> {
-    let expires_at = db::to_microseconds(expires_at);
-    if !is_storable(expires_at) {
-        return Err(ApiError::BadRequest(
-            "The expiration must be between the years 0 and 9999".into(),
-        ));
-    }
-    Ok(expires_at)
-}
-
 fn new_server_invite(
     new_invite: NewServerInvite,
     creator: UserRef,
@@ -986,7 +974,7 @@ fn new_server_invite(
     let now = db::now();
     let expires_at = match new_invite.expires_at {
         Some(expires_at) => expires_at
-            .map(|expires_at| invite_expiry(expires_at.0))
+            .map(|expires_at| db::storable_expiry(expires_at.0))
             .transpose()?,
         None if max_uses == Some(1) => Some(now + SINGLE_USE_INVITE_LIFETIME),
         None => Some(now + MULTI_USE_INVITE_LIFETIME),

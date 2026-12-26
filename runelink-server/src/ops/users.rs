@@ -1,3 +1,4 @@
+use runelink_client::validation::validate_username;
 use runelink_types::{
     user::{NewUser, User, UserRef, UserUpdate},
     ws::{FederationWsReply, FederationWsRequest},
@@ -23,10 +24,13 @@ pub async fn create(
             "Users can only be created for this host".into(),
         ));
     }
-    // Stored under this host's own name, however the request spelled it.
+    let name = validate_username(&new_user.name)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let new_user = NewUser {
+        name,
+        // This host's own name, however the request spelled it
         host: state.config.public_host().clone(),
-        ..new_user.clone()
+        role: new_user.role,
     };
     state
         .actors
