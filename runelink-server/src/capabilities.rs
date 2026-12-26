@@ -130,7 +130,7 @@ pub const fn federation_websocket(
         Capability::ThreadsRead => threads::READ_VERSIONS,
         Capability::ThreadsUpdate => threads::UPDATE_VERSIONS,
         Capability::UsersCreate => &[],
-        Capability::UsersDelete => users::DELETE_VERSIONS,
+        Capability::UsersDelete => &[],
         Capability::UsersEvents => users::EVENTS_VERSIONS,
         Capability::UsersRead => users::READ_VERSIONS,
         Capability::UsersUpdate => &[],

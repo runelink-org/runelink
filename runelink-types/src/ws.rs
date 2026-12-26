@@ -53,7 +53,7 @@ use crate::{
         ServerThreadPage, ServerThreadPageQuery, ServerThreadRef,
         ServerThreadUpdate,
     },
-    user::{NewUser, User, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
 };
 
 use crate::capability::{Capability, CapabilityHello, CapabilityWelcome};
@@ -803,9 +803,6 @@ pub enum FederationWsRequest {
     UsersGetByRef {
         user_ref: UserRef,
     },
-    UsersDelete {
-        user_ref: UserRef,
-    },
     MembershipsCreate {
         new_membership: NewServerMembershipFull,
     },
@@ -1017,7 +1014,6 @@ impl FederationWsRequest {
         match self {
             Self::ConnectionState => Capability::ConnectionState,
             Self::UsersGetByRef { .. } => Capability::UsersRead,
-            Self::UsersDelete { .. } => Capability::UsersDelete,
             Self::MembershipsGetMembersByServer { .. }
             | Self::MembershipsGetByUserAndServer { .. } => {
                 Capability::MembershipsRead
@@ -1090,7 +1086,6 @@ pub enum FederationWsReply {
     MessagesUpdate(Message),
     ConnectionState(FederationWsConnectionState),
     UsersGetByRef(User),
-    UsersDelete,
     MembershipsCreate(FullServerMembership),
     MembershipsUpdate(FullServerMembership),
     MembershipsDelete,
@@ -1232,7 +1227,6 @@ impl FederationWsReply {
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
-            | Self::UsersDelete
             | Self::MembershipsDelete
             | Self::MembershipsGetMembersByServer(_)
             | Self::MembershipsGetByUserAndServer(_)
@@ -1408,9 +1402,8 @@ pub enum FederationWsUpdate {
     DmMembersListed(HashMap<DmChannelId, HashSet<String>>),
     /// A user of the sending host was changed.
     RemoteUserUpserted(User),
-    RemoteUserDeleted {
-        user_ref: UserRef,
-    },
+    /// An account of the sending host was deleted.
+    RemoteUserDeleted(UserAccount),
     /// A user's presence status, sent by their home host to the hosts of the
     /// servers and DM channels they are in.
     PresenceStatusUpdated(UserPresenceStatus),
@@ -1466,7 +1459,7 @@ impl FederationWsUpdate {
                 &membership.dm_channel.host
             }
             Self::RemoteUserUpserted(user) => &user.host,
-            Self::RemoteUserDeleted { user_ref }
+            Self::RemoteUserDeleted(UserAccount { user_ref, .. })
             | Self::PresenceStatusUpdated(UserPresenceStatus {
                 user_ref,
                 ..
@@ -1488,7 +1481,7 @@ impl FederationWsUpdate {
 
     pub fn capability(&self) -> Capability {
         match self {
-            Self::RemoteUserUpserted(_) | Self::RemoteUserDeleted { .. } => {
+            Self::RemoteUserUpserted(_) | Self::RemoteUserDeleted(_) => {
                 Capability::UsersEvents
             }
             Self::MembershipUpserted(_)
@@ -1553,7 +1546,8 @@ pub enum FederationWsEnvelope {
     Request {
         request_id: RequestId,
         event_id: EventId,
-        delegated_user_ref: Option<UserRef>,
+        /// The sending host's user that the request is for, if any.
+        delegated_user: Option<UserAccount>,
         request: FederationWsRequest,
     },
     Reply {
@@ -1739,10 +1733,7 @@ mod tests {
             Some(&b)
         );
         assert_eq!(
-            FederationWsUpdate::RemoteUserDeleted {
-                user_ref: user_ref.clone()
-            }
-            .owner(),
+            FederationWsUpdate::RemoteUserDeleted(user(&b).into()).owner(),
             Some(&b)
         );
         assert_eq!(

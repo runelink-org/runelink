@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, time::Duration};
 use runelink_types::{
     channel::TextChannelOwner,
     host::Host,
-    user::{NewUser, User, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use tokio::sync::mpsc;
@@ -17,7 +17,6 @@ use tokio::sync::mpsc;
 use super::{Actors, Envelope, MAILBOX_CAPACITY, UserMailbox};
 use crate::{
     auth::{Authorization, Facts, Role},
-    auth_service::NAME_REUSE_DELAY,
     db::DbPool,
     error::{ApiError, ApiResult},
     queries,
@@ -55,8 +54,9 @@ pub(super) enum UserOp {
     UpsertRemote(User),
     /// Delete a home user, telling every host that knows them.
     DeleteHome,
-    /// Delete the record of a remote user whose home host deleted them.
-    DeleteRemote,
+    /// Delete the record of a remote user's account, unless another one has the
+    /// name now.
+    DeleteRemote(UserAccount),
 }
 
 #[derive(Debug)]
@@ -140,15 +140,14 @@ async fn execute(
             first_login,
         } => {
             let mut tx = ctx.db_pool.begin().await?;
-            let user =
-                queries::users::insert(&mut tx, &new_user, NAME_REUSE_DELAY)
-                    .await
-                    .map_err(|error| match error {
-                        ApiError::UniqueViolation => ApiError::Conflict(
-                            "The name is already taken".into(),
-                        ),
-                        error => error,
-                    })?;
+            let user = queries::users::insert(&mut tx, &new_user)
+                .await
+                .map_err(|error| match error {
+                    ApiError::UniqueViolation => {
+                        ApiError::Conflict("The name is already taken".into())
+                    }
+                    error => error,
+                })?;
             let user_ref = user.as_ref();
             match first_login {
                 Some(FirstLogin::Password { hash }) => {
@@ -201,9 +200,7 @@ async fn execute(
             // Stored even for a user unknown here, so that a join in flight
             // with an older copy doesn't bring it back.
             let mut tx = ctx.db_pool.begin().await?;
-            let stored =
-                queries::users::upsert_remote(&mut tx, &user, NAME_REUSE_DELAY)
-                    .await?;
+            let stored = queries::users::upsert_remote(&mut tx, &user).await?;
             tx.commit().await?;
             if let Some(user) = stored {
                 let _ = ctx
@@ -215,7 +212,11 @@ async fn execute(
         }
 
         UserOp::DeleteHome => {
-            delete(actors, user_ref).await?;
+            let account =
+                queries::users::get_by_ref(&*ctx.db_pool, user_ref.clone())
+                    .await?
+                    .into();
+            delete(actors, &account).await?;
             ctx.client_ws_manager.deauthenticate_user(user_ref).await;
             let _ = ctx
                 .client_ws_manager
@@ -227,20 +228,26 @@ async fn execute(
             // known to belong to, which misses a join still in flight.
             let _ = ctx
                 .federation_ws_manager
-                .broadcast_update(FederationWsUpdate::RemoteUserDeleted {
-                    user_ref: user_ref.clone(),
-                })
+                .broadcast_update(FederationWsUpdate::RemoteUserDeleted(
+                    account,
+                ))
                 .await;
             Ok(UserOutput::Done)
         }
 
-        UserOp::DeleteRemote => {
+        UserOp::DeleteRemote(account) => {
             // Recorded first, even for a user unknown here, so that joins in
             // flight are refused rather than keep the deletion retrying.
-            queries::users::mark_deleted(&ctx.db_pool, user_ref).await?;
-            match delete(actors, user_ref).await {
-                Ok(()) | Err(ApiError::NotFound) => {}
-                Err(error) => return Err(error),
+            queries::users::mark_deleted(&ctx.db_pool, &account).await?;
+            let stored =
+                queries::users::find_by_ref(&*ctx.db_pool, user_ref.clone())
+                    .await?;
+            match stored {
+                Some(stored) if stored.created_at != account.created_at => {
+                    return Ok(UserOutput::Done);
+                }
+                Some(_) => delete(actors, &account).await?,
+                None => {}
             }
             let _ = ctx
                 .client_ws_manager
@@ -258,7 +265,8 @@ async fn execute(
 /// memberships, so one added meanwhile is removed on the next attempt rather
 /// than bypassing its owner's actor. One-to-one DM channels keep their other
 /// member.
-async fn delete(actors: &Actors, user_ref: &UserRef) -> ApiResult<()> {
+async fn delete(actors: &Actors, account: &UserAccount) -> ApiResult<()> {
+    let user_ref = &account.user_ref;
     let ctx = &actors.ctx;
     for _ in 0..DELETE_ATTEMPTS {
         // The database refuses this too, but only after the memberships are
@@ -311,13 +319,7 @@ async fn delete(actors: &Actors, user_ref: &UserRef) -> ApiResult<()> {
                 Err(error) => return Err(error),
             }
         }
-        match queries::users::delete(
-            &ctx.db_pool,
-            user_ref.clone(),
-            NAME_REUSE_DELAY,
-        )
-        .await
-        {
+        match queries::users::delete(&ctx.db_pool, account).await {
             Err(ApiError::ForeignKeyViolation) => continue,
             result => return result,
         }

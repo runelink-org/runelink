@@ -24,7 +24,7 @@ use runelink_types::{
     },
     host::Host,
     ids::{EventId, RequestId},
-    user::UserRef,
+    user::UserAccount,
     ws::{
         FederationWsEnvelope, FederationWsReply, FederationWsRequest,
         FederationWsUpdate, WsError,
@@ -261,7 +261,7 @@ impl FederationWsManager {
         &self,
         state: &AppState,
         host: &Host,
-        delegated_user_ref: Option<UserRef>,
+        delegated_user: Option<UserAccount>,
         request: FederationWsRequest,
         timeout: StdDuration,
     ) -> FederationRequestResult<FederationWsReply> {
@@ -270,13 +270,8 @@ impl FederationWsManager {
                 host: host.clone(),
             });
         }
-        self.send_request_if_connected(
-            host,
-            delegated_user_ref,
-            request,
-            timeout,
-        )
-        .await
+        self.send_request_if_connected(host, delegated_user, request, timeout)
+            .await
     }
 
     /// Sends a request to `host` only on a connection it already has, never
@@ -284,7 +279,7 @@ impl FederationWsManager {
     pub async fn send_request_if_connected(
         &self,
         host: &Host,
-        delegated_user_ref: Option<UserRef>,
+        delegated_user: Option<UserAccount>,
         request: FederationWsRequest,
         timeout: StdDuration,
     ) -> FederationRequestResult<FederationWsReply> {
@@ -314,7 +309,7 @@ impl FederationWsManager {
         let envelope = FederationWsEnvelope::Request {
             request_id,
             event_id,
-            delegated_user_ref,
+            delegated_user,
             request,
         };
         let (tx, rx) = oneshot::channel();

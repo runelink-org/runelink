@@ -1232,12 +1232,20 @@ async fn remote_statuses(
     user_ref: UserRef,
     owners: Option<Vec<TextChannelOwner>>,
 ) -> Vec<UserPresenceStatus> {
+    let user = match queries::users::get_by_ref(&*state.db_pool, user_ref).await
+    {
+        Ok(user) => user,
+        Err(error) => {
+            debug!("Could not ask {host} for presence statuses: {error}");
+            return Vec::new();
+        }
+    };
     let reply = state
         .federation_ws_manager
         .send_request_to_host(
             state,
             host,
-            Some(user_ref),
+            Some(user.into()),
             statuses_request(owners),
             REQUEST_TIMEOUT,
         )

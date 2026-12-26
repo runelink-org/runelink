@@ -37,7 +37,6 @@ use super::{
 };
 use crate::{
     auth::Authorization,
-    auth_service::NAME_REUSE_DELAY,
     channel_tree, db,
     error::{ApiError, ApiResult},
     queries,
@@ -362,12 +361,7 @@ async fn apply(
                 queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
                     .await?;
             if let Some(remote_user) = &remote_user {
-                queries::users::upsert_remote(
-                    &mut *conn,
-                    remote_user,
-                    NAME_REUSE_DELAY,
-                )
-                .await?;
+                queries::users::upsert_remote(&mut *conn, remote_user).await?;
             }
             queries::memberships::insert_local(
                 &mut *conn,
