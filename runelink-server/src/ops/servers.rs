@@ -1,9 +1,10 @@
 use runelink_types::{
     host::Host,
     server::{
-        NewServer, Server, ServerPreview, ServerRef, ServerVisibility,
-        ServerWithChannels,
+        NewServer, Server, ServerId, ServerPreview, ServerRef,
+        ServerVisibility, ServerWithChannels,
     },
+    user::UserRef,
     ws::{FederationWsReply, FederationWsRequest},
 };
 
@@ -132,14 +133,6 @@ pub async fn get_preview(
     let user_ref = session.require_user_ref()?;
     let is_visible = server.visibility == ServerVisibility::Public
         || server.discoverable
-        || queries::invites::find_admitting(
-            &*state.db_pool,
-            server_ref.id,
-            invite_code,
-            user_ref,
-        )
-        .await?
-        .is_some()
         || queries::memberships::find_role(
             &*state.db_pool,
             server_ref.id,
@@ -147,11 +140,37 @@ pub async fn get_preview(
         )
         .await?
         .is_some()
-        || users::is_host_admin(state, user_ref).await?;
+        || users::is_host_admin(state, user_ref).await?
+        || is_invited(state, server_ref.id, invite_code, user_ref).await?;
     if !is_visible {
         return Err(ApiError::NotFound);
     }
     Ok(server.into())
+}
+
+/// Whether a user has an invite that would let them join.
+async fn is_invited(
+    state: &AppState,
+    server_id: ServerId,
+    invite_code: Option<&str>,
+    user_ref: &UserRef,
+) -> ApiResult<bool> {
+    let invite = queries::invites::find_admitting(
+        &*state.db_pool,
+        server_id,
+        invite_code,
+        user_ref,
+    )
+    .await?;
+    let Some(invite) = invite else {
+        return Ok(false);
+    };
+    if invite.user_ref.is_none() {
+        return Ok(true);
+    }
+    // Only now, since asking their home host tells it that the server exists.
+    let user = users::get_by_ref(state, user_ref.clone()).await?;
+    Ok(queries::invites::is_for_account(&invite, user.created_at))
 }
 
 /// Get a server by ID.

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO users (\n            name, host, display_name, role, created_at, updated_at, synced_at\n        )\n        VALUES ($1, $2, $3, 'user', $4, $5, NOW())\n        ON CONFLICT (name, host) DO UPDATE SET\n            display_name = EXCLUDED.display_name,\n            role = EXCLUDED.role,\n            updated_at = EXCLUDED.updated_at,\n            synced_at = EXCLUDED.synced_at\n        WHERE users.updated_at <= EXCLUDED.updated_at\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
+  "query": "\n        INSERT INTO users (\n            name, host, display_name, role, created_at, updated_at, synced_at\n        )\n        VALUES ($1, $2, $3, 'user', $4, $5, NOW())\n        ON CONFLICT (name, host) DO UPDATE SET\n            display_name = EXCLUDED.display_name,\n            role = EXCLUDED.role,\n            created_at = EXCLUDED.created_at,\n            updated_at = EXCLUDED.updated_at,\n            synced_at = EXCLUDED.synced_at\n        WHERE users.updated_at <= EXCLUDED.updated_at\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
   "describe": {
     "columns": [
       {
@@ -110,5 +110,5 @@
       true
     ]
   },
-  "hash": "5e52dd89d321e475038c4d11c2fd68d93fd37fea4412b53120b70c61d0a45402"
+  "hash": "66ce99dcc8ac22a3aafea2181fce7a92f96f29d684b534224c706849415eca16"
 }

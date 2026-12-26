@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM server_invites i\n        WHERE i.user_name = $1\n            AND i.user_host = $2\n            AND NOT EXISTS (\n                SELECT 1\n                FROM server_invite_uses u\n                WHERE u.invite_code = i.code\n            )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d46db7403820aa545a93971fdd6477b3bc33bde960867f12fb91a2ddde65ab91"
+}
