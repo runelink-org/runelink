@@ -96,7 +96,8 @@ pub struct ServerJoinArgs {
     /// The ID of the server
     #[clap(long)]
     pub server_id: Option<ServerId>,
-    /// The code of an invite to it, if it's private
+    /// The code of an invite to it, if it's private and you weren't invited by
+    /// name
     #[clap(long, requires = "server_id")]
     pub invite_code: Option<String>,
     /// The host of the server

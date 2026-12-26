@@ -132,17 +132,14 @@ pub async fn get_preview(
     let user_ref = session.require_user_ref()?;
     let is_visible = server.visibility == ServerVisibility::Public
         || server.discoverable
-        || match invite_code {
-            Some(code) => queries::invites::get(
-                &*state.db_pool,
-                server_ref.id,
-                Some(code),
-            )
-            .await?
-            .iter()
-            .any(|invite| invite.admits(user_ref, db::now())),
-            None => false,
-        }
+        || queries::invites::find_admitting(
+            &*state.db_pool,
+            server_ref.id,
+            invite_code,
+            user_ref,
+        )
+        .await?
+        .is_some()
         || queries::memberships::find_role(
             &*state.db_pool,
             server_ref.id,

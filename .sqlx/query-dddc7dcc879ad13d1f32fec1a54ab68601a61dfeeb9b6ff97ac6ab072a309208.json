@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            i.code,\n            i.user_name,\n            i.user_host AS \"user_host: Host\",\n            i.max_uses,\n            i.creator_name,\n            i.creator_host AS \"creator_host: Host\",\n            i.created_at,\n            i.expires_at,\n            i.revoked_at,\n            COALESCE(\n                (\n                    SELECT jsonb_agg(\n                        jsonb_build_object(\n                            'user_ref', jsonb_build_object(\n                                'name', u.user_name, 'host', u.user_host\n                            ),\n                            'used_at', u.used_at\n                        )\n                        ORDER BY u.used_at\n                    )\n                    FROM server_invite_uses u\n                    WHERE u.invite_code = i.code\n                ),\n                '[]'\n            ) AS \"uses!: Json<Vec<ServerInviteUse>>\"\n        FROM server_invites i\n        WHERE i.server_id = $1\n            AND ($2::TEXT IS NULL OR i.code = $2)\n        ORDER BY i.created_at DESC\n        ",
+  "query": "\n        SELECT\n            i.code,\n            i.user_name,\n            i.user_host AS \"user_host: Host\",\n            i.max_uses,\n            i.creator_name,\n            i.creator_host AS \"creator_host: Host\",\n            i.created_at,\n            i.expires_at,\n            i.revoked_at,\n            COALESCE(\n                (\n                    SELECT jsonb_agg(\n                        jsonb_build_object(\n                            'user_ref', jsonb_build_object(\n                                'name', u.user_name, 'host', u.user_host\n                            ),\n                            'used_at', u.used_at\n                        )\n                        ORDER BY u.used_at\n                    )\n                    FROM server_invite_uses u\n                    WHERE u.invite_code = i.code\n                ),\n                '[]'\n            ) AS \"uses!: Json<Vec<ServerInviteUse>>\"\n        FROM server_invites i\n        WHERE i.server_id = $1\n            AND ($2::TEXT IS NULL OR i.code = $2)\n            AND (\n                $3::TEXT IS NULL\n                OR (i.user_name = $3 AND i.user_host = $4)\n            )\n        ORDER BY i.created_at DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -112,6 +112,8 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Text",
+        "Text",
         "Text"
       ]
     },
@@ -128,5 +130,5 @@
       null
     ]
   },
-  "hash": "a2e70b8e161d5aebb7c52bb69f97a8ea7df7f02d7be9fbafaf05ecfe595fb5b1"
+  "hash": "dddc7dcc879ad13d1f32fec1a54ab68601a61dfeeb9b6ff97ac6ab072a309208"
 }

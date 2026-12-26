@@ -134,7 +134,7 @@ pub struct ServerMember {
 pub struct NewServerMembership {
     pub user_ref: UserRef,
     pub server_ref: ServerRef,
-    /// Needed to join a private server.
+    /// Needed to join a private server, unless an invite is for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_code: Option<String>,
 }

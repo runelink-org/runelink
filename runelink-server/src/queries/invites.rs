@@ -7,7 +7,10 @@ use runelink_types::{
 use sqlx::{PgExecutor, types::Json};
 use time::OffsetDateTime;
 
-use crate::error::{ApiError, ApiResult};
+use crate::{
+    db,
+    error::{ApiError, ApiResult},
+};
 
 /// Store a new invite, whose uses are ignored.
 pub async fn insert(
@@ -46,11 +49,13 @@ pub async fn insert(
     Ok(())
 }
 
-/// A server's invites, newest first: all of them, or only the one with a code.
+/// A server's invites, newest first: all of them, or only the one with a code
+/// or those for a user.
 pub async fn get(
     executor: impl PgExecutor<'_>,
     server_id: ServerId,
     code: Option<&str>,
+    user_ref: Option<&UserRef>,
 ) -> ApiResult<Vec<ServerInvite>> {
     let rows = sqlx::query!(
         r#"
@@ -83,10 +88,16 @@ pub async fn get(
         FROM server_invites i
         WHERE i.server_id = $1
             AND ($2::TEXT IS NULL OR i.code = $2)
+            AND (
+                $3::TEXT IS NULL
+                OR (i.user_name = $3 AND i.user_host = $4)
+            )
         ORDER BY i.created_at DESC
         "#,
         server_id.as_uuid(),
         code,
+        user_ref.map(|user_ref| &user_ref.name),
+        user_ref.map(|user_ref| user_ref.host.as_str()),
     )
     .fetch_all(executor)
     .await?;
@@ -106,6 +117,21 @@ pub async fn get(
             uses: row.uses.0,
         })
         .collect())
+}
+
+/// An invite that lets a user join: the one with the code, or without a code,
+/// one that is for them.
+pub async fn find_admitting(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+    code: Option<&str>,
+    user_ref: &UserRef,
+) -> ApiResult<Option<ServerInvite>> {
+    let invitee = code.is_none().then_some(user_ref);
+    let invites = get(executor, server_id, code, invitee).await?;
+    Ok(invites
+        .into_iter()
+        .find(|invite| invite.admits(user_ref, db::now())))
 }
 
 pub async fn update_expiry(
@@ -132,6 +158,37 @@ pub async fn revoke(
         "UPDATE server_invites SET revoked_at = $2 WHERE code = $1",
         code,
         revoked_at,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Revoke the unused invites for a user, so that once removed from the server
+/// they need a new one to come back.
+pub async fn revoke_unused_for(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+    user_ref: &UserRef,
+) -> ApiResult<()> {
+    sqlx::query!(
+        r#"
+        UPDATE server_invites i
+        SET revoked_at = $4
+        WHERE i.server_id = $1
+            AND i.user_name = $2
+            AND i.user_host = $3
+            AND i.revoked_at IS NULL
+            AND NOT EXISTS (
+                SELECT 1
+                FROM server_invite_uses u
+                WHERE u.invite_code = i.code
+            )
+        "#,
+        server_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+        db::now(),
     )
     .execute(executor)
     .await?;

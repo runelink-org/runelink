@@ -915,23 +915,21 @@ async fn create(
     })
 }
 
-/// Use an invite to let a user join, failing if it doesn't let them.
+/// Use an invite that lets a user join, failing if there is none.
 async fn use_invite(
     conn: &mut PgConnection,
     server_id: ServerId,
     code: Option<&str>,
     user_ref: &UserRef,
 ) -> ApiResult<()> {
-    let Some(code) = code else {
-        return Err(ApiError::AuthError(
-            "Joining this server takes an invite".into(),
-        ));
-    };
-    let invite = queries::invites::get(&mut *conn, server_id, Some(code))
-        .await?
-        .pop()
-        .filter(|invite| invite.admits(user_ref, db::now()))
-        .ok_or_else(|| ApiError::AuthError("The invite is not valid".into()))?;
+    let invite =
+        queries::invites::find_admitting(&mut *conn, server_id, code, user_ref)
+            .await?
+            .ok_or_else(|| {
+                ApiError::AuthError(
+                    "Joining this server takes a valid invite".into(),
+                )
+            })?;
     queries::invites::insert_use(&mut *conn, &invite.code, user_ref).await
 }
 
@@ -940,7 +938,7 @@ async fn get_invite(
     server_id: ServerId,
     invite_code: &str,
 ) -> ApiResult<ServerInvite> {
-    queries::invites::get(&mut *conn, server_id, Some(invite_code))
+    queries::invites::get(&mut *conn, server_id, Some(invite_code), None)
         .await?
         .pop()
         .ok_or(ApiError::NotFound)

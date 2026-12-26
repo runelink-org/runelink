@@ -598,9 +598,9 @@ pub async fn get_by_user(
         .collect()
 }
 
-/// Delete a local server membership.
+/// Delete a local server membership, along with the user's unused invites.
 pub async fn delete_local(
-    executor: impl PgExecutor<'_>,
+    conn: &mut PgConnection,
     server_id: ServerId,
     user_ref: UserRef,
 ) -> ApiResult<()> {
@@ -613,12 +613,12 @@ pub async fn delete_local(
         user_ref.name,
         user_ref.host.as_str(),
     )
-    .execute(executor)
+    .execute(&mut *conn)
     .await?;
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
-    Ok(())
+    super::invites::revoke_unused_for(conn, server_id, &user_ref).await
 }
 
 pub async fn delete_remote(

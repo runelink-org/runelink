@@ -50,9 +50,13 @@ pub async fn get_by_server(
 ) -> ApiResult<Vec<ServerInvite>> {
     match state.config.locality(&server_ref.host) {
         Locality::Local => {
-            let mut invites =
-                queries::invites::get(&*state.db_pool, server_ref.id, None)
-                    .await?;
+            let mut invites = queries::invites::get(
+                &*state.db_pool,
+                server_ref.id,
+                None,
+                None,
+            )
+            .await?;
             invites.retain(|invite| include_spent || !invite.is_spent());
             Ok(invites)
         }
