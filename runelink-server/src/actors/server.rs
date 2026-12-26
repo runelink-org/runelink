@@ -362,16 +362,6 @@ async fn apply(
             let server =
                 queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
                     .await?;
-            if server.visibility == ServerVisibility::Private && !by_host_admin
-            {
-                use_invite(
-                    conn,
-                    server_id,
-                    new_membership.invite_code.as_deref(),
-                    &user_ref,
-                )
-                .await?;
-            }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(
                     &mut *conn,
@@ -387,6 +377,22 @@ async fn apply(
                 ServerRole::Member,
             )
             .await?;
+            // Last, since deleting a user locks them before their invites, so the
+            // other order could deadlock.
+            if server.visibility == ServerVisibility::Private && !by_host_admin
+            {
+                let user =
+                    queries::users::get_by_ref(&mut *conn, user_ref.clone())
+                        .await?;
+                use_invite(
+                    conn,
+                    server_id,
+                    new_membership.invite_code.as_deref(),
+                    &user_ref,
+                    user.created_at,
+                )
+                .await?;
+            }
             membership_outcome(ctx, conn, server_id, &user_ref)
                 .await?
                 .with_seeded_read_positions(
@@ -921,10 +927,14 @@ async fn use_invite(
     server_id: ServerId,
     code: Option<&str>,
     user_ref: &UserRef,
+    account_created_at: OffsetDateTime,
 ) -> ApiResult<()> {
     let invite =
         queries::invites::find_admitting(&mut *conn, server_id, code, user_ref)
             .await?
+            .filter(|invite| {
+                queries::invites::is_for_account(invite, account_created_at)
+            })
             .ok_or_else(|| {
                 ApiError::AuthError(
                     "Joining this server takes a valid invite".into(),

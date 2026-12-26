@@ -1530,27 +1530,42 @@ mod tests {
             user_ref
         }
 
-        async fn cleanup_user(&self, user_ref: &UserRef) {
-            sqlx::query("DELETE FROM users WHERE name = $1 AND host = $2")
-                .bind(&user_ref.name)
-                .bind(&user_ref.host)
-                .execute(&*self.pool)
+        async fn invite(
+            &self,
+            server_id: ServerId,
+            user_ref: Option<&UserRef>,
+        ) -> ServerInvite {
+            let new_invite = NewServerInvite {
+                user_ref: user_ref.cloned(),
+                ..Default::default()
+            };
+            self.actors
+                .create_invite(
+                    server_id,
+                    new_invite,
+                    self.user_ref.clone(),
+                    Authorization::host(),
+                )
                 .await
-                .unwrap();
+                .unwrap()
         }
 
-        async fn cleanup(self) {
+        async fn cleanup_user(&self, user_ref: &UserRef) {
             for query in [
                 "DELETE FROM users WHERE name = $1 AND host = $2",
                 "DELETE FROM deleted_users WHERE name = $1 AND host = $2",
             ] {
                 sqlx::query(query)
-                    .bind(&self.user_ref.name)
-                    .bind(&self.user_ref.host)
+                    .bind(&user_ref.name)
+                    .bind(&user_ref.host)
                     .execute(&*self.pool)
                     .await
                     .unwrap();
             }
+        }
+
+        async fn cleanup(self) {
+            self.cleanup_user(&self.user_ref).await;
         }
     }
 
@@ -2632,6 +2647,159 @@ mod tests {
             .delete_server(server.id, Authorization::host())
             .await
             .unwrap();
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn deleting_a_user_deletes_their_unused_invites() {
+        let f = fixture().await;
+        let home_user = f.other_user("home").await;
+        // Invited without this host ever having seen them.
+        let remote_user = UserRef::new(
+            f.user_ref.name.clone(),
+            Host::parse("remote.example").unwrap(),
+        );
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Private, false),
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        // Used, so it stays as the record of how they joined.
+        let used = f.invite(server.id, Some(&home_user)).await;
+        f.actors
+            .create_membership(
+                NewServerMembership {
+                    user_ref: home_user.clone(),
+                    server_ref: server.to_ref(),
+                    invite_code: None,
+                },
+                None,
+                false,
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.invite(server.id, Some(&home_user)).await;
+        let for_remote = f.invite(server.id, Some(&remote_user)).await;
+        let open = f.invite(server.id, None).await;
+        let codes = async || {
+            let invites =
+                queries::invites::get(&*f.pool, server.id, None, None)
+                    .await
+                    .unwrap();
+            invites
+                .into_iter()
+                .rev()
+                .map(|invite| invite.code)
+                .collect::<Vec<_>>()
+        };
+
+        f.actors
+            .delete_home_user(home_user.clone(), Authorization::host())
+            .await
+            .unwrap();
+        assert_eq!(
+            codes().await,
+            [used.code.as_str(), &for_remote.code, &open.code]
+        );
+        f.actors
+            .delete_remote_user(remote_user.clone(), Authorization::host())
+            .await
+            .unwrap();
+        assert_eq!(codes().await, [used.code.as_str(), &open.code]);
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        for user_ref in [&home_user, &remote_user] {
+            f.cleanup_user(user_ref).await;
+        }
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn invites_are_not_for_whoever_takes_the_name_later() {
+        let f = fixture().await;
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Private, false),
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        // A user whose account was created some time after now, of whom this
+        // host still has the record of an earlier user with the name.
+        let user = async |label: &str, created_after: time::Duration| {
+            let now = db::now();
+            let user = User {
+                name: format!("{}-{label}", f.user_ref.name),
+                host: Host::parse("remote.example").unwrap(),
+                display_name: None,
+                role: runelink_types::user::UserRole::User,
+                created_at: now - time::Duration::days(1),
+                updated_at: now - time::Duration::days(1),
+                synced_at: None,
+            };
+            f.actors
+                .upsert_remote_user(user.clone(), Authorization::host())
+                .await
+                .unwrap();
+            User {
+                created_at: now + created_after,
+                updated_at: now + created_after,
+                ..user
+            }
+        };
+        let join = async |user: &User, code: Option<&str>| {
+            f.actors
+                .create_membership(
+                    NewServerMembership {
+                        user_ref: user.as_ref(),
+                        server_ref: server.to_ref(),
+                        invite_code: code.map(Into::into),
+                    },
+                    Some(user.clone()),
+                    false,
+                    Authorization::host(),
+                )
+                .await
+        };
+
+        // Who took the name as soon as they could.
+        let later = user("later", crate::auth_service::NAME_REUSE_DELAY).await;
+        let for_earlier = f.invite(server.id, Some(&later.as_ref())).await;
+        for code in [None, Some(for_earlier.code.as_str())] {
+            let result = join(&later, code).await;
+            assert!(
+                matches!(result, Err(ApiError::AuthError(_))),
+                "{result:?}"
+            );
+        }
+        // An invite for anyone still works.
+        let open = f.invite(server.id, None).await;
+        join(&later, Some(&open.code)).await.unwrap();
+
+        // Whose home host's clock is ahead.
+        let ahead = user("ahead", time::Duration::minutes(20)).await;
+        f.invite(server.id, Some(&ahead.as_ref())).await;
+        join(&ahead, None).await.unwrap();
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        for user in [&later, &ahead] {
+            f.cleanup_user(&user.as_ref()).await;
+        }
         f.cleanup().await;
     }
 

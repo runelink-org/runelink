@@ -123,6 +123,7 @@ pub async fn upsert_remote(
         ON CONFLICT (name, host) DO UPDATE SET
             display_name = EXCLUDED.display_name,
             role = EXCLUDED.role,
+            created_at = EXCLUDED.created_at,
             updated_at = EXCLUDED.updated_at,
             synced_at = EXCLUDED.synced_at
         WHERE users.updated_at <= EXCLUDED.updated_at
@@ -348,6 +349,8 @@ pub async fn mark_deleted(pool: &DbPool, user_ref: &UserRef) -> ApiResult<()> {
     Ok(())
 }
 
+/// Record a user as deleted and delete their unused invites, which would
+/// otherwise work for whoever takes the name next.
 async fn insert_deleted(
     conn: &mut PgConnection,
     user_ref: &UserRef,
@@ -360,9 +363,9 @@ async fn insert_deleted(
         user_ref.name,
         user_ref.host.as_str()
     )
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    super::invites::delete_unused_for(conn, user_ref).await
 }
 
 #[cfg(test)]

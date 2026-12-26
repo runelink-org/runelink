@@ -8,6 +8,7 @@ use sqlx::{PgExecutor, types::Json};
 use time::OffsetDateTime;
 
 use crate::{
+    auth_service::NAME_REUSE_DELAY,
     db,
     error::{ApiError, ApiResult},
 };
@@ -119,8 +120,21 @@ pub async fn get(
         .collect())
 }
 
-/// An invite that lets a user join: the one with the code, or without a code,
-/// one that is for them.
+/// Whether an invite isn't for someone who had the user's name before them,
+/// given when their home host says their account was created. A name can only be
+/// taken again after [`NAME_REUSE_DELAY`], so half of that is left for the
+/// hosts' clocks to differ in either direction.
+pub fn is_for_account(
+    invite: &ServerInvite,
+    account_created_at: OffsetDateTime,
+) -> bool {
+    invite.user_ref.is_none()
+        || invite.created_at >= account_created_at - NAME_REUSE_DELAY / 2
+}
+
+/// The newest invite that lets a user join: the one with the code, or without a
+/// code, one that is for them. It must also pass [`is_for_account`], and if it
+/// doesn't, no older one would.
 pub async fn find_admitting(
     executor: impl PgExecutor<'_>,
     server_id: ServerId,
@@ -189,6 +203,31 @@ pub async fn revoke_unused_for(
         user_ref.name,
         user_ref.host.as_str(),
         db::now(),
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Delete the unused invites for a deleted user, to every server on this host.
+/// Used ones stay, as the record of how they joined.
+pub async fn delete_unused_for(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+) -> ApiResult<()> {
+    sqlx::query!(
+        r#"
+        DELETE FROM server_invites i
+        WHERE i.user_name = $1
+            AND i.user_host = $2
+            AND NOT EXISTS (
+                SELECT 1
+                FROM server_invite_uses u
+                WHERE u.invite_code = i.code
+            )
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
     )
     .execute(executor)
     .await?;
