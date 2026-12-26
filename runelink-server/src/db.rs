@@ -1,7 +1,10 @@
 use sqlx::{Connection, Pool, Postgres, Transaction, postgres::PgPoolOptions};
 use std::time::Duration;
 
-use crate::config::HostConfig;
+use crate::{
+    config::HostConfig,
+    error::{ApiError, ApiResult},
+};
 
 pub type DbPool = Pool<Postgres>;
 
@@ -49,4 +52,27 @@ pub fn now() -> time::OffsetDateTime {
 pub fn to_microseconds(time: time::OffsetDateTime) -> time::OffsetDateTime {
     time.replace_nanosecond(time.nanosecond() / 1_000 * 1_000)
         .expect("truncating nanoseconds keeps them in range")
+}
+
+/// Whether the database can store a time as it is, which it does in UTC to
+/// the microsecond, and give it back in RFC 3339, which only has years 0 to
+/// 9999. A time with an offset may be past those in UTC.
+pub fn is_storable(time: time::OffsetDateTime) -> bool {
+    time.nanosecond().is_multiple_of(1_000)
+        && time
+            .checked_to_offset(time::UtcOffset::UTC)
+            .is_some_and(|utc| (0..=9999).contains(&utc.year()))
+}
+
+/// An expiry as the database stores it, failing if it can't.
+pub fn storable_expiry(
+    expires_at: time::OffsetDateTime,
+) -> ApiResult<time::OffsetDateTime> {
+    let expires_at = to_microseconds(expires_at);
+    if !is_storable(expires_at) {
+        return Err(ApiError::BadRequest(
+            "The expiration must be between the years 0 and 9999".into(),
+        ));
+    }
+    Ok(expires_at)
 }

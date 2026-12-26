@@ -23,6 +23,7 @@ use super::federation;
 use crate::{
     auth::Session,
     config::Locality,
+    db::is_storable,
     error::{ApiError, ApiResult},
     queries::{self, read_positions::PositionWrite},
     state::AppState,
@@ -773,16 +774,6 @@ fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
         )));
     }
     Ok(())
-}
-
-/// Whether the database can store a time as it is, which it does in UTC to
-/// the microsecond, and give it back in RFC 3339, which only has years 0 to
-/// 9999. A time with an offset may be past those in UTC.
-pub fn is_storable(time: time::OffsetDateTime) -> bool {
-    time.nanosecond().is_multiple_of(1_000)
-        && time
-            .checked_to_offset(time::UtcOffset::UTC)
-            .is_some_and(|utc| (0..=9999).contains(&utc.year()))
 }
 
 /// Tell the user's clients that their read positions moved.

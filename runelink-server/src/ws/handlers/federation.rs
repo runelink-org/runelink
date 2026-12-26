@@ -15,6 +15,7 @@ use runelink_types::{
 use super::shared::authorize_federation;
 use crate::{
     auth::{Authorization, Requirement},
+    db,
     error::{ApiError, ApiResult},
     ids::ConnId,
     ops, presence, queries,
@@ -1479,9 +1480,9 @@ pub(super) async fn handle_federation_request(
             })?;
             // Only the positions' times are read, not their marks'
             if !read_positions.iter().all(|position| {
-                position.message.is_none_or(|message| {
-                    ops::read_positions::is_storable(message.created_at)
-                })
+                position
+                    .message
+                    .is_none_or(|message| db::is_storable(message.created_at))
             }) {
                 return Err(ApiError::BadRequest(
                     "Read position times must be to the microsecond, within \
@@ -1514,7 +1515,7 @@ pub(super) async fn handle_federation_request(
                         .into(),
                 )
             })?;
-            if !ops::read_positions::is_storable(before) {
+            if !db::is_storable(before) {
                 return Err(ApiError::BadRequest(
                     "`before` must be to the microsecond, within years 0 to 9999 in UTC".into(),
                 ));
