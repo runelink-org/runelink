@@ -72,7 +72,7 @@ pub struct ServerInviteUse {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NewServerInvite {
-    /// Only lets this user join, once.
+    /// Only lets this user, who must already exist, join, once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_ref: Option<UserRef>,
     /// Unlimited if absent, unless the invite is for one user.
