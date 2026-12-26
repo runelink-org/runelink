@@ -114,7 +114,7 @@ impl Tool for FindServers {
 #[serde(deny_unknown_fields)]
 pub struct JoinServer {
     server_ref: Text<ServerRef>,
-    /// Needed for private servers.
+    /// Needed for private servers, unless you were invited by name.
     invite_code: Option<String>,
 }
 
