@@ -73,7 +73,7 @@ Apps can also log in as a user with OAuth 2.1 (authorization code with PKCE), af
 
 ## Connecting AI apps (MCP)
 
-Every host is an [MCP](https://modelcontextprotocol.io) server at `/mcp`, where AI apps such as Claude and ChatGPT can read and send messages as a user. Add the host's `public_url` followed by `/mcp`, such as `https://example.com/mcp` (see `public_url` below), to the app as a custom connector, and log in when it asks. Agents that can't log in can use an API token instead, as in `Authorization: Bearer rune_...`.
+Every host is an [MCP](https://modelcontextprotocol.io) server at `/mcp`, where AI apps such as Claude and ChatGPT can read and send messages and edit documents as a user. Add the host's `public_url` followed by `/mcp`, such as `https://example.com/mcp` (see `public_url` below), to the app as a custom connector, and log in when it asks. Agents that can't log in can use an API token instead, as in `Authorization: Bearer rune_...`.
 
 An app can do everything that its account can. To limit an agent, or to let others see which messages it wrote, connect it to an account of its own: create a linked account in the web client's account settings or with `rune account linked create`, and choose it on the login page.
 
