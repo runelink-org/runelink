@@ -65,7 +65,7 @@ impl From<sqlx::Error> for ApiError {
             sqlx::Error::Database(db_err) => match db_err.code().as_deref() {
                 Some("23505") => ApiError::UniqueViolation,
                 // A concurrent change removed a referenced row
-                Some("23503") => {
+                Some("23503" | "23001") => {
                     log::warn!("Foreign key violation: {}", db_err.message());
                     ApiError::ForeignKeyViolation
                 }
