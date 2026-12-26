@@ -12,8 +12,8 @@ use super::{MAX_CONCURRENT_REQUESTS, UserView};
 use crate::{Effect, Result, Session, Tool, text::Text};
 
 /// List the channels of a server. Text channels hold messages, forums hold
-/// posts, which are threads, documents hold a page of text, which no tool can
-/// read yet, and categories group other channels.
+/// posts, which are threads, documents hold a page of text, and categories
+/// group other channels.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListChannels {
@@ -81,7 +81,7 @@ pub struct CreateChannel {
     /// `text` by default.
     #[schemars(
         with = "Option<String>",
-        extend("enum" = ["text", "category", "forum"])
+        extend("enum" = ["text", "category", "forum", "document"])
     )]
     kind: Option<ServerChannelKind>,
     /// The `channel_ref` of the category to create it in, if any.

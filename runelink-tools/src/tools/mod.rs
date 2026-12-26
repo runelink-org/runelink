@@ -7,6 +7,7 @@ use crate::{
 };
 
 mod channels;
+mod documents;
 mod messages;
 mod servers;
 mod threads;
@@ -68,6 +69,8 @@ tools![
     threads::ListThreads,
     threads::GetThread,
     threads::CreateThread,
+    documents::ReadDocument,
+    documents::UpdateDocument,
     unread::ListUnread,
     messages::ReadMessages,
     messages::MarkRead,
