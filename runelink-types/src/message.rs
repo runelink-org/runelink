@@ -3,8 +3,9 @@ use std::fmt;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
+    asset::Asset,
     host::Host,
-    ids::{ServerThreadId, TextChannelId, TextChannelRef},
+    ids::{AssetId, ServerThreadId, TextChannelId, TextChannelRef},
     metadata::Metadata,
     user::{User, UserRef},
 };
@@ -31,6 +32,10 @@ pub struct Message {
     pub thread_id: Option<ServerThreadId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
+    /// In the order that the author chose. They are on the message's host, and
+    /// any that were deleted are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Asset>,
     #[serde(flatten)]
     pub content: MessageContent,
     #[serde(with = "time::serde::rfc3339")]
@@ -49,6 +54,10 @@ pub struct NewMessage {
     pub reply_to: Option<MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Metadata>,
+    /// Completed uploads to the asset store of the message's channel, in
+    /// order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AssetId>,
     /// A retry with the same key fails with the original message's ref
     /// instead of creating the message again, without comparing their
     /// contents. Never returned in messages.
@@ -352,6 +361,12 @@ pub struct MessageUpdate {
         skip_serializing_if = "Option::is_none"
     )]
     pub metadata: Option<Option<Metadata>>,
+    /// Omitted preserves the attachments, and a list replaces them, in order.
+    /// It may have both the message's own and new ones, as in
+    /// [`NewMessage::attachments`]. Files that were uploaded with the message
+    /// are deleted if it leaves them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<AssetId>>,
     #[serde(with = "time::serde::rfc3339")]
     pub expected_updated_at: OffsetDateTime,
 }

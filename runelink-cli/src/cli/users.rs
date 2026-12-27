@@ -1,5 +1,6 @@
 use runelink_client::requests;
 use runelink_types::{
+    asset::{UserAssetLimitsUpdate, format_size},
     server::{ServerId, ServerRef},
     user::{UserRole, UserUpdate},
 };
@@ -11,7 +12,11 @@ use crate::{
     },
 };
 
-use super::{account::confirm_user_deletion, context::CliContext};
+use super::{
+    account::confirm_user_deletion,
+    context::CliContext,
+    limits::{LimitArg, limit_label},
+};
 
 #[derive(clap::Args, Debug)]
 pub struct UserArgs {
@@ -30,6 +35,27 @@ pub enum UserCommands {
     Edit(UserEditArgs),
     /// Delete another user on your home host (host admins only)
     Delete(UserDeleteArgs),
+    /// Show how much a user of any host can upload to your home host, or
+    /// change it (host admins only)
+    Limits(UserLimitsArgs),
+}
+
+fn parse_limit(input: &str) -> Result<LimitArg, String> {
+    LimitArg::parse(input, "default")
+}
+
+#[derive(clap::Args, Debug)]
+pub struct UserLimitsArgs {
+    /// The user's reference
+    #[clap(long, value_name = "NAME@HOST")]
+    pub user: String,
+    /// The largest file they can upload, such as 500MiB, or "default"
+    #[clap(long, value_name = "SIZE", value_parser = parse_limit)]
+    pub max_file_size: Option<LimitArg>,
+    /// The most they can upload per day, which starts at midnight UTC, such as
+    /// 5GiB, or "default"
+    #[clap(long, value_name = "SIZE", value_parser = parse_limit)]
+    pub max_daily_upload: Option<LimitArg>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -167,6 +193,45 @@ pub async fn handle_user_commands(
             )
             .await?;
             ctx.message(format!("Deleted user: {user_ref}"));
+        }
+
+        UserCommands::Limits(args) => {
+            let user_ref = parse_user_ref_arg(&args.user, ctx.strict_input)?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let update = UserAssetLimitsUpdate {
+                file_size: args.max_file_size.map(|limit| limit.0),
+                daily_upload: args.max_daily_upload.map(|limit| limit.0),
+            };
+            let limits = if update == UserAssetLimitsUpdate::default() {
+                requests::assets::fetch_user_limits(
+                    ctx.client,
+                    &api_url,
+                    &access_token,
+                    &user_ref,
+                )
+                .await?
+            } else {
+                requests::assets::update_user_limits(
+                    ctx.client,
+                    &api_url,
+                    &access_token,
+                    &user_ref,
+                    &update,
+                )
+                .await?
+            };
+            ctx.output(&limits, || {
+                println!("File size: {}", limit_label(limits.file_size));
+                println!(
+                    "Uploads per day: {}",
+                    limit_label(limits.daily_upload)
+                );
+                println!(
+                    "Uploaded today: {}",
+                    format_size(limits.uploaded_today_bytes)
+                );
+            })?;
         }
 
         UserCommands::Get(get_args) => {

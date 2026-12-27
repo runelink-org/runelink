@@ -5,8 +5,9 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::{
-    actors::Actors, config::HostConfig, db::DbPool, key_manager::KeyManager,
-    oauth::AuthorizationCodes, peer_policy::PeerPolicy, presence::Presence, ws,
+    actors::Actors, asset_storage::AssetStorage, config::HostConfig,
+    db::DbPool, key_manager::KeyManager, oauth::AuthorizationCodes,
+    peer_policy::PeerPolicy, presence::Presence, ws,
 };
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -25,6 +26,7 @@ pub struct AppState {
     pub client_ws_manager: ws::ClientWsManager,
     pub federation_ws_manager: ws::FederationWsManager,
     pub key_manager: KeyManager,
+    pub asset_storage: AssetStorage,
     pub jwks_cache: Arc<tokio::sync::RwLock<JwksCache>>,
     pub actors: Actors,
     pub presence: Presence,

@@ -9,9 +9,9 @@ use runelink_types::capability::{
     Capability, CapabilityDiscovery, CapabilityVersion, HTTP_CAPABILITY_HEADER,
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
-        NEGOTIATION_VERSION, auth, channels, dm_channels, dm_memberships,
-        logins, memberships, messages, read_positions, server_bans,
-        server_invites, servers, threads, users,
+        NEGOTIATION_VERSION, assets, auth, channels, dm_channels,
+        dm_memberships, logins, memberships, messages, read_positions,
+        server_bans, server_invites, servers, threads, users,
     },
 };
 use runelink_types::host::Host;
@@ -244,6 +244,18 @@ fn required_capability(
         }
         (&Method::DELETE, "/messages/{host}/{id}") => {
             required(Capability::MessagesDelete, messages::DELETE_VERSIONS)
+        }
+        (&Method::POST, "/text_channels/{host}/{id}/assets")
+        | (&Method::POST, "/assets/{host}/{id}/complete")
+        | (&Method::DELETE, "/assets/{host}/{id}")
+        | (&Method::PATCH, "/users/{host}/{name}/asset_limits")
+        | (&Method::PATCH, "/text_channels/{host}/{id}/asset_limits") => {
+            required(Capability::AssetsWrite, assets::WRITE_VERSIONS)
+        }
+        (&Method::POST, "/assets/{host}/urls")
+        | (&Method::GET, "/users/{host}/{name}/asset_limits")
+        | (&Method::GET, "/text_channels/{host}/{id}/asset_limits") => {
+            required(Capability::AssetsRead, assets::READ_VERSIONS)
         }
         (&Method::GET, "/read_positions")
         | (&Method::GET, "/text_channels/{host}/{id}/read_position") => {

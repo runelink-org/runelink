@@ -11,6 +11,11 @@ use crate::{
         AppAuthorization, AppAuthorizationPreview, AppAuthorizationRequest,
         NewAppAuthorization,
     },
+    asset::{
+        Asset, AssetId, AssetRef, AssetStoreLimits, AssetStoreLimitsUpdate,
+        AssetUpload, AssetUrl, NewAsset, UserAssetLimits,
+        UserAssetLimitsUpdate,
+    },
     auth::{
         AuthTokenPasswordRequest, AuthTokenRefreshRequest, JwksResponse,
         OidcDiscoveryDocument, SignupRequest, TokenResponse,
@@ -278,6 +283,44 @@ pub enum ClientWsRequest {
     MessagesDelete {
         message_ref: MessageRef,
     },
+    /// Start uploading a file to the asset store of the text channel's
+    /// channel.
+    AssetsCreate {
+        text_channel_ref: TextChannelRef,
+        new_asset: NewAsset,
+    },
+    /// Finish an upload, once its file was sent.
+    AssetsComplete {
+        asset_ref: AssetRef,
+    },
+    /// Delete an asset of the user's that was never attached to a message.
+    AssetsDelete {
+        asset_ref: AssetRef,
+    },
+    /// Get URLs to download assets of one host. Assets that no longer exist
+    /// are left out.
+    AssetsGetUrls {
+        host: Host,
+        asset_ids: Vec<AssetId>,
+    },
+    // Only host admins get and change limits, of their own host
+    /// Get how much a user of any host can upload to this host.
+    AssetsGetUserLimits {
+        user_ref: UserRef,
+    },
+    AssetsUpdateUserLimits {
+        user_ref: UserRef,
+        limits_update: UserAssetLimitsUpdate,
+    },
+    /// Get how much the asset store that a text channel's messages use can
+    /// hold.
+    AssetsGetStoreLimits {
+        text_channel_ref: TextChannelRef,
+    },
+    AssetsUpdateStoreLimits {
+        text_channel_ref: TextChannelRef,
+        limits_update: AssetStoreLimitsUpdate,
+    },
     /// Create a DM channel with the authenticated user on `target_host`,
     /// which defaults to their home host.
     DmChannelsCreate {
@@ -461,6 +504,14 @@ impl ClientWsRequest {
             Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
+            Self::AssetsCreate { .. }
+            | Self::AssetsComplete { .. }
+            | Self::AssetsDelete { .. }
+            | Self::AssetsUpdateUserLimits { .. }
+            | Self::AssetsUpdateStoreLimits { .. } => Capability::AssetsWrite,
+            Self::AssetsGetUrls { .. }
+            | Self::AssetsGetUserLimits { .. }
+            | Self::AssetsGetStoreLimits { .. } => Capability::AssetsRead,
             Self::DmChannelsCreate { .. } => Capability::DmChannelsCreate,
             Self::DmChannelsGetById { .. } => Capability::DmChannelsRead,
             Self::DmChannelsUpdate { .. } => Capability::DmChannelsUpdate,
@@ -642,6 +693,30 @@ impl ClientWsRequest {
             Self::MessagesDelete { .. } => {
                 matches!(reply, Reply::MessagesDelete(_))
             }
+            Self::AssetsCreate { .. } => {
+                matches!(reply, Reply::AssetsCreate(_))
+            }
+            Self::AssetsComplete { .. } => {
+                matches!(reply, Reply::AssetsComplete(_))
+            }
+            Self::AssetsDelete { .. } => {
+                matches!(reply, Reply::AssetsDelete)
+            }
+            Self::AssetsGetUrls { .. } => {
+                matches!(reply, Reply::AssetsGetUrls(_))
+            }
+            Self::AssetsGetUserLimits { .. } => {
+                matches!(reply, Reply::AssetsGetUserLimits(_))
+            }
+            Self::AssetsUpdateUserLimits { .. } => {
+                matches!(reply, Reply::AssetsUpdateUserLimits(_))
+            }
+            Self::AssetsGetStoreLimits { .. } => {
+                matches!(reply, Reply::AssetsGetStoreLimits(_))
+            }
+            Self::AssetsUpdateStoreLimits { .. } => {
+                matches!(reply, Reply::AssetsUpdateStoreLimits(_))
+            }
             Self::DmChannelsCreate { .. } => {
                 matches!(reply, Reply::DmChannelsCreate(_))
             }
@@ -769,6 +844,14 @@ pub enum ClientWsReply {
     MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
+    AssetsCreate(AssetUpload),
+    AssetsComplete(Asset),
+    AssetsDelete,
+    AssetsGetUrls(Vec<AssetUrl>),
+    AssetsGetUserLimits(UserAssetLimits),
+    AssetsUpdateUserLimits(UserAssetLimits),
+    AssetsGetStoreLimits(AssetStoreLimits),
+    AssetsUpdateStoreLimits(AssetStoreLimits),
     DmChannelsCreate(DmChannel),
     DmChannelsGetById(DmChannel),
     DmChannelsUpdate(DmChannel),
@@ -921,6 +1004,19 @@ pub enum FederationWsRequest {
     MessagesDelete {
         message_id: MessageId,
     },
+    AssetsCreate {
+        text_channel_id: TextChannelId,
+        new_asset: NewAsset,
+    },
+    AssetsComplete {
+        asset_id: AssetId,
+    },
+    AssetsDelete {
+        asset_id: AssetId,
+    },
+    AssetsGetUrls {
+        asset_ids: Vec<AssetId>,
+    },
     /// Create a DM channel on this host with the delegated user.
     DmChannelsCreate(NewDmChannel),
     DmChannelsGetById {
@@ -1060,6 +1156,10 @@ impl FederationWsRequest {
             Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
+            Self::AssetsCreate { .. }
+            | Self::AssetsComplete { .. }
+            | Self::AssetsDelete { .. } => Capability::AssetsWrite,
+            Self::AssetsGetUrls { .. } => Capability::AssetsRead,
             Self::DmChannelsCreate(_) => Capability::DmChannelsCreate,
             Self::DmChannelsGetById { .. } => Capability::DmChannelsRead,
             Self::DmChannelsUpdate { .. } => Capability::DmChannelsUpdate,
@@ -1126,6 +1226,10 @@ pub enum FederationWsReply {
     MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
+    AssetsCreate(AssetUpload),
+    AssetsComplete(Asset),
+    AssetsDelete,
+    AssetsGetUrls(Vec<AssetUrl>),
     DmChannelsCreate(DmChannel),
     DmChannelsGetById(DmChannel),
     DmChannelsUpdate(DmChannel),
@@ -1237,6 +1341,10 @@ impl FederationWsReply {
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
+            | Self::AssetsCreate(_)
+            | Self::AssetsComplete(_)
+            | Self::AssetsDelete
+            | Self::AssetsGetUrls(_)
             | Self::MembershipsDelete
             | Self::MembershipsGetMembersByServer(_)
             | Self::MembershipsGetByUserAndServer(_)
@@ -1658,6 +1766,7 @@ mod tests {
             reply_preview: None,
             thread_id: None,
             metadata: None,
+            attachments: Vec::new(),
             content: MessageContent::Active {
                 body: "hi".into(),
                 deleted_at: (),
@@ -1873,6 +1982,7 @@ mod tests {
             body: "hi".into(),
             reply_to: None,
             metadata: None,
+            attachments: Vec::new(),
             idempotency_key: None,
         };
         let create = |mark_read| ClientWsRequest::MessagesCreate {

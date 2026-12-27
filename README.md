@@ -146,6 +146,8 @@ key_dir = "/home/your-user/.local/share/runelink/keys/localhost/7000"
 
 Optionally, `max_group_dm_members` (1024 by default) limits the members of group DM channels on the host. `max_message_page_limit` (100 by default) limits how many messages clients can fetch from a text channel at once.
 
+Uploaded files are stored in `asset_dir`, which is `~/.local/share/runelink/assets/<public_port>` by default, so back it up along with the database. `max_asset_bytes` (100 MiB by default) limits the size of each file, and `max_daily_upload_bytes` (1 GiB by default) how much each user can upload per day, which starts at midnight UTC. Host admins can set other limits for a user with `rune user limits`, and limit how much the files of a channel can take up in total with `rune channel limits`. Uploads that would leave less than `min_free_disk_bytes` (2 GiB by default) free on the disk are refused.
+
 Apps connect to the host at `public_url`, which defaults to its public host and port. Many apps only connect to the default HTTPS port, so set it to a URL such as `https://example.com` if the host is on another one, and have your reverse proxy send that to the host too (see [`deploy/Caddyfile.example`](deploy/Caddyfile.example)). `login_page` is the page of a web client where users log in to connect an app, by default the one at `app.runelink.chat`.
 
 If you are running behind a TLS reverse proxy, keep the public host/port in
@@ -195,7 +197,6 @@ curl "http://localhost:7000/ping"
 
 - Message notifications.
 - Calls: group audio + video calls with WebRTC.
-- Attachments: files and images shared in messages.
 - For more detailed and up-to-date plans, see the [project board](https://github.com/orgs/runelink-org/projects/1).
 
 ## Contributing

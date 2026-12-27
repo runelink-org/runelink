@@ -154,15 +154,13 @@ async fn execute(
     let reopens = matches!(op, ChannelOp::Create(_))
         && state.archived_text_channels.contains(&text_channel_id);
     // The most common operation, with a single write, needs no transaction
-    if matches!(op, ChannelOp::Create(_)) && !reopens {
+    let is_single_write = matches!(
+        &op,
+        ChannelOp::Create(message) if message.attachments.is_empty()
+    );
+    if is_single_write && !reopens && !is_forum {
         let mut conn = ctx.db_pool.acquire().await?;
         check_auth(ctx, owner, state, &auth, &mut conn).await?;
-        if is_forum {
-            return Err(ApiError::BadRequest(
-                "Messages can't be sent in a forum, so start a post instead"
-                    .into(),
-            ));
-        }
         let now = clock.next(&mut conn, text_channel_id).await?;
         let message = apply(&mut conn, host, text_channel_id, op, now).await?;
         let update = message_upserted(owner, message.clone());
@@ -180,8 +178,14 @@ async fn execute(
             queries::threads::get_by_id(&mut *tx, host, thread_id).await?;
         updates.push(thread_upserted(thread));
     }
-    // The server actor also writes the messages of forums
     if is_forum {
+        if matches!(op, ChannelOp::Create(_)) {
+            return Err(ApiError::BadRequest(
+                "Messages can't be sent in a forum, so start a post instead"
+                    .into(),
+            ));
+        }
+        // The server actor also writes the messages of forums
         clock.last = None;
     }
     let now = clock.next(&mut tx, text_channel_id).await?;

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO user_asset_limits AS l (\n            user_name, user_host, max_asset_bytes, max_daily_upload_bytes\n        )\n        SELECT name, host, $3, $4 FROM users WHERE name = $1 AND host = $2\n        ON CONFLICT (user_name, user_host) DO UPDATE SET\n            max_asset_bytes = CASE WHEN $5\n                THEN EXCLUDED.max_asset_bytes ELSE l.max_asset_bytes END,\n            max_daily_upload_bytes = CASE WHEN $6\n                THEN EXCLUDED.max_daily_upload_bytes ELSE l.max_daily_upload_bytes END\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f4cd76ee1d5c7446a848a3bf9ca05776188df786e4fd967992a53145431f2abd"
+}

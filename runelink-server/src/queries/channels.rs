@@ -74,7 +74,7 @@ impl ServerChannelRow {
 }
 
 /// Insert a server channel after its siblings, along with the text channel or
-/// empty document it holds, if any.
+/// empty document it holds, if any, and its asset store.
 pub async fn insert(
     conn: &mut PgConnection,
     host: &Host,
@@ -120,6 +120,14 @@ pub async fn insert(
     )
     .fetch_one(&mut *conn)
     .await?;
+    if new_channel.kind != ServerChannelKind::Category {
+        sqlx::query!(
+            "INSERT INTO asset_stores (server_channel_id) VALUES ($1);",
+            channel.id,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     if new_channel.kind == ServerChannelKind::Document {
         sqlx::query!(
             "INSERT INTO documents (channel_id, body) VALUES ($1, '');",

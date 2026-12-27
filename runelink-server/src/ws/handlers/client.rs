@@ -877,6 +877,94 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ChannelsMove(channels))
         }
 
+        ClientWsRequest::AssetsCreate {
+            text_channel_ref,
+            new_asset,
+        } => {
+            let requirement =
+                ops::assets::auth::create(state, &text_channel_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let upload = ops::assets::create(
+                state,
+                &session,
+                &text_channel_ref,
+                &new_asset,
+            )
+            .await?;
+            Ok(ClientWsReply::AssetsCreate(upload))
+        }
+
+        ClientWsRequest::AssetsComplete { asset_ref } => {
+            let requirement =
+                ops::assets::auth::manage(state, &asset_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let asset =
+                ops::assets::complete(state, &session, &asset_ref).await?;
+            Ok(ClientWsReply::AssetsComplete(asset))
+        }
+
+        ClientWsRequest::AssetsDelete { asset_ref } => {
+            let requirement =
+                ops::assets::auth::manage(state, &asset_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            ops::assets::delete(state, &session, &asset_ref).await?;
+            Ok(ClientWsReply::AssetsDelete)
+        }
+
+        ClientWsRequest::AssetsGetUrls { host, asset_ids } => {
+            let requirement = ops::assets::auth::get_urls();
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let urls =
+                ops::assets::get_urls(state, &session, &host, &asset_ids)
+                    .await?;
+            Ok(ClientWsReply::AssetsGetUrls(urls))
+        }
+
+        ClientWsRequest::AssetsGetUserLimits { user_ref } => {
+            let requirement = ops::assets::auth::limits();
+            authorize_client(state, conn_id, requirement).await?;
+            let limits = ops::assets::get_user_limits(state, &user_ref).await?;
+            Ok(ClientWsReply::AssetsGetUserLimits(limits))
+        }
+
+        ClientWsRequest::AssetsUpdateUserLimits {
+            user_ref,
+            limits_update,
+        } => {
+            let requirement = ops::assets::auth::limits();
+            authorize_client(state, conn_id, requirement).await?;
+            let limits = ops::assets::update_user_limits(
+                state,
+                &user_ref,
+                &limits_update,
+            )
+            .await?;
+            Ok(ClientWsReply::AssetsUpdateUserLimits(limits))
+        }
+
+        ClientWsRequest::AssetsGetStoreLimits { text_channel_ref } => {
+            let requirement = ops::assets::auth::limits();
+            authorize_client(state, conn_id, requirement).await?;
+            let limits =
+                ops::assets::get_store_limits(state, &text_channel_ref).await?;
+            Ok(ClientWsReply::AssetsGetStoreLimits(limits))
+        }
+
+        ClientWsRequest::AssetsUpdateStoreLimits {
+            text_channel_ref,
+            limits_update,
+        } => {
+            let requirement = ops::assets::auth::limits();
+            authorize_client(state, conn_id, requirement).await?;
+            let limits = ops::assets::update_store_limits(
+                state,
+                &text_channel_ref,
+                &limits_update,
+            )
+            .await?;
+            Ok(ClientWsReply::AssetsUpdateStoreLimits(limits))
+        }
+
         ClientWsRequest::MessagesCreate {
             text_channel_ref,
             new_message,

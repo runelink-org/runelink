@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT s.max_total_bytes, (\n            SELECT COALESCE(SUM(GREATEST(size, $2)), 0)::BIGINT\n            FROM assets WHERE asset_store_id = s.id\n        ) AS \"used_bytes!\"\n        FROM asset_stores s WHERE s.id = text_channel_asset_store_id($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_total_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "asset_stores",
+            "name": "max_total_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "used_bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "b6d89100e0971fb53c9bf2bdf04e317cecc3b9287e5c2b94bbca56cc19d694fe"
+}

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE assets SET message_id = COALESCE(message_id, $1)\n        WHERE id = ANY($2) AND completed_at IS NOT NULL\n            AND asset_store_id = text_channel_asset_store_id($3)\n            AND (message_id IS NOT NULL\n                OR uploader_name = $4 AND uploader_host = $5)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09ebcbcc948fa96717e2dcfbe7525ea4106eeb3def4763cec5dcb2aade58878e"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT asset_id AS \"asset_id: AssetId\" FROM deleted_asset_files",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "asset_id: AssetId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "deleted_asset_files",
+            "name": "asset_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9e5bf5ca19d45cad9baadcb9bba780e62173cba31b5eb6f81a3e69ad47dda76c"
+}

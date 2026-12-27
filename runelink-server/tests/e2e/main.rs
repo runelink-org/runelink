@@ -4,6 +4,7 @@
 mod host;
 #[macro_use]
 mod user;
+mod assets;
 
 use std::time::Duration;
 

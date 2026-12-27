@@ -51,6 +51,8 @@ INSERT INTO server_channels (
 SELECT id, server_id, 'channel-' || n, 'text', text_channel_id, n
 FROM seeded;
 
+INSERT INTO asset_stores (server_channel_id) SELECT id FROM seeded;
+
 -- Each server's first channel has 10 threads
 CREATE TEMP TABLE seeded_threads AS
 SELECT server_id, id AS parent_channel_id, t AS n,
@@ -77,6 +79,8 @@ INSERT INTO text_channels SELECT text_channel_id FROM seeded_dms;
 
 INSERT INTO dm_channels (id, kind, text_channel_id)
 SELECT id, 'group', text_channel_id FROM seeded_dms;
+
+INSERT INTO asset_stores (dm_channel_id) SELECT id FROM seeded_dms;
 
 INSERT INTO dm_channel_members (dm_channel_id, user_name, user_host, role)
 SELECT id, name, user_host, 'member'

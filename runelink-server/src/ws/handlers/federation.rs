@@ -1071,6 +1071,87 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::ChannelsMove(channels))
         }
 
+        FederationWsRequest::AssetsCreate {
+            text_channel_id,
+            new_asset,
+        } => {
+            let requirement =
+                ops::assets::auth::federated::create(state, text_channel_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let upload = ops::assets::create(
+                state,
+                &session,
+                &state.config.local_ref(text_channel_id),
+                &new_asset,
+            )
+            .await?;
+            Ok(FederationWsReply::AssetsCreate(upload))
+        }
+
+        FederationWsRequest::AssetsComplete { asset_id } => {
+            let requirement =
+                ops::assets::auth::federated::manage(state, asset_id).await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let asset = ops::assets::complete(
+                state,
+                &session,
+                &state.config.local_ref(asset_id),
+            )
+            .await?;
+            Ok(FederationWsReply::AssetsComplete(asset))
+        }
+
+        FederationWsRequest::AssetsDelete { asset_id } => {
+            let requirement =
+                ops::assets::auth::federated::manage(state, asset_id).await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            ops::assets::delete(
+                state,
+                &session,
+                &state.config.local_ref(asset_id),
+            )
+            .await?;
+            Ok(FederationWsReply::AssetsDelete)
+        }
+
+        FederationWsRequest::AssetsGetUrls { asset_ids } => {
+            let requirement = ops::assets::auth::federated::get_urls();
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let urls = ops::assets::get_urls(
+                state,
+                &session,
+                state.config.public_host(),
+                &asset_ids,
+            )
+            .await?;
+            Ok(FederationWsReply::AssetsGetUrls(urls))
+        }
+
         FederationWsRequest::MessagesCreate {
             text_channel_id,
             new_message,

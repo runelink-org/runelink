@@ -29,6 +29,12 @@ pub struct TextChannelId(Uuid);
 #[cfg_attr(feature = "sqlx", sqlx(transparent))]
 pub struct MessageId(Uuid);
 
+#[repr(transparent)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx", sqlx(transparent))]
+pub struct AssetId(Uuid);
+
 /// Chosen by a message's sender so that a retry can't create it twice. Each
 /// key is used at most once on the text channel's host.
 #[repr(transparent)]
@@ -81,6 +87,7 @@ pub type ServerRef = ResourceRef<ServerId>;
 pub type ServerChannelRef = ResourceRef<ServerChannelId>;
 pub type TextChannelRef = ResourceRef<TextChannelId>;
 pub type MessageRef = ResourceRef<MessageId>;
+pub type AssetRef = ResourceRef<AssetId>;
 pub type DmChannelRef = ResourceRef<DmChannelId>;
 pub type ServerThreadRef = ResourceRef<ServerThreadId>;
 
@@ -140,6 +147,16 @@ impl TextChannelId {
 }
 
 impl MessageId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl AssetId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
@@ -243,6 +260,12 @@ impl Default for MessageId {
     }
 }
 
+impl Default for AssetId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for MessageIdempotencyKey {
     fn default() -> Self {
         Self::new()
@@ -304,6 +327,12 @@ impl From<Uuid> for TextChannelId {
 }
 
 impl From<Uuid> for MessageId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl From<Uuid> for AssetId {
     fn from(value: Uuid) -> Self {
         Self(value)
     }
@@ -371,6 +400,12 @@ impl From<TextChannelId> for Uuid {
 
 impl From<MessageId> for Uuid {
     fn from(value: MessageId) -> Self {
+        value.0
+    }
+}
+
+impl From<AssetId> for Uuid {
+    fn from(value: AssetId) -> Self {
         value.0
     }
 }
@@ -459,6 +494,12 @@ impl fmt::Display for MessageId {
     }
 }
 
+impl fmt::Display for AssetId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl fmt::Display for MessageIdempotencyKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -466,6 +507,12 @@ impl fmt::Display for MessageIdempotencyKey {
 }
 
 impl fmt::Debug for MessageId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Debug for AssetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }
@@ -574,6 +621,14 @@ impl FromStr for TextChannelId {
 }
 
 impl FromStr for MessageId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+}
+
+impl FromStr for AssetId {
     type Err = uuid::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {

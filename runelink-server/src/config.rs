@@ -72,6 +72,14 @@ pub struct HostConfig {
     pub max_group_dm_members: usize,
     /// The most messages a page of a text channel on this host may have.
     pub max_message_page_limit: u32,
+    /// Where uploaded files are stored.
+    pub asset_dir: PathBuf,
+    /// The largest file that users can upload, unless they have their own limit.
+    pub max_asset_bytes: u64,
+    /// The most that users can upload each day, unless they have their own limit.
+    pub max_daily_upload_bytes: u64,
+    /// Uploads that would leave less free space on the disk are refused.
+    pub min_free_disk_bytes: u64,
     /// The origin that apps reach this host at, which also names it as an
     /// OAuth issuer.
     pub public_url: String,
@@ -129,6 +137,10 @@ impl HostConfig {
             key_dir: PathBuf::new(),
             max_group_dm_members: DEFAULT_MAX_GROUP_DM_MEMBERS,
             max_message_page_limit: DEFAULT_MAX_MESSAGE_PAGE_LIMIT,
+            asset_dir: PathBuf::new(),
+            max_asset_bytes: DEFAULT_MAX_ASSET_BYTES,
+            max_daily_upload_bytes: DEFAULT_MAX_DAILY_UPLOAD_BYTES,
+            min_free_disk_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
             public_url: "http://localhost:7000".into(),
             login_page: default_login_page(),
         }
@@ -229,6 +241,13 @@ struct RawHostConfig {
     max_group_dm_members: usize,
     #[serde(default = "default_max_message_page_limit")]
     max_message_page_limit: u32,
+    asset_dir: Option<PathBuf>,
+    #[serde(default = "default_max_asset_bytes")]
+    max_asset_bytes: u64,
+    #[serde(default = "default_max_daily_upload_bytes")]
+    max_daily_upload_bytes: u64,
+    #[serde(default = "default_min_free_disk_bytes")]
+    min_free_disk_bytes: u64,
     public_url: Option<Url>,
     #[serde(default = "default_login_page")]
     login_page: Url,
@@ -296,7 +315,10 @@ impl RawHostConfig {
         let bind_port = self.bind_port.unwrap_or(self.public_port);
         let key_dir = self
             .key_dir
-            .unwrap_or_else(|| default_key_dir(self.public_port));
+            .unwrap_or_else(|| default_dir("keys", self.public_port));
+        let asset_dir = self
+            .asset_dir
+            .unwrap_or_else(|| default_dir("assets", self.public_port));
         Ok(HostConfig {
             host,
             database_url,
@@ -306,6 +328,10 @@ impl RawHostConfig {
             key_dir,
             max_group_dm_members: self.max_group_dm_members,
             max_message_page_limit: self.max_message_page_limit,
+            asset_dir,
+            max_asset_bytes: self.max_asset_bytes,
+            max_daily_upload_bytes: self.max_daily_upload_bytes,
+            min_free_disk_bytes: self.min_free_disk_bytes,
             public_url: public_origin,
             login_page: self.login_page,
         })
@@ -328,6 +354,24 @@ fn default_max_message_page_limit() -> u32 {
     DEFAULT_MAX_MESSAGE_PAGE_LIMIT
 }
 
+const DEFAULT_MAX_ASSET_BYTES: u64 = 100 << 20;
+
+fn default_max_asset_bytes() -> u64 {
+    DEFAULT_MAX_ASSET_BYTES
+}
+
+const DEFAULT_MAX_DAILY_UPLOAD_BYTES: u64 = 1 << 30;
+
+fn default_max_daily_upload_bytes() -> u64 {
+    DEFAULT_MAX_DAILY_UPLOAD_BYTES
+}
+
+const DEFAULT_MIN_FREE_DISK_BYTES: u64 = 2 << 30;
+
+fn default_min_free_disk_bytes() -> u64 {
+    DEFAULT_MIN_FREE_DISK_BYTES
+}
+
 fn default_login_page() -> Url {
     Url::parse("https://app.runelink.chat/authorize")
         .expect("the default login page is a valid URL")
@@ -341,9 +385,9 @@ fn default_bind_host() -> String {
     "0.0.0.0".to_string()
 }
 
-fn default_key_dir(port: u16) -> PathBuf {
+fn default_dir(name: &str, port: u16) -> PathBuf {
     let mut path = dirs_next::home_dir().expect("failed to get home directory");
-    path.extend([".local", "share", "runelink", "keys", &port.to_string()]);
+    path.extend([".local", "share", "runelink", name, &port.to_string()]);
     path
 }
 

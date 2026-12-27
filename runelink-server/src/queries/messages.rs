@@ -1,4 +1,5 @@
 use runelink_types::{
+    asset::{Asset, AssetId, MAX_ATTACHMENTS},
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
     message::{
@@ -25,6 +26,8 @@ pub struct DbMessage {
     pub author: Option<Json<User>>,
     pub body: Option<String>,
     pub metadata: Option<serde_json::Value>,
+    /// Without the ones that were deleted.
+    pub attachments: Option<Json<Vec<Asset>>>,
     pub reply_to: Option<MessageId>,
     pub deleted_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -62,6 +65,17 @@ macro_rules! query_messages {
                     m.updated_at AS "updated_at!",
                     m.edited_at,
                     to_jsonb(a) AS "author: Json<User>",
+                    (
+                        SELECT jsonb_agg(to_jsonb(f) ORDER BY l.position)
+                        FROM jsonb_array_elements_text(m.attachments)
+                            WITH ORDINALITY AS l (id, position)
+                        -- As a join, it can scan every asset, since the
+                        -- planner expects 100 attachments
+                        CROSS JOIN LATERAL (
+                            SELECT id, name, content_type, size FROM assets
+                            WHERE id = l.id::uuid LIMIT 1
+                        ) f
+                    ) AS "attachments: Json<Vec<Asset>>",
                     r.body AS "reply_body?",
                     r.deleted_at AS "reply_deleted_at?",
                     to_jsonb(ra) AS "reply_author: Json<User>",
@@ -131,6 +145,10 @@ impl DbMessage {
                     ));
                 }
             },
+            attachments: self
+                .attachments
+                .map(|attachments| attachments.0)
+                .unwrap_or_default(),
             content: content(self.body, self.deleted_at)?,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -158,6 +176,8 @@ pub async fn latest_time(
 /// A message whose idempotency key was already used fails with
 /// [`ApiError::DuplicateMessage`] for the original message when the author
 /// sent it, and with a plain conflict otherwise.
+///
+/// A message with attachments has to be rolled back if this fails.
 pub async fn insert(
     conn: &mut PgConnection,
     host: &Host,
@@ -170,14 +190,16 @@ pub async fn insert(
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
+    let attachments = &new_message.attachments;
+    check_attachment_count(attachments)?;
     let row = query_messages!(
         r#"
         WITH inserted AS (
             INSERT INTO messages (
                 id, text_channel_id, author_name, author_host, body, reply_to,
-                metadata, idempotency_key, created_at, updated_at
+                metadata, idempotency_key, created_at, updated_at, attachments
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING *
         )
@@ -193,10 +215,21 @@ pub async fn insert(
         new_message.metadata.as_ref().map(Json) as _,
         new_message.idempotency_key.map(|key| key.as_uuid()),
         created_at,
+        (!attachments.is_empty()).then_some(Json(attachments)) as _,
     )
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(row) = row {
+        if !attachments.is_empty() {
+            super::assets::attach(
+                conn,
+                text_channel_id,
+                message_id,
+                &new_message.author,
+                attachments,
+            )
+            .await?;
+        }
         return row.into_message(host);
     }
     // Only a used key skips the insert. The message with it committed first, so
@@ -221,6 +254,15 @@ pub async fn insert(
         )),
         None => ApiError::Conflict("Idempotency key already used".into()),
     })
+}
+
+fn check_attachment_count(attachments: &[AssetId]) -> ApiResult<()> {
+    if attachments.len() > MAX_ATTACHMENTS {
+        return Err(ApiError::BadRequest(format!(
+            "Messages can have at most {MAX_ATTACHMENTS} attachments"
+        )));
+    }
+    Ok(())
 }
 
 /// A page of at most `limit` messages in a text channel, newest first, at the
@@ -459,8 +501,9 @@ pub async fn get_location(
     })
 }
 
-/// Retain identity and relationships, clear text, and preserve the first
-/// deletion time. `now` is the deletion time, chosen by the caller.
+/// Retain identity and relationships, clear text, delete the attachments sent
+/// with it, and preserve the first deletion time. `now` is the deletion time,
+/// chosen by the caller.
 pub async fn delete(
     conn: &mut PgConnection,
     host: &Host,
@@ -471,7 +514,8 @@ pub async fn delete(
     sqlx::query!(
         r#"
         UPDATE messages
-        SET body = NULL, metadata = NULL, deleted_at = $3, updated_at = $3
+        SET body = NULL, metadata = NULL, attachments = NULL,
+            deleted_at = $3, updated_at = $3
         WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL;
         "#,
         message_id.as_uuid(),
@@ -480,14 +524,16 @@ pub async fn delete(
     )
     .execute(&mut *conn)
     .await?;
-    let message = get_by_id(conn, host, message_id).await?;
+    let message = get_by_id(&mut *conn, host, message_id).await?;
     if message.text_channel_id != text_channel_id {
         return Err(ApiError::NotFound);
     }
+    super::assets::delete_by_message(conn, message_id, &[]).await?;
     Ok(message)
 }
 
-/// Edit a message. `now` is the edit time, chosen by the caller.
+/// Edit a message, which has to be rolled back if this fails. `now` is the
+/// edit time, chosen by the caller.
 pub async fn update(
     conn: &mut PgConnection,
     host: &Host,
@@ -496,18 +542,14 @@ pub async fn update(
     update: &runelink_types::message::MessageUpdate,
     now: OffsetDateTime,
 ) -> ApiResult<Message> {
-    if update
-        .body
-        .as_ref()
-        .is_some_and(|body| body.trim().is_empty())
-    {
-        return Err(ApiError::BadRequest("Message cannot be empty".into()));
-    }
     if let Some(Some(metadata)) = &update.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
-    let mut row = query_messages!(
+    if let Some(attachments) = &update.attachments {
+        check_attachment_count(attachments)?;
+    }
+    let row = query_messages!(
         "",
         "messages",
         "WHERE m.id = $1 AND m.text_channel_id = $2;",
@@ -530,26 +572,48 @@ pub async fn update(
         .as_ref()
         .map(|value| value.clone().map(serde_json::Value::Object))
         .unwrap_or_else(|| row.metadata.clone());
-    if body != row.body.as_ref() || metadata != row.metadata {
-        sqlx::query(
-            r#"
-            UPDATE messages
-            SET body = $2, metadata = $3, edited_at = $4, updated_at = $4
-            WHERE id = $1
-        "#,
-        )
-        .bind(message_id)
-        .bind(body)
-        .bind(&metadata)
-        .bind(now)
-        .execute(&mut *conn)
-        .await?;
-        row.body = body.cloned();
-        row.metadata = metadata;
-        row.updated_at = now;
-        row.edited_at = Some(now);
+    let old_attachments = row.attachments.iter().flat_map(|assets| &assets.0);
+    let attachments = update.attachments.as_ref().filter(|attachments| {
+        !old_attachments
+            .map(|asset| &asset.id)
+            .eq(attachments.iter())
+    });
+    if body == row.body.as_ref()
+        && metadata == row.metadata
+        && attachments.is_none()
+    {
+        return row.into_message(host);
     }
-    row.into_message(host)
+    sqlx::query(
+        r#"
+        UPDATE messages
+        SET body = $2, metadata = $3, edited_at = $4, updated_at = $4,
+            attachments = COALESCE($5, attachments)
+        WHERE id = $1
+        "#,
+    )
+    .bind(message_id)
+    .bind(body)
+    .bind(&metadata)
+    .bind(now)
+    .bind(attachments.map(Json))
+    .execute(&mut *conn)
+    .await?;
+    if let Some(attachments) = attachments {
+        // Those of deleted users can't be edited
+        let author = row.author.ok_or(ApiError::NotFound)?.0;
+        super::assets::delete_by_message(&mut *conn, message_id, attachments)
+            .await?;
+        super::assets::attach(
+            &mut *conn,
+            text_channel_id,
+            message_id,
+            &author.as_ref(),
+            attachments,
+        )
+        .await?;
+    }
+    get_by_id(conn, host, message_id).await
 }
 
 #[cfg(test)]
@@ -879,11 +943,13 @@ mod tests {
             body: body.into(),
             reply_to,
             metadata: None,
+            attachments: Vec::new(),
             idempotency_key: None,
         };
         let edit = |body: &str, message: &Message| MessageUpdate {
             body: Some(body.into()),
             metadata: None,
+            attachments: None,
             expected_updated_at: message.updated_at,
         };
         let preview_body = |message: &Message| {

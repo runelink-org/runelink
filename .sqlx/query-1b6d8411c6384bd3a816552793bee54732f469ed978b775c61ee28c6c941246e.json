@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM assets\n        WHERE message_id IS NULL AND COALESCE(completed_at, created_at) < $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1b6d8411c6384bd3a816552793bee54732f469ed978b775c61ee28c6c941246e"
+}

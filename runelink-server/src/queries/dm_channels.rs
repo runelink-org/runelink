@@ -91,7 +91,7 @@ impl TryFrom<MemberRow> for DmChannelMember {
 }
 
 /// Insert a local DM channel, with the times it carries, along with its text
-/// channel.
+/// channel and asset store.
 pub async fn insert(
     conn: &mut PgConnection,
     dm_channel: &DmChannel,
@@ -117,6 +117,12 @@ pub async fn insert(
         dm_channel.text_channel_id.as_uuid(),
         dm_channel.created_at,
         dm_channel.updated_at,
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO asset_stores (dm_channel_id) VALUES ($1)",
+        dm_channel.id.as_uuid(),
     )
     .execute(&mut *conn)
     .await?;
