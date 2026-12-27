@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-cli"
-version = "0.10.7"
+version = "0.10.8"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-client"
-version = "0.10.7"
+version = "0.10.8"
 dependencies = [
  "futures-util",
  "log",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-server"
-version = "0.10.7"
+version = "0.10.8"
 dependencies = [
  "argon2",
  "axum",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-tools"
-version = "0.10.7"
+version = "0.10.8"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-types"
-version = "0.10.7"
+version = "0.10.8"
 dependencies = [
  "base64 0.23.1",
  "rand 0.10.3",
