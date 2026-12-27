@@ -379,6 +379,7 @@ pub async fn list_posts(
             true => SortDirection::Ascending,
             false => SortDirection::Descending,
         },
+        unread_first: args.unread_first,
         archived: match (args.closed, args.all) {
             (true, _) => Some(true),
             (_, true) => None,
@@ -394,6 +395,7 @@ pub async fn list_posts(
         creator_exact: args.creator_exact,
         after_time: args.after_time,
         after_id: args.after_id,
+        after_unread: args.after_unread,
         limit: args.limit,
     };
     let api_url = ctx.home_api_url().await?;
@@ -416,13 +418,17 @@ pub async fn list_posts(
         if let Some(ServerThreadPageCursor {
             after_time,
             after_id,
+            after_unread,
         }) = page.next
         {
             let after_time = after_time
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap_or_default();
+            let after_unread =
+                if after_unread { " --after-unread" } else { "" };
             println!(
-                "More with: --after-time {after_time} --after-id {after_id}"
+                "More with: --after-time {after_time} --after-id {after_id}\
+                {after_unread}"
             );
         }
     })

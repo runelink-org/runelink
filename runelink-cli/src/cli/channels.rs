@@ -243,6 +243,9 @@ pub struct PostListArgs {
     /// Oldest first
     #[clap(long)]
     pub ascending: bool,
+    /// Posts with unread messages before the others
+    #[clap(long)]
+    pub unread_first: bool,
     /// Only closed posts
     #[clap(long, conflicts_with = "all")]
     pub closed: bool,
@@ -276,6 +279,10 @@ pub struct PostListArgs {
     /// Continue after a previous page, from its next cursor's ID
     #[clap(long, requires = "after_time")]
     pub after_id: Option<ServerThreadId>,
+    /// Continue after a previous page with --unread-first, if its next cursor
+    /// is at an unread post
+    #[clap(long, requires_all = ["unread_first", "after_id"])]
+    pub after_unread: bool,
 }
 
 fn parse_time(input: &str) -> Result<OffsetDateTime, String> {

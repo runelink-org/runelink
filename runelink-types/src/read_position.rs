@@ -23,7 +23,8 @@ pub struct MessagePosition {
 /// they have read, and the messages after it that they read on their own.
 /// Only the user sees their read positions, which their home host keeps and
 /// only moves forward. The host of a text channel on another host is given
-/// them only to count the unread messages there.
+/// them only to count the unread messages there and to list threads by whether
+/// they joined or have read them.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReadPosition {
     pub text_channel_ref: TextChannelRef,

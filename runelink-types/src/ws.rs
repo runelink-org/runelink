@@ -972,15 +972,15 @@ pub enum FederationWsRequest {
         server_id: ServerId,
     },
     /// A page of the threads beneath a server channel on this host. A page
-    /// filtered by whether the delegated user joined its threads gives the
-    /// threads there they are in, which their home host keeps, so filtering
-    /// tells this host which they joined.
+    /// filtered by whether the delegated user joined its threads, or with
+    /// their unread ones first, gives their read positions in the channel and
+    /// its threads, which their home host keeps.
     ThreadsGetByChannel {
         channel_id: ServerChannelId,
         #[serde(flatten)]
         page: ServerThreadPageQuery,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        joined_thread_ids: Option<Vec<ServerThreadId>>,
+        read_positions: Option<Vec<ReadPosition>>,
     },
     ThreadsGetById {
         thread_id: ServerThreadId,
@@ -1767,19 +1767,21 @@ mod tests {
         let after_id = ServerThreadId::new();
         let page = ServerThreadPageQuery {
             sort: crate::thread::ServerThreadSort::Created,
+            unread_first: true,
             archived: Some(false),
             title: Some("export".into()),
             creator: Some("alice".into()),
             creator_exact: true,
             after_time: Some(OffsetDateTime::UNIX_EPOCH),
             after_id: Some(after_id),
+            after_unread: true,
             limit: Some(10),
             ..Default::default()
         };
         let request = FederationWsRequest::ThreadsGetByChannel {
             channel_id,
             page: page.clone(),
-            joined_thread_ids: None,
+            read_positions: None,
         };
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(
@@ -1790,12 +1792,14 @@ mod tests {
                     "channel_id": channel_id,
                     "sort": "created",
                     "direction": "descending",
+                    "unread_first": true,
                     "archived": false,
                     "title": "export",
                     "creator": "alice",
                     "creator_exact": true,
                     "after_time": "1970-01-01T00:00:00Z",
                     "after_id": after_id,
+                    "after_unread": true,
                     "limit": 10,
                 },
             })

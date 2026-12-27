@@ -433,46 +433,13 @@ pub async fn upsert_remote(
     Ok((result.rows_affected() > 0).then(|| read_position.clone()))
 }
 
-fn message_parts(
+pub(super) fn message_parts(
     read_position: &ReadPosition,
 ) -> (Option<Uuid>, Option<OffsetDateTime>) {
     read_position
         .message
         .map(|message| (message.id.as_uuid(), message.created_at))
         .unzip()
-}
-
-/// The threads beneath a server channel, on this host or another, that a home
-/// user is in.
-pub async fn get_joined_thread_ids(
-    executor: impl PgExecutor<'_>,
-    local_host: &Host,
-    user_ref: &UserRef,
-    channel_ref: &ServerChannelRef,
-) -> ApiResult<Vec<ServerThreadId>> {
-    let host =
-        (channel_ref.host != *local_host).then_some(channel_ref.host.as_str());
-    let ids = sqlx::query_scalar!(
-        r#"
-        SELECT t.id AS "id!"
-        FROM read_positions rp
-        JOIN server_threads t ON t.text_channel_id = rp.text_channel_id
-        WHERE $3::TEXT IS NULL AND rp.user_name = $1 AND rp.user_host = $2
-            AND t.parent_channel_id = $4
-        UNION ALL
-        SELECT thread_id AS "id!"
-        FROM remote_read_positions
-        WHERE user_name = $1 AND user_host = $2 AND text_channel_host = $3
-            AND channel_id = $4 AND thread_id IS NOT NULL
-        "#,
-        user_ref.name,
-        user_ref.host.as_str(),
-        host,
-        channel_ref.id.as_uuid(),
-    )
-    .fetch_all(executor)
-    .await?;
-    Ok(ids.into_iter().map(Into::into).collect())
 }
 
 /// Mark a message read on its own for a home user, if it is after their read
@@ -630,34 +597,56 @@ pub async fn get(
     user_ref: &UserRef,
     text_channel_ref: &TextChannelRef,
 ) -> ApiResult<Option<ReadPosition>> {
-    let positions =
-        get_by_user(executor, local_host, user_ref, Some(text_channel_ref))
-            .await?;
+    let scope = PositionScope::TextChannel(text_channel_ref);
+    let positions = get_by_user(executor, local_host, user_ref, scope).await?;
     Ok(positions.into_iter().next())
 }
 
-/// All of a home user's read positions, on this host and others, or only the
-/// one in `text_channel_ref`, with their marks. Marks that aren't after their
-/// position, which a race can leave, are left out.
+/// Which of a user's read positions to get.
+#[derive(Clone, Copy, Debug)]
+pub enum PositionScope<'a> {
+    All,
+    TextChannel(&'a TextChannelRef),
+    /// Those in a server channel and the threads beneath it.
+    Channel(&'a ServerChannelRef),
+}
+
+/// A home user's read positions in `scope`, on this host and others, with
+/// their marks. Marks that aren't after their position, which a race can
+/// leave, are left out.
 pub async fn get_by_user(
     executor: impl PgExecutor<'_>,
     local_host: &Host,
     user_ref: &UserRef,
-    text_channel_ref: Option<&TextChannelRef>,
+    scope: PositionScope<'_>,
 ) -> ApiResult<Vec<ReadPosition>> {
+    let (host, text_channel_id, channel_id) = match scope {
+        PositionScope::All => (None, None, None),
+        PositionScope::TextChannel(text_channel_ref) => (
+            Some(&text_channel_ref.host),
+            Some(text_channel_ref.id.as_uuid()),
+            None,
+        ),
+        PositionScope::Channel(channel_ref) => (
+            Some(&channel_ref.host),
+            None,
+            Some(channel_ref.id.as_uuid()),
+        ),
+    };
     // Text channels on this host have no host here
-    let only_host = text_channel_ref
-        .map(|text_channel_ref| text_channel_ref.host.as_str())
-        .filter(|host| *host != local_host.as_str());
+    let only_host = host.filter(|host| *host != local_host).map(Host::as_str);
     let rows = sqlx::query!(
         r#"
         WITH positions AS (
-            SELECT NULL::TEXT AS host, text_channel_id, message_id,
-                message_created_at
-            FROM read_positions
-            WHERE user_name = $1 AND user_host = $2
+            SELECT NULL::TEXT AS host,
+                COALESCE(t.parent_channel_id, c.id) AS channel_id,
+                r.text_channel_id, r.message_id, r.message_created_at
+            FROM read_positions r
+            LEFT JOIN server_threads t ON t.text_channel_id = r.text_channel_id
+            LEFT JOIN server_channels c ON c.text_channel_id = r.text_channel_id
+            WHERE r.user_name = $1 AND r.user_host = $2
             UNION ALL
-            SELECT text_channel_host, text_channel_id, message_id,
+            SELECT text_channel_host, channel_id, text_channel_id, message_id,
                 message_created_at
             FROM remote_read_positions
             WHERE user_name = $1 AND user_host = $2
@@ -693,13 +682,17 @@ pub async fn get_by_user(
                         > (p.message_created_at, p.message_id)
                 )
         ) k ON TRUE
-        WHERE $3::UUID IS NULL
-            OR (p.text_channel_id = $3 AND p.host IS NOT DISTINCT FROM $4)
+        WHERE ($3::UUID IS NULL AND $5::UUID IS NULL)
+            OR (
+                p.host IS NOT DISTINCT FROM $4
+                AND (p.text_channel_id = $3 OR p.channel_id = $5)
+            )
         "#,
         user_ref.name,
         user_ref.host.as_str(),
-        text_channel_ref.map(|text_channel_ref| text_channel_ref.id.as_uuid()),
+        text_channel_id,
         only_host,
+        channel_id,
     )
     .fetch_all(executor)
     .await?;
@@ -1121,7 +1114,9 @@ mod tests {
             .await
             .unwrap();
 
-        let positions = get_by_user(&pool, host, &reader, None).await.unwrap();
+        let positions = get_by_user(&pool, host, &reader, PositionScope::All)
+            .await
+            .unwrap();
         let mut summaries =
             get_summaries(&pool, host, &reader, &positions, None)
                 .await
@@ -1273,7 +1268,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            get_by_user(&pool, host, &reader, None).await.unwrap(),
+            get_by_user(&pool, host, &reader, PositionScope::All)
+                .await
+                .unwrap(),
             vec![]
         );
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
@@ -1362,7 +1359,9 @@ mod tests {
                 .unwrap(),
             None
         );
-        let positions = get_by_user(&pool, host, &reader, None).await.unwrap();
+        let positions = get_by_user(&pool, host, &reader, PositionScope::All)
+            .await
+            .unwrap();
         assert!(
             positions.iter().all(|position| position.text_channel_ref.id
                 != text_channels[1].into())
@@ -1386,7 +1385,9 @@ mod tests {
                 .unwrap(),
             None
         );
-        let positions = get_by_user(&pool, host, &reader, None).await.unwrap();
+        let positions = get_by_user(&pool, host, &reader, PositionScope::All)
+            .await
+            .unwrap();
         let summaries = get_summaries(&pool, host, &reader, &positions, None)
             .await
             .unwrap();

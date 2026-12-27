@@ -65,7 +65,7 @@ pub async fn get_all(
         &*state.db_pool,
         local_host,
         user_ref,
-        None,
+        queries::read_positions::PositionScope::All,
     )
     .await?
     {

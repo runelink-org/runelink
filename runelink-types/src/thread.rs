@@ -189,6 +189,15 @@ pub struct ServerThreadPageQuery {
     pub sort: ServerThreadSort,
     #[serde(default)]
     pub direction: SortDirection,
+    /// Whether the requesting user's unread threads come before the others,
+    /// each sorted the same way. As in [`ReadPositionSummary`], a thread is
+    /// unread if its starter message is, or, if they are in it, its other
+    /// messages, unless it is archived. One read between pages is listed again
+    /// among the read ones.
+    ///
+    /// [`ReadPositionSummary`]: crate::read_position::ReadPositionSummary
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_first: bool,
     /// Only archived threads, or only those that aren't. Without it, both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
@@ -209,9 +218,9 @@ pub struct ServerThreadPageQuery {
     /// `name@host`, rather than part of one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub creator_exact: bool,
-    /// The cursor to continue after, which is both fields or neither, as a
-    /// page's `next` gives them. Times are compared to the microsecond, so
-    /// clients send `after_time` back unchanged.
+    /// The cursor to continue after, as a page's `next` gives it, which has
+    /// both `after_time` and `after_id` or neither. Times are compared to the
+    /// microsecond, so clients send `after_time` back unchanged.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -220,6 +229,9 @@ pub struct ServerThreadPageQuery {
     pub after_time: Option<OffsetDateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_id: Option<ServerThreadId>,
+    /// The cursor's `after_unread`, for pages with unread threads first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_unread: bool,
     /// At most this many threads, which must be at least 1. Without it, the
     /// channel's host picks a default, and it lowers limits above its
     /// maximum.
@@ -229,15 +241,21 @@ pub struct ServerThreadPageQuery {
 
 impl ServerThreadPageQuery {
     /// Where the page continues after, from both cursor fields, or `None`
-    /// from neither.
+    /// from neither. `after_unread` is part of one with unread threads first.
     pub fn cursor(
         &self,
     ) -> Result<Option<ServerThreadPageCursor>, &'static str> {
+        if self.after_unread && !(self.unread_first && self.after_id.is_some())
+        {
+            return Err("A thread page cursor's after_unread needs \
+                unread_first, after_time, and after_id");
+        }
         match (self.after_time, self.after_id) {
             (Some(after_time), Some(after_id)) => {
                 Ok(Some(ServerThreadPageCursor {
                     after_time,
                     after_id,
+                    after_unread: self.after_unread,
                 }))
             }
             (None, None) => Ok(None),
@@ -250,17 +268,20 @@ impl ServerThreadPageQuery {
         Self {
             after_time: Some(cursor.after_time),
             after_id: Some(cursor.after_id),
+            after_unread: cursor.after_unread,
             ..self.clone()
         }
     }
 }
 
-/// Where a page of threads ends: the sorted time and ID of its last thread.
+/// Where a page of threads ends: the sorted time and ID of its last thread,
+/// and, with unread threads first, whether it was one of them.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerThreadPageCursor {
     #[serde(with = "time::serde::rfc3339")]
     pub after_time: OffsetDateTime,
     pub after_id: ServerThreadId,
+    pub after_unread: bool,
 }
 
 /// A page of threads beneath a server channel.
@@ -325,6 +346,39 @@ mod tests {
             latest_message: None,
             created_at: OffsetDateTime::UNIX_EPOCH,
             updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn page_cursors_are_whole() {
+        let page = ServerThreadPageQuery {
+            unread_first: true,
+            ..Default::default()
+        };
+        assert_eq!(page.cursor(), Ok(None));
+        let cursor = ServerThreadPageCursor {
+            after_time: OffsetDateTime::UNIX_EPOCH,
+            after_id: ServerThreadId::new(),
+            after_unread: true,
+        };
+        let next = page.after(cursor);
+        assert_eq!(next.cursor(), Ok(Some(cursor)));
+        for partial in [
+            ServerThreadPageQuery {
+                after_id: None,
+                ..next.clone()
+            },
+            ServerThreadPageQuery {
+                after_id: None,
+                after_time: None,
+                ..next.clone()
+            },
+            ServerThreadPageQuery {
+                unread_first: false,
+                ..next
+            },
+        ] {
+            assert!(partial.cursor().is_err());
         }
     }
 

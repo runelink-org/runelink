@@ -2059,7 +2059,7 @@ mod tests {
                 &*f.pool,
                 f.actors.ctx.config.public_host(),
                 &f.user_ref,
-                None,
+                queries::read_positions::PositionScope::All,
             )
             .await
             .unwrap(),
