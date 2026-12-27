@@ -28,7 +28,7 @@ use crate::{
     },
     document::{Document, DocumentUpdate},
     host::Host,
-    invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
+    invite::{NewServerInvite, ServerInvite, ServerInviteUpdate, Timestamp},
     login::{
         CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginSession,
         LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
@@ -1400,6 +1400,11 @@ pub enum FederationWsUpdate {
     },
     /// Like `ServerMembersListed`, for the sending host's DM channels.
     DmMembersListed(HashMap<DmChannelId, HashSet<String>>),
+    /// The names of the receiving host's users that the sending host has
+    /// records of, and when their accounts were created. It is sent on every
+    /// connection, so that the receiving host can say which it has deleted
+    /// without the sending host hearing.
+    RemoteUsersListed(HashMap<String, Timestamp>),
     /// A user of the sending host was changed.
     RemoteUserUpserted(User),
     /// An account of the sending host was deleted.
@@ -1475,15 +1480,16 @@ impl FederationWsUpdate {
             Self::ReadPositionsSeeded { .. }
             | Self::ServerMembersListed(_)
             | Self::DmMembersListed(_)
+            | Self::RemoteUsersListed(_)
             | Self::PresenceStatusesRelayed(_) => return None,
         })
     }
 
     pub fn capability(&self) -> Capability {
         match self {
-            Self::RemoteUserUpserted(_) | Self::RemoteUserDeleted(_) => {
-                Capability::UsersEvents
-            }
+            Self::RemoteUsersListed(_)
+            | Self::RemoteUserUpserted(_)
+            | Self::RemoteUserDeleted(_) => Capability::UsersEvents,
             Self::MembershipUpserted(_)
             | Self::MembershipDeleted { .. }
             | Self::ServerMembersListed(_) => Capability::MembershipsEvents,

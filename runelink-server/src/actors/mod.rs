@@ -2958,6 +2958,40 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn accounts_are_only_known_as_deleted_from_their_deletion() {
+        let f = fixture().await;
+        let user_ref = f.other_user("deleted").await;
+        let account: UserAccount =
+            queries::users::get_by_ref(&*f.pool, user_ref.clone())
+                .await
+                .unwrap()
+                .into();
+        let deleted = async |created_at| {
+            // The second one is only missing, as from a replaced database.
+            let accounts = [&user_ref.name, "missing"]
+                .map(|name| (name.into(), Timestamp(created_at)));
+            queries::users::get_deleted(
+                &*f.pool,
+                &user_ref.host,
+                accounts.into(),
+            )
+            .await
+            .unwrap()
+        };
+        let created_at = account.created_at;
+        assert_eq!(deleted(created_at).await, []);
+        f.actors
+            .delete_home_user(user_ref.clone(), Authorization::host())
+            .await
+            .unwrap();
+        assert_eq!(deleted(created_at).await, [account]);
+        assert_eq!(deleted(db::now()).await, []);
+        f.cleanup_user(&user_ref).await;
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
     async fn channel_actors_that_see_a_panicked_server_stop_for_good() {
         let f = fixture().await;
         let server = f

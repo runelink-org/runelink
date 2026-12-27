@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM deleted_users\n        WHERE host = $1 AND deleted_at <= NOW() - make_interval(secs => $2);\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3823b8fac0fa20a5df1c0747af7f4981148c1d50424d05eed111d1cf1d855da1"
+}

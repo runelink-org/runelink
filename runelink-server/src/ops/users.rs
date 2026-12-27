@@ -1,7 +1,11 @@
 use runelink_client::validation::validate_username;
+use std::collections::HashMap;
+
 use runelink_types::{
+    host::Host,
+    invite::Timestamp,
     user::{NewUser, User, UserAccount, UserRef, UserUpdate},
-    ws::{FederationWsReply, FederationWsRequest},
+    ws::{FederationWsReply, FederationWsRequest, FederationWsUpdate},
 };
 
 use super::federation;
@@ -93,6 +97,31 @@ pub async fn forget_other_account(
             .delete_remote_user(stored.into(), Authorization::host())
             .await?;
         state.presence.left(user_ref.clone());
+    }
+    Ok(())
+}
+
+/// Tell a peer which of the accounts it listed this host has deleted, in case
+/// it didn't hear. This only clears what it still shows of them, as
+/// [`forget_other_account`] is what keeps it from others. It isn't told of
+/// accounts this host merely lacks, which may be because its database was
+/// replaced.
+pub async fn correct_accounts(
+    state: &AppState,
+    peer: &Host,
+    accounts: HashMap<String, Timestamp>,
+) -> ApiResult<()> {
+    let host = state.config.public_host();
+    let deleted =
+        queries::users::get_deleted(&*state.db_pool, host, accounts).await?;
+    for account in deleted {
+        state
+            .federation_ws_manager
+            .send_update_if_connected(
+                peer,
+                FederationWsUpdate::RemoteUserDeleted(account),
+            )
+            .await;
     }
     Ok(())
 }
