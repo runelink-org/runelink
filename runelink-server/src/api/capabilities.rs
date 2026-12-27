@@ -300,6 +300,33 @@ impl RequiredCapability {
     }
 }
 
+#[derive(Serialize)]
+struct CapabilityError {
+    code: &'static str,
+    message: String,
+}
+
+fn capability_error(
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+) -> Response {
+    (status, Json(CapabilityError { code, message })).into_response()
+}
+
+fn unsupported_capability(
+    capability: &Capability,
+    message: String,
+) -> Response {
+    let body = serde_json::json!({
+        "code": "unsupported_capability",
+        "message": message,
+        "capability": capability,
+        "supported_versions": http(capability),
+    });
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,31 +420,4 @@ mod tests {
             None
         );
     }
-}
-
-#[derive(Serialize)]
-struct CapabilityError {
-    code: &'static str,
-    message: String,
-}
-
-fn capability_error(
-    status: StatusCode,
-    code: &'static str,
-    message: String,
-) -> Response {
-    (status, Json(CapabilityError { code, message })).into_response()
-}
-
-fn unsupported_capability(
-    capability: &Capability,
-    message: String,
-) -> Response {
-    let body = serde_json::json!({
-        "code": "unsupported_capability",
-        "message": message,
-        "capability": capability,
-        "supported_versions": http(capability),
-    });
-    (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }

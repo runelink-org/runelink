@@ -642,6 +642,21 @@ fn preview_grapheme_width(grapheme: &str) -> usize {
     grapheme.width().max(separate_width)
 }
 
+#[derive(clap::Args, Debug)]
+pub struct MessageEditArgs {
+    #[clap(flatten)]
+    pub metadata: super::metadata::MetadataEditArgs,
+    /// The ID of the message to edit
+    #[clap(long)]
+    pub message_id: MessageId,
+    /// The host of the message
+    #[clap(long)]
+    pub host: Option<String>,
+    /// Replacement message text
+    #[clap(long)]
+    pub body: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,19 +854,4 @@ mod tests {
             "  ┌─ Original message unavailable"
         );
     }
-}
-
-#[derive(clap::Args, Debug)]
-pub struct MessageEditArgs {
-    #[clap(flatten)]
-    pub metadata: super::metadata::MetadataEditArgs,
-    /// The ID of the message to edit
-    #[clap(long)]
-    pub message_id: MessageId,
-    /// The host of the message
-    #[clap(long)]
-    pub host: Option<String>,
-    /// Replacement message text
-    #[clap(long)]
-    pub body: Option<String>,
 }
