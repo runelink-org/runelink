@@ -155,7 +155,7 @@ pub mod read_positions {
     use crate::capability::CapabilityVersion;
 
     pub const EVENTS_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 27);
     pub const READ_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 19);
     pub const WRITE_VERSION: CapabilityVersion =

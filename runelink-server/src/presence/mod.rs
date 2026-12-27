@@ -1028,8 +1028,23 @@ impl PresenceTask {
     /// Asks a connected peer who is typing, and brings it up to date with this
     /// host's statuses, including offline ones, since either may have changed
     /// while they were disconnected or been lost with a connection that closed.
+    /// Also tells the clients of users with channels there to get their read
+    /// positions again, which they may lack for the same reasons.
     async fn catch_up(&mut self, host: &Host) -> ApiResult<()> {
         self.typing.resync(&self.state, host).await;
+        let db_pool = &*self.state.db_pool;
+        let local_users =
+            queries::memberships::get_local_users_with_memberships_on(
+                db_pool, host,
+            )
+            .await?;
+        self.state
+            .client_ws_manager
+            .send_update_to_users(
+                &local_users,
+                ClientWsUpdate::ReadPositionsStale,
+            )
+            .await;
         if !self
             .state
             .federation_ws_manager
@@ -1038,14 +1053,8 @@ impl PresenceTask {
         {
             return Ok(());
         }
-        let db_pool = &*self.state.db_pool;
         // The statuses of local users in the peer's servers and DM channels
-        for user_ref in
-            queries::memberships::get_local_users_with_memberships_on(
-                db_pool, host,
-            )
-            .await?
-        {
+        for user_ref in local_users {
             let status = self.shown(&user_ref);
             self.send_if_connected(
                 host,
