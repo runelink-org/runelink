@@ -60,6 +60,11 @@ pub struct ServerPreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub visibility: ServerVisibility,
+    /// Whether it is private and the user who asked, who isn't in it, has an
+    /// invite to it: the one whose code they gave, or without a code, one for
+    /// them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invited: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,6 +174,7 @@ impl From<Server> for ServerPreview {
             title: server.title,
             description: server.description,
             visibility: server.visibility,
+            invited: false,
         }
     }
 }

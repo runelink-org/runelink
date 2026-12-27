@@ -178,11 +178,13 @@ pub async fn handle_server_commands(
                 ctx.strict_input,
             )?;
 
+            let access_token = ctx.get_access_token().await?;
             if let Some(host) = &target_host {
                 // List all servers in the specified host
                 let servers = requests::servers::fetch_discoverable(
                     ctx.client,
                     &api_url,
+                    &access_token,
                     Some(host),
                 )
                 .await?;
@@ -199,7 +201,6 @@ pub async fn handle_server_commands(
                 })?;
             } else {
                 // List servers the user is a member of (current behavior)
-                let access_token = ctx.get_access_token().await?;
                 let account = ctx.account.ok_or(CliError::MissingAccount)?;
                 let memberships = requests::memberships::fetch_by_user(
                     ctx.client,

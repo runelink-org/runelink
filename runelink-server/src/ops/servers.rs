@@ -83,20 +83,35 @@ pub async fn create(
     }
 }
 
-/// List a host's discoverable servers (public).
+/// List a host's discoverable servers (public), marking those that the user, if
+/// any, is invited to.
 pub async fn get_all(
     state: &AppState,
+    session: Option<&Session>,
     target_host: Option<&Host>,
 ) -> ApiResult<Vec<ServerPreview>> {
     match state.config.target_locality(target_host) {
         Locality::Local => {
-            queries::servers::get_discoverable(&state.db_pool, &state.config)
-                .await
+            let mut servers = queries::servers::get_discoverable(
+                &state.db_pool,
+                &state.config,
+            )
+            .await?;
+            let user_ref =
+                session.and_then(|session| session.user_ref.as_ref());
+            if let Some(user_ref) = user_ref {
+                for server in &mut servers {
+                    server.invited = server.visibility
+                        == ServerVisibility::Private
+                        && is_invited(state, server.id, None, user_ref).await?;
+                }
+            }
+            Ok(servers)
         }
         Locality::Remote(host) => federation::request!(
             state,
             host,
-            None,
+            session,
             FederationWsRequest::ServersGetAll,
             FederationWsReply::ServersGetAll(servers) => servers
         ),
@@ -131,8 +146,11 @@ pub async fn get_preview(
     )
     .await?;
     let user_ref = session.require_user_ref()?;
+    let invited = server.visibility == ServerVisibility::Private
+        && is_invited(state, server_ref.id, invite_code, user_ref).await?;
     let is_visible = server.visibility == ServerVisibility::Public
         || server.discoverable
+        || invited
         || queries::memberships::find_role(
             &*state.db_pool,
             server_ref.id,
@@ -140,15 +158,17 @@ pub async fn get_preview(
         )
         .await?
         .is_some()
-        || users::is_host_admin(state, user_ref).await?
-        || is_invited(state, server_ref.id, invite_code, user_ref).await?;
+        || users::is_host_admin(state, user_ref).await?;
     if !is_visible {
         return Err(ApiError::NotFound);
     }
-    Ok(server.into())
+    Ok(ServerPreview {
+        invited,
+        ..server.into()
+    })
 }
 
-/// Whether a user has an invite that would let them join.
+/// Whether a user who isn't in a server has an invite that would let them join.
 async fn is_invited(
     state: &AppState,
     server_id: ServerId,
@@ -165,6 +185,12 @@ async fn is_invited(
     let Some(invite) = invite else {
         return Ok(false);
     };
+    let role =
+        queries::memberships::find_role(&*state.db_pool, server_id, user_ref)
+            .await?;
+    if role.is_some() {
+        return Ok(false);
+    }
     if invite.user_ref.is_none() {
         return Ok(true);
     }

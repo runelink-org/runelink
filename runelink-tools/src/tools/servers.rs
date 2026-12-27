@@ -23,6 +23,8 @@ pub struct ServerView {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     visibility: ServerVisibility,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    invited: bool,
     /// Left out, like `updated_at`, if you aren't allowed to see it.
     #[serde(skip_serializing_if = "Option::is_none")]
     discoverable: Option<bool>,
@@ -43,6 +45,7 @@ impl From<ServerPreview> for ServerView {
             title: server.title,
             description: server.description,
             visibility: server.visibility,
+            invited: server.invited,
             discoverable: None,
             updated_at: None,
             your_role: None,
@@ -86,7 +89,8 @@ impl Tool for ListServers {
     }
 }
 
-/// List the servers that a host shows to everyone.
+/// List the servers that a host shows to everyone. Those with `invited` are
+/// private, but you can join them without a code.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindServers {
@@ -103,6 +107,7 @@ impl Tool for FindServers {
         let servers = requests::servers::fetch_discoverable(
             &session.client,
             &session.api_url,
+            &session.access_token,
             self.host.as_ref().map(|host| &host.0),
         )
         .await?;

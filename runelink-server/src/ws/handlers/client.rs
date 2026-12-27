@@ -660,8 +660,20 @@ pub(super) async fn handle_client_request(
         }
 
         ClientWsRequest::ServersGetAll { target_host } => {
-            let servers =
-                ops::servers::get_all(state, target_host.as_ref()).await?;
+            // Anyone may list them, but only users have invites
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::get_preview(),
+            )
+            .await
+            .ok();
+            let servers = ops::servers::get_all(
+                state,
+                session.as_ref(),
+                target_host.as_ref(),
+            )
+            .await?;
             Ok(ClientWsReply::ServersGetAll(servers))
         }
 

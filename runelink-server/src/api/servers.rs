@@ -1,6 +1,6 @@
 use axum::{
     extract::{Json, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
 };
 use log::debug;
@@ -11,6 +11,7 @@ use runelink_types::{
 use serde::Deserialize;
 
 use crate::{
+    api::authorize_client,
     auth::{Principal, authorize},
     error::ApiResult,
     ops,
@@ -57,11 +58,22 @@ pub async fn create(
 /// GET /servers
 pub async fn get_all(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(params): Query<ServerQueryParams>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /servers?target_host={:?}", params.target_host);
-    let servers =
-        ops::servers::get_all(&state, params.target_host.as_ref()).await?;
+    let session = if headers.contains_key(header::AUTHORIZATION) {
+        let requirement = ops::servers::auth::get_preview();
+        Some(authorize_client(&state, &headers, requirement).await?)
+    } else {
+        None
+    };
+    let servers = ops::servers::get_all(
+        &state,
+        session.as_ref(),
+        params.target_host.as_ref(),
+    )
+    .await?;
     Ok((StatusCode::OK, Json(servers)))
 }
 
