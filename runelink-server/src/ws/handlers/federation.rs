@@ -810,7 +810,15 @@ pub(super) async fn handle_federation_request(
         }
 
         FederationWsRequest::ServersGetAll => {
-            let servers = ops::servers::get_all(state, None).await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::get_preview(),
+            )
+            .await?;
+            let servers =
+                ops::servers::get_all(state, Some(&session), None).await?;
             Ok(FederationWsReply::ServersGetAll(servers))
         }
 

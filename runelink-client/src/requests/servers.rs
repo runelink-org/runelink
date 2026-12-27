@@ -9,7 +9,7 @@ use runelink_types::{
 
 use crate::{error::Result, requests};
 
-use super::{delete_authed, fetch_json, fetch_json_authed, post_json_authed};
+use super::{delete_authed, fetch_json_authed, post_json_authed};
 
 pub async fn create(
     client: &Client,
@@ -36,6 +36,7 @@ pub async fn create(
 pub async fn fetch_discoverable(
     client: &Client,
     api_url: &str,
+    access_token: &str,
     target_host: Option<&Host>,
 ) -> Result<Vec<ServerPreview>> {
     let mut url = format!("{api_url}/servers");
@@ -43,8 +44,7 @@ pub async fn fetch_discoverable(
         url = format!("{url}?target_host={host}");
     }
     info!("fetching discoverable servers: {url}");
-    fetch_json::<Vec<ServerPreview>>(client, &url, Capability::ServersRead)
-        .await
+    fetch_json_authed(client, &url, access_token, Capability::ServersRead).await
 }
 
 pub async fn fetch_preview(

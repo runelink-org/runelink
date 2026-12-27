@@ -176,7 +176,8 @@ pub enum ServerSelectionType<'a> {
     All {
         host: &'a Host,
     },
-    /// Public servers that the user is not in.
+    /// Servers that the user is not in and can join: public ones and those
+    /// they are invited to.
     Joinable {
         host: &'a Host,
     },
@@ -197,6 +198,7 @@ pub async fn get_server_selection(
             requests::servers::fetch_discoverable(
                 ctx.client,
                 &api_url,
+                &access_token,
                 Some(host),
             )
             .await?
@@ -219,6 +221,7 @@ pub async fn get_server_selection(
                 requests::servers::fetch_discoverable(
                     ctx.client,
                     &api_url,
+                    &access_token,
                     Some(host)
                 ),
                 requests::servers::fetch_by_user(
@@ -237,7 +240,7 @@ pub async fn get_server_selection(
             all_servers
                 .into_iter()
                 .filter(|s| {
-                    s.visibility == ServerVisibility::Public
+                    (s.visibility == ServerVisibility::Public || s.invited)
                         && !member_servers.contains(&s.to_ref())
                 })
                 .collect()
