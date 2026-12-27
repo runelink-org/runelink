@@ -1,0 +1,58 @@
+name: Check
+
+on:
+  pull_request:
+    paths-ignore: &docs
+      - "**/*.md"
+  # Also fills the build cache that pull requests start from
+  push:
+    branches:
+      - main
+    paths-ignore: *docs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: runelink
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost/runelink
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # Does nothing when the cache has it
+      - run: cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres
+      - run: make migrate
+        id: migrate
+      - name: make fmt sqlx-prepare, which should change nothing
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+        run: |
+          make fmt sqlx-prepare
+          git add --all
+          git diff --cached --exit-code
+      - run: make lint
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+      # Includes the tests that need Postgres, such as those of make test-e2e
+      - run: make test TEST_ARGS="-- --include-ignored"
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
