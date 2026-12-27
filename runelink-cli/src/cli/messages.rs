@@ -1,15 +1,18 @@
+use std::path::PathBuf;
+
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use runelink_client::requests;
 use runelink_types::{
-    channel::{ServerChannelId, TextChannelId, TextChannelRef},
+    asset::AssetId,
+    channel::{ServerChannel, ServerChannelId, TextChannelId, TextChannelRef},
     dm_channel::DmChannelId,
     message::{
         Message, MessageContent, MessageId, MessageIdempotencyKey,
         MessagePageCursor, MessagePagePosition, MessagePageQuery, MessageRef,
-        MessageReplyPreview, NewMessage,
+        MessageReplyPreview, MessageUpdate, NewMessage,
     },
     server::ServerId,
     thread::{ServerThreadId, ServerThreadRef},
@@ -22,8 +25,11 @@ use crate::{
 };
 
 use super::{
+    attachments::{
+        self, Uploads, attachment_label, body_or_prompt,
+        check_attachment_count, check_not_empty,
+    },
     context::CliContext,
-    input::unwrap_or_prompt,
     read_states::MarkReadArgs,
     select::{
         Choices, Selection, ServerOrDms, get_channel_selection,
@@ -48,6 +54,8 @@ pub enum MessageCommands {
     Get(MessageGetArgs),
     /// Send a message
     Send(MessageSendArgs),
+    /// Download a message's attachments
+    Download(MessageDownloadArgs),
     /// Delete a message
     Delete(MessageDeleteArgs),
     /// Mark a message and everything before it read (also `read-state set`)
@@ -137,9 +145,15 @@ pub struct MessageSendArgs {
     /// The ID of the message to reply to, within the same text channel
     #[clap(long, value_name = "MESSAGE_ID")]
     pub reply_to: Option<MessageId>,
-    /// The body of the message
+    /// The body of the message, which is optional with attachments
     #[clap(long)]
     pub body: Option<String>,
+    /// Send the message without a body, even if that leaves it empty
+    #[clap(long, conflicts_with = "body")]
+    pub no_body: bool,
+    /// Attach a file to the message. Repeat it to attach several.
+    #[clap(long, value_name = "PATH")]
+    pub attach: Vec<PathBuf>,
     /// A UUID that keeps retries from sending the message twice
     #[clap(long)]
     pub idempotency_key: Option<MessageIdempotencyKey>,
@@ -151,6 +165,22 @@ pub struct MessageSendArgs {
     pub no_mark_read: bool,
     #[clap(flatten)]
     pub channel: TextChannelArgs,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MessageDownloadArgs {
+    /// The ID of the message
+    #[clap(long)]
+    pub message_id: MessageId,
+    /// The host of the message
+    #[clap(long)]
+    pub host: Option<String>,
+    /// Download only the attachment with this ID
+    #[clap(long)]
+    pub asset_id: Option<AssetId>,
+    /// The directory to save files in
+    #[clap(long, value_name = "PATH", default_value = ".")]
+    pub dir: PathBuf,
 }
 
 /// The text channel to list or send messages in. Prompts for a channel when
@@ -234,28 +264,67 @@ pub async fn handle_message_commands(
                 &message_ref,
             )
             .await?;
-            let update = runelink_types::message::MessageUpdate {
-                body: edit_args.body.clone(),
-                metadata: edit_args.metadata.patch()?,
+            let removed = &edit_args.remove_attachment;
+            let mut asset_ids: Vec<_> =
+                original.attachments.iter().map(|asset| asset.id).collect();
+            if let Some(id) = removed.iter().find(|id| !asset_ids.contains(id))
+            {
+                return Err(CliError::NotFound(format!(
+                    "The message has no attachment {id}."
+                )));
+            }
+            asset_ids.retain(|id| !removed.contains(id));
+            let attachment_count = asset_ids.len() + edit_args.attach.len();
+            check_attachment_count(attachment_count)?;
+            let body = match edit_args.no_body {
+                true => Some(String::new()),
+                false => edit_args.body.clone(),
+            };
+            let metadata = edit_args.metadata.patch()?;
+            if !edit_args.no_body {
+                check_not_empty(
+                    body.as_deref()
+                        .or(original.content.body())
+                        .unwrap_or_default(),
+                    attachment_count,
+                    metadata.as_ref().unwrap_or(&original.metadata).as_ref(),
+                )?;
+            }
+            let text_channel = TextChannelRef::new(
+                original.host.clone(),
+                original.text_channel_id,
+            );
+            let uploads =
+                Uploads::upload(ctx, &text_channel, &edit_args.attach).await?;
+            asset_ids.extend(&uploads.asset_ids);
+            let update = MessageUpdate {
+                body,
+                metadata,
+                attachments: (!edit_args.attach.is_empty()
+                    || !removed.is_empty())
+                .then_some(asset_ids),
                 expected_updated_at: original.updated_at,
             };
-            let resource = requests::messages::update(
+            // Uploading may have outlasted the access token
+            let access_token = ctx.get_access_token().await?;
+            let result = requests::messages::update(
                 ctx.client,
                 &api_url,
                 &access_token,
                 &message_ref,
                 &update,
             )
-            .await?;
+            .await;
+            let resource = uploads
+                .keep_attached(ctx, result, |message| Some(message))
+                .await?;
             ctx.output(&resource, || {
-                println!(
-                    "{}: {}",
-                    list_label(
-                        "Updated message",
-                        ctx.show_ids.own(resource.id)
-                    ),
-                    resource.content.body().unwrap_or_default()
-                )
+                print_message(
+                    "Updated message",
+                    resource.content.body().unwrap_or_default(),
+                    &resource,
+                    ctx.show_ids,
+                );
             })?;
         }
 
@@ -337,6 +406,9 @@ pub async fn handle_message_commands(
                             ctx.user_names()
                         )
                     );
+                    for asset in &message.attachments {
+                        println!("  {}", attachment_label(asset, show_ids));
+                    }
                 }
                 if let Some(next_after) = next_after {
                     println!("Newer messages: --after {next_after}");
@@ -397,8 +469,13 @@ pub async fn handle_message_commands(
                         serde_json::Value::from(metadata.clone())
                     );
                 }
-                if let Some(body) = message.content.body() {
+                if let Some(body) =
+                    message.content.body().filter(|body| !body.is_empty())
+                {
                     println!("Body: \"\"\"\n{body}\n\"\"\"");
+                }
+                for asset in &message.attachments {
+                    println!("{}", attachment_label(asset, ShowIds::Ids));
                 }
             })?;
         }
@@ -407,18 +484,27 @@ pub async fn handle_message_commands(
             let account = ctx.account.ok_or(CliError::MissingAccount)?;
             let text_channel =
                 resolve_text_channel(ctx, &send_args.channel).await?;
-            let body =
-                unwrap_or_prompt(send_args.body.clone(), "Message", "--body")?;
+            let metadata = send_args.metadata.value()?;
+            let body = body_or_prompt(
+                &send_args.body,
+                send_args.no_body,
+                &send_args.attach,
+                metadata.as_ref(),
+                "Message",
+            )?;
+            let uploads =
+                Uploads::upload(ctx, &text_channel, &send_args.attach).await?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
             let new_message = NewMessage {
                 author: account.user_ref.clone(),
                 body,
                 reply_to: send_args.reply_to,
-                metadata: send_args.metadata.value()?,
+                metadata,
+                attachments: uploads.asset_ids.clone(),
                 idempotency_key: send_args.idempotency_key,
             };
-            let message = requests::messages::create(
+            let result = requests::messages::create(
                 ctx.client,
                 &api_url,
                 &access_token,
@@ -426,11 +512,52 @@ pub async fn handle_message_commands(
                 &new_message,
                 !send_args.no_mark_read,
             )
-            .await?;
+            .await;
+            let message = uploads
+                .keep_attached(ctx, result, |message| Some(message))
+                .await?;
             ctx.output(&message, || {
-                let label =
-                    list_label("Sent message", ctx.show_ids.own(message.id));
-                println!("{label}: {}", new_message.body);
+                print_message(
+                    "Sent message",
+                    &new_message.body,
+                    &message,
+                    ctx.show_ids,
+                );
+            })?;
+        }
+
+        MessageCommands::Download(args) => {
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let message_ref = MessageRef::new(
+                ctx.resource_host(args.host.as_deref())?,
+                args.message_id,
+            );
+            let message = requests::messages::fetch_by_id(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &message_ref,
+            )
+            .await?;
+            let assets: Vec<_> = message
+                .attachments
+                .into_iter()
+                .filter(|asset| args.asset_id.is_none_or(|id| id == asset.id))
+                .collect();
+            if assets.is_empty() {
+                return Err(CliError::NotFound(match args.asset_id {
+                    Some(id) => format!("The message has no attachment {id}."),
+                    None => "The message has no attachments.".into(),
+                }));
+            }
+            let downloads =
+                attachments::download(ctx, &message.host, assets, &args.dir)
+                    .await?;
+            ctx.output(&downloads, || {
+                for download in &downloads {
+                    println!("Downloaded {}", download.path.display());
+                }
             })?;
         }
 
@@ -460,6 +587,24 @@ pub async fn handle_message_commands(
         }
     };
     Ok(())
+}
+
+/// Say what was done to a message, with its body if it has one.
+pub(super) fn print_message(
+    action: &str,
+    body: &str,
+    message: &Message,
+    show_ids: ShowIds,
+) {
+    let label = list_label(action, show_ids.own(message.id));
+    if body.is_empty() {
+        println!("{label}");
+    } else {
+        println!("{label}: {body}");
+    }
+    for asset in &message.attachments {
+        println!("  {}", attachment_label(asset, show_ids));
+    }
 }
 
 // Resolve the text channel, prompting for whatever is missing
@@ -522,10 +667,18 @@ pub(super) async fn resolve_text_channel(
         Selection::Thread(thread) => return Ok(thread.text_channel_ref()),
         Selection::Channel(channel) => channel,
     };
+    text_channel_of(&channel, ctx.show_ids)
+}
+
+/// The text channel that a server channel's messages are in.
+pub(super) fn text_channel_of(
+    channel: &ServerChannel,
+    show_ids: ShowIds,
+) -> Result<TextChannelRef, CliError> {
     channel.text_channel_ref().ok_or_else(|| {
         CliError::InvalidArgument(format!(
             "{} is not a text channel.",
-            channel_label(&channel, ctx.show_ids)
+            channel_label(channel, show_ids)
         ))
     })
 }
@@ -569,6 +722,18 @@ fn reply_preview(
 ) -> String {
     let (prefix, preview) = match preview {
         Some(preview) => match preview.content.body() {
+            Some("") => (
+                format!(
+                    "  ┌─ {}: ",
+                    author_label(
+                        preview.author.as_ref(),
+                        reply_to,
+                        show_ids,
+                        user_names
+                    )
+                ),
+                "Attachment".into(),
+            ),
             Some(body) => {
                 let (first_line, more_lines) = body
                     .split_once(['\r', '\n'])
@@ -655,6 +820,16 @@ pub struct MessageEditArgs {
     /// Replacement message text
     #[clap(long)]
     pub body: Option<String>,
+    /// Remove the message's text, even if that leaves it empty
+    #[clap(long, conflicts_with = "body")]
+    pub no_body: bool,
+    /// Attach a file after the message's other attachments. Repeat it to
+    /// attach several.
+    #[clap(long, value_name = "PATH")]
+    pub attach: Vec<PathBuf>,
+    /// Remove the attachment with this ID. Repeat it to remove several.
+    #[clap(long, value_name = "ASSET_ID")]
+    pub remove_attachment: Vec<AssetId>,
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use runelink_client::requests;
 use runelink_types::{
+    asset::{AssetStoreLimitsUpdate, format_size},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
         ServerChannelKind, ServerChannelMove,
@@ -28,6 +29,8 @@ use crate::{
 use super::{
     context::CliContext,
     input::{read_input, unwrap_or_prompt},
+    limits::LimitArg,
+    messages::{TextChannelArgs, resolve_text_channel},
     threads,
 };
 
@@ -122,6 +125,23 @@ pub enum ChannelCommands {
     Join(ThreadSelectArgs),
     /// Leave a thread
     Leave(ThreadSelectArgs),
+    /// Show how much the files of a channel can take up, or change it (host
+    /// admins only)
+    Limits(ChannelLimitsArgs),
+}
+
+fn parse_limit(input: &str) -> Result<LimitArg, String> {
+    LimitArg::parse(input, "none")
+}
+
+#[derive(clap::Args, Debug)]
+pub struct ChannelLimitsArgs {
+    /// The most that the files of the channel and its threads can take up in
+    /// total, such as 20GiB, or "none" for no limit, which is the default
+    #[clap(long, value_name = "SIZE", value_parser = parse_limit)]
+    pub max_total_size: Option<LimitArg>,
+    #[clap(flatten)]
+    pub channel: TextChannelArgs,
 }
 
 #[derive(clap::Args, Debug)]
@@ -203,6 +223,14 @@ pub struct ChannelCreateArgs {
     /// The body of the thread's first message, or of the post
     #[clap(long, requires = "thread", conflicts_with = "no_body")]
     pub body: Option<String>,
+    /// Attach a file to that message. Repeat it to attach several.
+    #[clap(
+        long,
+        requires = "thread",
+        conflicts_with = "no_body",
+        value_name = "PATH"
+    )]
+    pub attach: Vec<PathBuf>,
     /// Metadata of that message as a JSON object, or null for none
     #[clap(
         long,
@@ -212,7 +240,7 @@ pub struct ChannelCreateArgs {
         value_parser = super::metadata::parse_metadata
     )]
     pub message_metadata: Option<String>,
-    /// Start the thread without a first message
+    /// Start the thread without a first message, or the post without a body
     #[clap(long, requires = "thread")]
     pub no_body: bool,
     /// A UUID that keeps retries from starting the thread or post twice
@@ -851,6 +879,42 @@ pub async fn handle_channel_commands(
             ctx.all_threads = true;
             let thread = select_thread(ctx, join_args).await?;
             threads::join(ctx, &thread).await?;
+        }
+
+        ChannelCommands::Limits(args) => {
+            let text_channel = resolve_text_channel(ctx, &args.channel).await?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let limits = match args.max_total_size {
+                None => {
+                    requests::assets::fetch_store_limits(
+                        ctx.client,
+                        &api_url,
+                        &access_token,
+                        &text_channel,
+                    )
+                    .await?
+                }
+                Some(limit) => {
+                    requests::assets::update_store_limits(
+                        ctx.client,
+                        &api_url,
+                        &access_token,
+                        &text_channel,
+                        &AssetStoreLimitsUpdate {
+                            total_size: Some(limit.0),
+                        },
+                    )
+                    .await?
+                }
+            };
+            ctx.output(&limits, || {
+                println!(
+                    "Limit: {}",
+                    limits.total_size.map_or("none".into(), format_size)
+                );
+                println!("Used: {}", format_size(limits.used_bytes));
+            })?;
         }
 
         ChannelCommands::Leave(leave_args) => {

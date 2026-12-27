@@ -190,6 +190,7 @@ pub async fn measure(
             message_update: MessageUpdate {
                 body: Some("Edited".into()),
                 metadata: None,
+                attachments: None,
                 expected_updated_at: message.updated_at,
             },
         };

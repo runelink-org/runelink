@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT max_total_bytes FROM asset_stores\n        WHERE id = text_channel_asset_store_id($1)\n        FOR NO KEY UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_total_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "asset_stores",
+            "name": "max_total_bytes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "75ed448f6c794cae079aebe2b3500172b4b85f9ec43b1bb021877d6c45fd8722"
+}

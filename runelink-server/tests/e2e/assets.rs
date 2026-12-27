@@ -1,0 +1,463 @@
+//! Uploading files, attaching them to messages, and downloading them.
+
+use std::{fs, io, time::Duration};
+
+use futures_util::stream;
+use reqwest::{Response, StatusCode, header};
+use runelink_client::ws::{Error, HostErrorKind};
+use runelink_types::{
+    AssetRef, ClientWsReply, ClientWsRequest, UserAssetLimitsUpdate,
+};
+use tokio::{
+    sync::mpsc::{self, Sender},
+    task::JoinHandle,
+    time,
+};
+
+use crate::{
+    TIMEOUT,
+    host::{MAX_ASSET_BYTES, MAX_DAILY_UPLOAD_BYTES, TestHost},
+    user::{TestUser, http_client, put},
+};
+
+async fn get(url: &str, range: Option<&str>) -> Response {
+    let mut request = http_client().get(url);
+    if let Some(range) = range {
+        request = request.header(header::RANGE, range);
+    }
+    request.send().await.unwrap()
+}
+
+async fn wait_until(is_done: impl Fn() -> bool) {
+    time::timeout(TIMEOUT, async {
+        while !is_done() {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("it didn't happen in time");
+}
+
+/// Starts sending a file, of which the sender sends the rest.
+async fn put_slowly(
+    url: &str,
+    start: &'static str,
+) -> (Sender<io::Result<&'static str>>, JoinHandle<Response>) {
+    let (sender, chunks) = mpsc::channel(1);
+    let chunks = stream::unfold(chunks, |mut chunks| async {
+        chunks.recv().await.map(|chunk| (chunk, chunks))
+    });
+    let body = reqwest::Body::wrap_stream(chunks);
+    let request = http_client().put(url).body(body).send();
+    let response = tokio::spawn(async { request.await.unwrap() });
+    sender.send(Ok(start)).await.unwrap();
+    (sender, response)
+}
+
+fn assert_refused<T>(result: Result<T, Error>, kind: HostErrorKind) {
+    match result {
+        Err(Error::Host(error)) if error.kind == kind => {}
+        Err(error) => panic!("expected {kind:?}, not {error:?}"),
+        Ok(_) => panic!("expected {kind:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_on_other_hosts_exchange_attachments() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let mut alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let outsider = TestUser::sign_up(&host, "outsider").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+
+    let first = bob.upload(&text_channel, "first file").await;
+    let second = bob.upload(&text_channel, "second file").await;
+    let message = bob
+        .send_attachments(&text_channel, vec![second.id, first.id])
+        .await
+        .unwrap();
+    assert_eq!(message.attachments, [second.clone(), first.clone()]);
+    assert_eq!(alice.next_message().await, message);
+    assert_eq!(bob.messages(&text_channel).await, [message]);
+
+    for user in [&alice, &bob] {
+        let urls = user.asset_urls(&host.host, vec![second.id]).await.unwrap();
+        let [url] = &urls[..] else {
+            panic!("expected one URL")
+        };
+        let response = get(&url.url, None).await;
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain");
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename*=UTF-8''R%C3%A9sum%C3%A9%2Etxt"
+        );
+        assert_eq!(response.text().await.unwrap(), "second file");
+        let part = get(&url.url, Some("bytes=7-")).await;
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.text().await.unwrap(), "file");
+    }
+    let urls = outsider.asset_urls(&host.host, vec![second.id]).await;
+    assert_eq!(urls.unwrap(), []);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn only_uploaders_attach_new_files() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&host, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+    let asset = alice.upload(&text_channel, "file").await;
+
+    // Otherwise it would be deleted along with Bob's message
+    let taken = bob.send_attachments(&text_channel, vec![asset.id]).await;
+    assert_refused(taken, HostErrorKind::BadRequest);
+    alice
+        .send_attachments(&text_channel, vec![asset.id])
+        .await
+        .unwrap();
+    bob.send_attachments(&text_channel, vec![asset.id])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn completed_files_stay_the_same() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let upload = alice.start_upload(&text_channel, 5).await.unwrap();
+    put(&upload.url, "first").await.unwrap();
+
+    let (sender, response) = put_slowly(&upload.url, "oth").await;
+    let part = host.asset_dir().join(format!("{}.part", upload.asset.id));
+    wait_until(|| part.exists()).await;
+    let asset_ref = AssetRef::new(host.host.clone(), upload.asset.id);
+    request!(
+        alice,
+        ClientWsRequest::AssetsComplete { asset_ref },
+        ClientWsReply::AssetsComplete(_) => ()
+    );
+    sender.send(Ok("er")).await.unwrap();
+    drop(sender);
+    let response = time::timeout(TIMEOUT, response).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    let urls = alice.asset_urls(&host.host, vec![upload.asset.id]).await;
+    let file = get(&urls.unwrap()[0].url, None).await;
+    assert_eq!(file.text().await.unwrap(), "first");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn deleting_an_asset_stops_its_upload() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let upload = alice.start_upload(&text_channel, 10).await.unwrap();
+
+    let (_sender, response) = put_slowly(&upload.url, "first").await;
+    let part = host.asset_dir().join(format!("{}.part", upload.asset.id));
+    wait_until(|| part.exists()).await;
+
+    request!(
+        alice,
+        ClientWsRequest::AssetsDelete {
+            asset_ref: AssetRef::new(host.host.clone(), upload.asset.id),
+        },
+        ClientWsReply::AssetsDelete => ()
+    );
+    // Although the client could still send the rest
+    let response = time::timeout(TIMEOUT, response).await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    wait_until(|| !part.exists()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn empty_files_count_towards_the_limit() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    for _ in 0..MAX_DAILY_UPLOAD_BYTES / 4096 {
+        alice.start_upload(&text_channel, 0).await.unwrap();
+    }
+    let too_much = alice.start_upload(&text_channel, 0).await;
+    assert_refused(too_much, HostErrorKind::BadRequest);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn deleting_a_message_deletes_its_files() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let asset = alice.upload(&text_channel, "file").await;
+    let message = alice
+        .send_attachments(&text_channel, vec![asset.id])
+        .await
+        .unwrap();
+    let urls = alice.asset_urls(&host.host, vec![asset.id]).await.unwrap();
+    let file = host.asset_dir().join(asset.id.to_string());
+    assert!(file.exists());
+
+    let deleted = request!(
+        alice,
+        ClientWsRequest::MessagesDelete {
+            message_ref: message.to_ref(),
+        },
+        ClientWsReply::MessagesDelete(message) => message
+    );
+    assert_eq!(deleted.attachments, []);
+    let response = get(&urls[0].url, None).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let urls = alice.asset_urls(&host.host, vec![asset.id]).await;
+    assert_eq!(urls.unwrap(), []);
+
+    // Restarting cleans up at once rather than within a minute
+    let mut host = host;
+    host.kill();
+    host.run().await;
+    wait_until(|| !file.exists()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn uploads_have_to_fit_and_finish_before_use() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let other_channel = alice.create_channel().await;
+    let other_text_channel = other_channel.text_channel_ref().unwrap();
+
+    let too_large = alice.start_upload(&text_channel, MAX_ASSET_BYTES + 1);
+    assert_refused(too_large.await, HostErrorKind::BadRequest);
+
+    let upload = alice
+        .start_upload(&text_channel, MAX_ASSET_BYTES)
+        .await
+        .unwrap();
+    // The first upload counts already
+    let rest = MAX_DAILY_UPLOAD_BYTES - MAX_ASSET_BYTES;
+    let too_much = alice.start_upload(&text_channel, rest + 1).await;
+    assert_refused(too_much, HostErrorKind::BadRequest);
+
+    let file = "a".repeat(MAX_ASSET_BYTES as usize);
+    for wrong_size in [&file[1..], &format!("{file}a")] {
+        assert!(put(&upload.url, wrong_size).await.is_err());
+    }
+    assert_eq!(fs::read_dir(host.asset_dir()).unwrap().count(), 0);
+    let asset_ids = vec![upload.asset.id];
+    let unfinished = alice
+        .send_attachments(&text_channel, asset_ids.clone())
+        .await;
+    assert_refused(unfinished, HostErrorKind::BadRequest);
+
+    put(&upload.url, &file).await.unwrap();
+    let asset_ref = AssetRef::new(host.host.clone(), upload.asset.id);
+    // Again, like a client that missed the reply
+    for _ in 0..2 {
+        request!(
+            alice,
+            ClientWsRequest::AssetsComplete {
+                asset_ref: asset_ref.clone(),
+            },
+            ClientWsReply::AssetsComplete(_) => ()
+        );
+    }
+    // What others may have downloaded no longer changes
+    assert!(put(&upload.url, &file).await.is_err());
+    let elsewhere = alice
+        .send_attachments(&other_text_channel, asset_ids.clone())
+        .await;
+    assert_refused(elsewhere, HostErrorKind::BadRequest);
+    assert_eq!(alice.messages(&other_text_channel).await, []);
+    alice
+        .send_attachments(&text_channel, asset_ids)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn edits_add_remove_and_reorder_attachments() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let mut alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+
+    let first = bob.upload(&text_channel, "first").await;
+    let second = bob.upload(&text_channel, "second").await;
+    let message = bob
+        .send_attachments(&text_channel, vec![first.id, second.id])
+        .await
+        .unwrap();
+    alice.next_message().await;
+    let third = bob.upload(&text_channel, "third").await;
+    let edited = bob
+        .edit_attachments(&message, vec![third.id, second.id])
+        .await
+        .unwrap();
+    assert_eq!(edited.attachments, [third.clone(), second.clone()]);
+    assert!(edited.edited_at.is_some());
+    assert_eq!(alice.next_message().await, edited);
+    let urls = bob.asset_urls(&host.host, vec![first.id]).await;
+    assert_eq!(urls.unwrap(), []);
+
+    // Nothing is deleted when an edit fails
+    let others = alice.upload(&text_channel, "Alice's").await;
+    for ids in [vec![others.id], vec![first.id], vec![third.id, third.id]] {
+        let refused = bob.edit_attachments(&edited, ids).await;
+        assert_refused(refused, HostErrorKind::BadRequest);
+    }
+    let messages = bob.messages(&text_channel).await;
+    assert_eq!(messages, std::slice::from_ref(&edited));
+
+    // Hosts accept empty messages
+    let empty = bob.edit_attachments(&edited, Vec::new()).await.unwrap();
+    assert_eq!(empty.attachments, []);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn uploads_never_attached_are_deleted() {
+    let mut host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let attached = alice.upload(&text_channel, "attached").await;
+    let old = alice.upload(&text_channel, "old").await;
+    alice
+        .send_attachments(&text_channel, vec![attached.id])
+        .await
+        .unwrap();
+    host.execute(
+        "UPDATE assets SET created_at = created_at - INTERVAL '2 hours',
+         completed_at = completed_at - INTERVAL '2 hours'",
+    )
+    .await;
+    let new = alice.upload(&text_channel, "new").await;
+
+    // Restarting cleans up at once rather than within a minute
+    host.kill();
+    host.run().await;
+    let file = |id| host.asset_dir().join(format!("{id}"));
+    wait_until(|| !file(old.id).exists()).await;
+    assert!(file(attached.id).exists());
+    assert!(file(new.id).exists());
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn host_admins_set_the_limits_of_users() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let admin = TestUser::sign_up(&host, "admin").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let channel = admin.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+    let set_daily = |bytes| UserAssetLimitsUpdate {
+        file_size: None,
+        daily_upload: Some(bytes),
+    };
+
+    let refused = admin.update_user_limits(&bob.user_ref, set_daily(Some(1)));
+    assert_refused(refused.await, HostErrorKind::Auth);
+    host.execute("UPDATE users SET role = 'admin' WHERE name = 'admin'")
+        .await;
+
+    // What was uploaded today counts even if it is deleted
+    let upload = bob.start_upload(&text_channel, MAX_ASSET_BYTES).await;
+    request!(
+        bob,
+        ClientWsRequest::AssetsDelete {
+            asset_ref: AssetRef::new(
+                host.host.clone(),
+                upload.unwrap().asset.id,
+            ),
+        },
+        ClientWsReply::AssetsDelete => ()
+    );
+    let over_default = bob.start_upload(&text_channel, MAX_ASSET_BYTES).await;
+    assert_refused(over_default, HostErrorKind::BadRequest);
+    let higher = MAX_DAILY_UPLOAD_BYTES * 2;
+    let limits = admin
+        .update_user_limits(&bob.user_ref, set_daily(Some(higher)))
+        .await
+        .unwrap();
+    assert_eq!(limits.daily_upload.bytes, higher);
+    assert!(!limits.daily_upload.is_default);
+    assert!(limits.file_size.is_default);
+    // Refused uploads don't count
+    assert_eq!(limits.uploaded_today_bytes, MAX_ASSET_BYTES);
+    bob.start_upload(&text_channel, MAX_ASSET_BYTES)
+        .await
+        .unwrap();
+
+    let limits = admin
+        .update_user_limits(
+            &bob.user_ref,
+            UserAssetLimitsUpdate {
+                file_size: Some(Some(10)),
+                daily_upload: Some(None),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(limits.daily_upload.is_default);
+    host.execute("UPDATE user_asset_limits SET uploaded_on = uploaded_on - 1")
+        .await;
+    bob.start_upload(&text_channel, 10).await.unwrap();
+    let too_large = bob.start_upload(&text_channel, 11).await;
+    assert_refused(too_large, HostErrorKind::BadRequest);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn asset_stores_can_have_a_total_limit() {
+    let host = TestHost::start().await;
+    let admin = TestUser::sign_up(&host, "admin").await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = admin.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let other_channel = admin.create_channel().await;
+    alice.join(channel.server_ref()).await;
+    let refused = alice.update_store_limit(&text_channel, None).await;
+    assert_refused(refused, HostErrorKind::Auth);
+    host.execute("UPDATE users SET role = 'admin' WHERE name = 'admin'")
+        .await;
+
+    let lower = MAX_ASSET_BYTES + 10_000;
+    let limits = admin.update_store_limit(&text_channel, Some(lower)).await;
+    let limits = limits.unwrap();
+    assert_eq!((limits.total_size, limits.used_bytes), (Some(lower), 0));
+    // Together, although each of them could upload it alone
+    let (first, second) = tokio::join!(
+        admin.start_upload(&text_channel, MAX_ASSET_BYTES),
+        alice.start_upload(&text_channel, MAX_ASSET_BYTES),
+    );
+    assert!(first.is_ok() != second.is_ok(), "one of them should fit");
+    let elsewhere = other_channel.text_channel_ref().unwrap();
+    admin.start_upload(&elsewhere, 20_000).await.unwrap();
+
+    let limits = admin.update_store_limit(&text_channel, None).await.unwrap();
+    assert_eq!(limits.total_size, None);
+    assert_eq!(limits.used_bytes, MAX_ASSET_BYTES);
+    admin.start_upload(&text_channel, 20_000).await.unwrap();
+}

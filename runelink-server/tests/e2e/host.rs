@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 use crate::TIMEOUT;
 
+pub const MAX_ASSET_BYTES: u64 = 60_000;
+pub const MAX_DAILY_UPLOAD_BYTES: u64 = 100_000;
+
 /// A `runelink-server` process that runs one host on a free loopback port,
 /// with a new database. Dropping it, even in a panic, stops the process and
 /// deletes the database.
@@ -43,12 +46,13 @@ impl TestHost {
             dir,
             process: None,
         };
-        execute(format!("CREATE DATABASE {}", host.database)).await;
+        let sql = format!("CREATE DATABASE {}", host.database);
+        execute(&postgres_url(), sql).await;
         fs::create_dir_all(&host.dir).unwrap();
-        let mut database_url = postgres_url();
-        database_url.set_path(&host.database);
+        let database_url = host.database_url();
         let database_url = database_url.as_str();
         let key_dir = host.dir.join("keys");
+        let asset_dir = host.asset_dir();
         fs::write(
             host.dir.join("config.toml"),
             format!(
@@ -58,12 +62,32 @@ impl TestHost {
                  bind_host = \"127.0.0.1\"\n\
                  secure = false\n\
                  database_url = {database_url:?}\n\
-                 key_dir = {key_dir:?}\n"
+                 key_dir = {key_dir:?}\n\
+                 asset_dir = {asset_dir:?}\n\
+                 max_asset_bytes = {MAX_ASSET_BYTES}\n\
+                 max_daily_upload_bytes = {MAX_DAILY_UPLOAD_BYTES}\n\
+                 min_free_disk_bytes = 0\n"
             ),
         )
         .unwrap();
         host.run().await;
         host
+    }
+
+    fn database_url(&self) -> Url {
+        let mut url = postgres_url();
+        url.set_path(&self.database);
+        url
+    }
+
+    /// Changes the host's database, for what users can't do or wait for.
+    pub async fn execute(&self, sql: &str) {
+        execute(&self.database_url(), sql.into()).await;
+    }
+
+    /// Where the host stores files.
+    pub fn asset_dir(&self) -> PathBuf {
+        self.dir.join("assets")
     }
 
     /// Runs the host's process, again if it was killed, until it is ready.
@@ -123,7 +147,8 @@ impl Drop for TestHost {
             format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.database);
         // The test's own runtime can't be blocked on here
         let dropped = thread::spawn(|| {
-            Runtime::new().unwrap().block_on(execute(sql));
+            let url = postgres_url();
+            Runtime::new().unwrap().block_on(execute(&url, sql));
         })
         .join();
         // A second panic would abort before other hosts clean up
@@ -142,9 +167,9 @@ fn postgres_url() -> Url {
         .expect("DATABASE_URL should be a URL")
 }
 
-async fn execute(sql: String) {
+async fn execute(database_url: &Url, sql: String) {
     time::timeout(TIMEOUT, async {
-        let mut connection = PgConnection::connect(postgres_url().as_str())
+        let mut connection = PgConnection::connect(database_url.as_str())
             .await
             .expect("end-to-end tests need the Postgres at DATABASE_URL");
         sqlx::raw_sql(AssertSqlSafe(sql))

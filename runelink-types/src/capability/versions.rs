@@ -13,6 +13,18 @@ pub mod system {
     pub const PING_VERSIONS: &[CapabilityVersion] = &[PING_VERSION];
 }
 
+pub mod assets {
+    use crate::capability::CapabilityVersion;
+
+    pub const READ_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 27);
+    pub const WRITE_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 27);
+
+    pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
+    pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
+}
+
 pub mod auth {
     use crate::capability::CapabilityVersion;
 
@@ -119,11 +131,11 @@ pub mod memberships {
 pub mod messages {
     use crate::capability::CapabilityVersion;
     pub const UPDATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 30);
     pub const UPDATE_VERSIONS: &[CapabilityVersion] = &[UPDATE_VERSION];
 
     pub const CREATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 27);
     pub const DELETE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 18);
     pub const EVENTS_VERSION: CapabilityVersion =
@@ -218,7 +230,7 @@ pub mod threads {
     use crate::capability::CapabilityVersion;
 
     pub const CREATE_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 19);
+        CapabilityVersion::new(2026, 12, 27);
     pub const DELETE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 18);
     pub const EVENTS_VERSION: CapabilityVersion =

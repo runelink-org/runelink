@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.max_asset_bytes AS \"max_asset_bytes?\",\n            l.max_daily_upload_bytes AS \"max_daily_upload_bytes?\",\n            CASE WHEN l.uploaded_on = utc_today() THEN l.uploaded_bytes ELSE 0\n                END AS \"uploaded_bytes!\"\n        FROM users u\n        LEFT JOIN user_asset_limits l\n            ON l.user_name = u.name AND l.user_host = u.host\n        WHERE u.name = $1 AND u.host = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_asset_bytes?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_asset_limits",
+            "name": "max_asset_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "max_daily_upload_bytes?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_asset_limits",
+            "name": "max_daily_upload_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "uploaded_bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "e9dc98035fca23494f25c558d2b2f64523ae9cbfb6fc0ca2c2141caabc7bce2f"
+}

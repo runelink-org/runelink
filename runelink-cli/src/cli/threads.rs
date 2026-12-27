@@ -19,11 +19,13 @@ use crate::{
 };
 
 use super::{
+    attachments::{Uploads, body_or_prompt, check_not_empty},
     channels::{ChannelCreateArgs, ChannelEditArgs, PostListArgs},
     context::CliContext,
     input::{
         is_non_interactive, missing_argument, read_input, unwrap_or_prompt,
     },
+    messages::{print_message, text_channel_of},
     metadata::read_metadata,
     select::{Choices, Selection, get_channel_selection_with_inputs},
 };
@@ -226,6 +228,7 @@ pub async fn create(
     )?;
     let body = match (&args.body, args.no_body) {
         (Some(body), _) => Some(body.clone()),
+        (None, _) if !args.attach.is_empty() => Some(String::new()),
         (None, true) => None,
         (None, false) if is_non_interactive() => {
             return Err(missing_argument("--body or --no-body"));
@@ -244,38 +247,56 @@ pub async fn create(
         ));
     }
     let message_metadata = read_metadata(args.message_metadata.as_deref())?;
+    if let Some(body) = &body {
+        check_not_empty(body, args.attach.len(), message_metadata.as_ref())?;
+    }
+    let metadata = args.metadata.value()?;
+    // Threads store files with their parent channel's
+    let uploads = Uploads::upload(
+        ctx,
+        &text_channel_of(&channel, ctx.show_ids)?,
+        &args.attach,
+    )
+    .await?;
     let new_thread = NewServerThread {
         starter_message_id: Some(starter_message_id),
         starter_message: None,
         title: args.title.clone(),
-        metadata: args.metadata.value()?,
+        metadata,
         first_message: body.map(|body| NewMessage {
             author: account.user_ref.clone(),
             body,
             reply_to: None,
             metadata: message_metadata,
+            attachments: uploads.asset_ids.clone(),
             idempotency_key: args.idempotency_key,
         }),
     };
     let api_url = ctx.home_api_url().await?;
     let access_token = ctx.get_access_token().await?;
-    let created = requests::threads::create(
+    let result = requests::threads::create(
         ctx.client,
         &api_url,
         &access_token,
         &channel.to_ref(),
         &new_thread,
     )
-    .await?;
+    .await;
+    let created = uploads
+        .keep_attached(ctx, result, |created| created.first_message.as_ref())
+        .await?;
     ctx.output(&created, || {
         println!(
             "Created thread: {}",
             thread_label(&created.thread, ctx.show_ids)
         );
         if let Some(message) = &created.first_message {
-            let label =
-                list_label("Sent message", ctx.show_ids.own(message.id));
-            println!("{label}: {}", message.content.body().unwrap_or_default());
+            print_message(
+                "Sent message",
+                message.content.body().unwrap_or_default(),
+                message,
+                ctx.show_ids,
+            );
         }
     })
 }
@@ -287,41 +308,67 @@ async fn create_post(
     channel: &ServerChannel,
 ) -> Result<(), CliError> {
     let account = ctx.account.ok_or(CliError::MissingAccount)?;
-    if args.message_id.is_some() || args.no_body {
+    if args.message_id.is_some() {
         return Err(CliError::InvalidArgument(
-            "Posts start with a new message, from --body.".into(),
+            "Posts start with a new message, from --body or --attach.".into(),
         ));
     }
     let title = unwrap_or_prompt(args.title.clone(), "Title", "--title")?;
-    let body = unwrap_or_prompt(args.body.clone(), "Body", "--body")?;
+    let metadata = args.metadata.value()?;
+    let message_metadata = read_metadata(args.message_metadata.as_deref())?;
+    let body = body_or_prompt(
+        &args.body,
+        args.no_body,
+        &args.attach,
+        message_metadata.as_ref(),
+        "Body",
+    )?;
+    let uploads = Uploads::upload(
+        ctx,
+        &text_channel_of(channel, ctx.show_ids)?,
+        &args.attach,
+    )
+    .await?;
     let new_thread = NewServerThread {
         starter_message_id: None,
         starter_message: Some(NewMessage {
             author: account.user_ref.clone(),
             body,
             reply_to: None,
-            metadata: read_metadata(args.message_metadata.as_deref())?,
+            metadata: message_metadata,
+            attachments: uploads.asset_ids.clone(),
             idempotency_key: args.idempotency_key,
         }),
         title: Some(title),
-        metadata: args.metadata.value()?,
+        metadata,
         first_message: None,
     };
     let api_url = ctx.home_api_url().await?;
     let access_token = ctx.get_access_token().await?;
-    let created = requests::threads::create(
+    let result = requests::threads::create(
         ctx.client,
         &api_url,
         &access_token,
         &channel.to_ref(),
         &new_thread,
     )
-    .await?;
+    .await;
+    let created = uploads
+        .keep_attached(ctx, result, |created| created.starter_message.as_ref())
+        .await?;
     ctx.output(&created, || {
         println!(
             "Started post: {}",
             post_label(&created.thread, ctx.show_ids)
         );
+        if let Some(message) = &created.starter_message {
+            print_message(
+                "Sent message",
+                message.content.body().unwrap_or_default(),
+                message,
+                ctx.show_ids,
+            );
+        }
     })
 }
 

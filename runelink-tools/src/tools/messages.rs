@@ -2,7 +2,7 @@ use runelink_client::requests;
 use runelink_types::{
     Message, MessagePageCursor, MessagePagePosition, MessagePageQuery,
     MessageRef, MessageUpdate, NewMessage, ServerThreadRef, TextChannelRef,
-    message::MessageIdempotencyKey, metadata::Metadata,
+    asset::AssetRef, message::MessageIdempotencyKey, metadata::Metadata,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,8 @@ pub struct MessageView {
     /// Left out if it was deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Text<MessageRef>>,
     /// The thread started from the message.
@@ -66,6 +68,14 @@ pub struct MessageView {
     pub updated_at: Option<OffsetDateTime>,
 }
 
+#[derive(Serialize)]
+pub struct AttachmentView {
+    asset_ref: Text<AssetRef>,
+    name: String,
+    content_type: String,
+    size: u64,
+}
+
 impl From<Message> for MessageView {
     fn from(message: Message) -> Self {
         let host = &message.host;
@@ -79,6 +89,16 @@ impl From<Message> for MessageView {
                 .thread_id
                 .map(|id| Text(ServerThreadRef::new(host.clone(), id))),
             author: message.author.map(Into::into),
+            attachments: message
+                .attachments
+                .into_iter()
+                .map(|asset| AttachmentView {
+                    asset_ref: Text(AssetRef::new(host.clone(), asset.id)),
+                    name: asset.name,
+                    content_type: asset.content_type,
+                    size: asset.size,
+                })
+                .collect(),
             metadata: message.metadata,
             created_at: message.created_at,
             updated_at: Some(message.updated_at)
@@ -275,6 +295,9 @@ pub struct EditMessage {
     body: Option<String>,
     /// Replaces all of it. Empty to remove it.
     metadata: Option<Metadata>,
+    /// The `asset_ref`s of those to keep, in order. Others are deleted. Left
+    /// out, all are kept.
+    attachments: Option<Vec<Text<AssetRef>>>,
 }
 
 impl Tool for EditMessage {
@@ -283,6 +306,17 @@ impl Tool for EditMessage {
     type Output = MessageView;
 
     async fn run(self, session: &Session) -> Result<MessageView> {
+        let attachments = self
+            .attachments
+            .map(|assets| {
+                assets
+                    .into_iter()
+                    .map(|Text(asset)| {
+                        id_on(&self.message_ref.0.host, "attachments", asset)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
         let message = requests::messages::update(
             &session.client,
             &session.api_url,
@@ -291,6 +325,7 @@ impl Tool for EditMessage {
             &MessageUpdate {
                 body: self.body,
                 metadata: metadata_patch(self.metadata),
+                attachments,
                 expected_updated_at: self.updated_at,
             },
         )

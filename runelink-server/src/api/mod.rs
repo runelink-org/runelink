@@ -13,6 +13,7 @@ use axum::{
 use tower_http::cors::{self, CorsLayer};
 
 mod apps;
+mod assets;
 mod auth;
 mod bans;
 mod capabilities;
@@ -95,6 +96,10 @@ pub fn router() -> Router<AppState> {
                 .delete(users::delete),
         )
         .route(
+            "/users/{host}/{name}/asset_limits",
+            get(assets::get_user_limits).patch(assets::update_user_limits),
+        )
+        .route(
             "/users/{host}/{name}/servers",
             get(memberships::get_by_user),
         )
@@ -118,6 +123,14 @@ pub fn router() -> Router<AppState> {
             "/text_channels/{host}/{id}/messages",
             get(messages::get_by_text_channel).post(messages::create),
         )
+        .route("/text_channels/{host}/{id}/assets", post(assets::create))
+        .route(
+            "/text_channels/{host}/{id}/asset_limits",
+            get(assets::get_store_limits).patch(assets::update_store_limits),
+        )
+        .route("/assets/{host}/urls", post(assets::get_urls))
+        .route("/assets/{host}/{id}", delete(assets::delete))
+        .route("/assets/{host}/{id}/complete", post(assets::complete))
         .route(
             "/text_channels/{host}/{id}/read_position",
             get(read_positions::get_by_text_channel),
@@ -209,6 +222,11 @@ pub fn router() -> Router<AppState> {
             axum::routing::delete(bans::delete),
         )
         .route_layer(middleware::from_fn(capabilities::require_capability))
+        // Signed URLs, which don't depend on what serves them
+        .route(
+            "/asset_files/{token}",
+            get(assets::download).put(assets::upload),
+        )
         .layer(cors())
 }
 

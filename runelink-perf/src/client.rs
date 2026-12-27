@@ -101,6 +101,7 @@ impl Client {
             body: "Some words in a message.".into(),
             reply_to: None,
             metadata: None,
+            attachments: Vec::new(),
             idempotency_key: None,
         };
         let request = ClientWsRequest::MessagesCreate {

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO user_asset_limits AS l (\n            user_name, user_host, uploaded_bytes\n        )\n        VALUES ($1, $2, $3)\n        ON CONFLICT (user_name, user_host) DO UPDATE SET\n            uploaded_bytes = EXCLUDED.uploaded_bytes + CASE\n                WHEN l.uploaded_on = EXCLUDED.uploaded_on\n                THEN l.uploaded_bytes ELSE 0 END,\n            uploaded_on = EXCLUDED.uploaded_on\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "135bd30844c0c92523ee1150393ae112cff98ee8325a4fdf4e5a95050cc35bc1"
+}

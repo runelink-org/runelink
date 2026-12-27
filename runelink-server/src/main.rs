@@ -7,6 +7,7 @@ use tokio::{net::TcpListener, sync::RwLock, task::JoinSet};
 
 use crate::{
     actors::{ActorCtx, Actors},
+    asset_storage::AssetStorage,
     config::HostConfig,
     key_manager::KeyManager,
     oauth::AuthorizationCodes,
@@ -17,6 +18,7 @@ use crate::{
 mod actors;
 mod admission;
 mod api;
+mod asset_storage;
 mod auth;
 mod auth_service;
 mod bearer_auth;
@@ -93,6 +95,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             client_ws_manager.clone(),
             federation_ws_manager.clone(),
         ));
+        let key_manager = KeyManager::load_or_generate(config.key_dir.clone())?;
+        let asset_storage =
+            AssetStorage::open(&config, &key_manager).map_err(|error| {
+                format!(
+                    "couldn't open the asset directory {:?}: {error}",
+                    config.asset_dir
+                )
+            })?;
         let app_state = AppState {
             config: config.clone(),
             db_pool: db_pool.clone(),
@@ -109,7 +119,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             peer_policy,
             client_ws_manager,
             federation_ws_manager,
-            key_manager: KeyManager::load_or_generate(config.key_dir.clone())?,
+            key_manager,
+            asset_storage,
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
             actors,
             presence,
@@ -123,6 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         tokio::spawn(auth_service::run_expiry(app_state.clone()));
         tokio::spawn(ops::federation::run_cache_checks(app_state.clone()));
+        tokio::spawn(asset_storage::run_cleanup(app_state.clone()));
 
         let bind_addr = config.bind_addr();
         // Nagle's algorithm can delay a small write while earlier data is

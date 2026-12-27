@@ -59,6 +59,8 @@ macro_rules! define_capabilities {
 }
 
 define_capabilities! {
+    AssetsRead => "assets.read",
+    AssetsWrite => "assets.write",
     AuthAuthenticate => "auth.authenticate",
     AuthDiscovery => "auth.discovery",
     AuthRegisterClient => "auth.register-client",

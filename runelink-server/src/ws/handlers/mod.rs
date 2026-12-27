@@ -80,7 +80,8 @@ pub async fn handle_client_message(
 fn is_read(capability: &Capability) -> bool {
     matches!(
         capability,
-        Capability::ChannelsRead
+        Capability::AssetsRead
+            | Capability::ChannelsRead
             | Capability::DmChannelsRead
             | Capability::DmMembershipsRead
             | Capability::LoginsRead

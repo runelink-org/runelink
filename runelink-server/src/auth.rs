@@ -489,6 +489,23 @@ impl Session {
         self.authorization.clone()
     }
 
+    /// Whether the request also meets `requirement`, for parts of it that are
+    /// left out otherwise.
+    pub async fn meets(
+        &self,
+        state: &AppState,
+        requirement: Requirement,
+    ) -> ApiResult<bool> {
+        let mut facts = DbFacts {
+            state,
+            user: self.cached_user.clone(),
+        };
+        let error = requirement
+            .check(&self.authorization, &state.config, &mut facts)
+            .await?;
+        Ok(error.is_none())
+    }
+
     /// Perform a lazy DB lookup of the delegated user (cached).
     /// Returns Ok(None) if the user does not exist locally.
     pub async fn lookup_user(

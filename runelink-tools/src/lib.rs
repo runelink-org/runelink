@@ -44,6 +44,7 @@ impl Session {
             body,
             reply_to: None,
             metadata,
+            attachments: Vec::new(),
             idempotency_key: idempotency_key.map(|key| key.0),
         }
     }

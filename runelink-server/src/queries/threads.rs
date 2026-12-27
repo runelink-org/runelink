@@ -855,6 +855,7 @@ mod tests {
             body: "text".into(),
             reply_to: None,
             metadata: None,
+            attachments: Vec::new(),
             idempotency_key: Some(key),
         };
         assert_eq!(
@@ -910,6 +911,7 @@ mod tests {
             .await
             .unwrap();
         let later = NewMessage {
+            attachments: Vec::new(),
             idempotency_key: Some(later_key),
             ..retry.clone()
         };

@@ -1,14 +1,17 @@
 use std::{iter, time::Duration};
 
-use runelink_client::ws::{
-    Connection, ConnectionOptions, Error, Status, TransportSecurity,
+use runelink_client::{
+    requests,
+    ws::{Connection, ConnectionOptions, Error, Status, TransportSecurity},
 };
 use runelink_types::{
-    AuthTokenPasswordRequest, ClientWsReply, ClientWsRequest, ClientWsUpdate,
-    Message, MessagePageQuery, NewMessage, NewServer, NewServerChannel,
+    Asset, AssetId, AssetRef, AssetStoreLimits, AssetStoreLimitsUpdate,
+    AssetUpload, AssetUrl, AuthTokenPasswordRequest, ClientWsReply,
+    ClientWsRequest, ClientWsUpdate, Host, Message, MessagePageQuery,
+    MessageUpdate, NewAsset, NewMessage, NewServer, NewServerChannel,
     NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
-    ServerRef, ServerVisibility, SignupRequest, TextChannelRef, UserRef,
-    server::ServerMove,
+    ServerRef, ServerVisibility, SignupRequest, TextChannelRef,
+    UserAssetLimits, UserAssetLimitsUpdate, UserRef, server::ServerMove,
 };
 use tokio::{sync::mpsc::UnboundedReceiver, time};
 
@@ -24,6 +27,17 @@ macro_rules! request {
             other => panic!("unexpected reply: {other:?}"),
         }
     };
+}
+
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+/// Sends a file to the URL of an upload.
+pub async fn put(url: &str, file: &str) -> Result<(), runelink_client::Error> {
+    let size = file.len() as u64;
+    requests::assets::send_file(&http_client(), url, size, file.to_owned())
+        .await
 }
 
 /// A user's connection to their home host, through the client SDK.
@@ -222,6 +236,7 @@ impl TestUser {
             body: body.into(),
             reply_to: None,
             metadata: None,
+            attachments: Vec::new(),
             idempotency_key: None,
         };
         request!(
@@ -233,6 +248,147 @@ impl TestUser {
             },
             ClientWsReply::MessagesCreate(message) => message
         )
+    }
+
+    /// Starts an upload of a file, which isn't sent yet.
+    pub async fn start_upload(
+        &self,
+        channel: &TextChannelRef,
+        size: u64,
+    ) -> Result<AssetUpload, Error> {
+        let new_asset = NewAsset {
+            name: "Résumé.txt".into(),
+            content_type: "text/plain".into(),
+            size,
+        };
+        let reply = self
+            .request(ClientWsRequest::AssetsCreate {
+                text_channel_ref: channel.clone(),
+                new_asset,
+            })
+            .await?;
+        let ClientWsReply::AssetsCreate(upload) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(upload)
+    }
+
+    /// Uploads a file to a text channel.
+    pub async fn upload(&self, channel: &TextChannelRef, file: &str) -> Asset {
+        let upload =
+            self.start_upload(channel, file.len() as u64).await.unwrap();
+        put(&upload.url, file).await.unwrap();
+        let asset_ref = AssetRef::new(channel.host.clone(), upload.asset.id);
+        request!(
+            self,
+            ClientWsRequest::AssetsComplete { asset_ref },
+            ClientWsReply::AssetsComplete(asset) => asset
+        )
+    }
+
+    pub async fn send_attachments(
+        &self,
+        channel: &TextChannelRef,
+        attachments: Vec<AssetId>,
+    ) -> Result<Message, Error> {
+        let new_message = NewMessage {
+            author: self.user_ref.clone(),
+            body: String::new(),
+            reply_to: None,
+            metadata: None,
+            attachments,
+            idempotency_key: None,
+        };
+        let reply = self
+            .request(ClientWsRequest::MessagesCreate {
+                text_channel_ref: channel.clone(),
+                new_message,
+                mark_read: false,
+            })
+            .await?;
+        let ClientWsReply::MessagesCreate(message) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(message)
+    }
+
+    /// Replaces a message's attachments.
+    pub async fn edit_attachments(
+        &self,
+        message: &Message,
+        attachments: Vec<AssetId>,
+    ) -> Result<Message, Error> {
+        let message_update = MessageUpdate {
+            body: None,
+            metadata: None,
+            attachments: Some(attachments),
+            expected_updated_at: message.updated_at,
+        };
+        let reply = self
+            .request(ClientWsRequest::MessagesUpdate {
+                message_ref: message.to_ref(),
+                message_update,
+            })
+            .await?;
+        let ClientWsReply::MessagesUpdate(message) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(message)
+    }
+
+    pub async fn update_user_limits(
+        &self,
+        user_ref: &UserRef,
+        limits_update: UserAssetLimitsUpdate,
+    ) -> Result<UserAssetLimits, Error> {
+        let reply = self
+            .request(ClientWsRequest::AssetsUpdateUserLimits {
+                user_ref: user_ref.clone(),
+                limits_update,
+            })
+            .await?;
+        let ClientWsReply::AssetsUpdateUserLimits(limits) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(limits)
+    }
+
+    /// Changes the total size of a text channel's asset store, or removes the
+    /// limit.
+    pub async fn update_store_limit(
+        &self,
+        channel: &TextChannelRef,
+        total_size: Option<u64>,
+    ) -> Result<AssetStoreLimits, Error> {
+        let limits_update = AssetStoreLimitsUpdate {
+            total_size: Some(total_size),
+        };
+        let reply = self
+            .request(ClientWsRequest::AssetsUpdateStoreLimits {
+                text_channel_ref: channel.clone(),
+                limits_update,
+            })
+            .await?;
+        let ClientWsReply::AssetsUpdateStoreLimits(limits) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(limits)
+    }
+
+    /// Gets URLs to download assets of a host, in any order.
+    pub async fn asset_urls(
+        &self,
+        host: &Host,
+        asset_ids: Vec<AssetId>,
+    ) -> Result<Vec<AssetUrl>, Error> {
+        let host = host.clone();
+        let reply = self
+            .request(ClientWsRequest::AssetsGetUrls { host, asset_ids })
+            .await?;
+        let ClientWsReply::AssetsGetUrls(urls) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(urls)
     }
 
     /// Fetches a text channel's latest messages, newest first.

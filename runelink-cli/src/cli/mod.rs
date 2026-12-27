@@ -13,12 +13,14 @@ use crate::{
 };
 
 pub mod account;
+pub mod attachments;
 pub mod bans;
 pub mod channels;
 pub mod context;
 pub mod dms;
 pub mod input;
 pub mod invites;
+pub mod limits;
 pub mod linked_accounts;
 pub mod logins;
 pub mod members;

@@ -1,9 +1,9 @@
 use runelink_types::capability::{
     Capability, CapabilityVersion, preferred_version,
     versions::{
-        auth, channels, dm_channels, dm_memberships, logins, memberships,
-        messages, presence, read_positions, server_bans, server_invites,
-        servers, system, threads, users,
+        assets, auth, channels, dm_channels, dm_memberships, logins,
+        memberships, messages, presence, read_positions, server_bans,
+        server_invites, servers, system, threads, users,
     },
 };
 
@@ -11,6 +11,8 @@ use crate::error::{Error, Result};
 
 pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
     match capability {
+        Capability::AssetsRead => assets::READ_VERSIONS,
+        Capability::AssetsWrite => assets::WRITE_VERSIONS,
         Capability::AuthAuthenticate => &[],
         Capability::AuthDiscovery => &[],
         Capability::AuthRegisterClient => &[],
@@ -79,6 +81,8 @@ pub const fn client_websocket(
     capability: &Capability,
 ) -> &'static [CapabilityVersion] {
     match capability {
+        Capability::AssetsRead => assets::READ_VERSIONS,
+        Capability::AssetsWrite => assets::WRITE_VERSIONS,
         Capability::AuthAuthenticate => auth::AUTHENTICATE_VERSIONS,
         Capability::AuthDiscovery => auth::DISCOVERY_VERSIONS,
         Capability::AuthRegisterClient => &[],

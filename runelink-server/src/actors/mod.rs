@@ -1530,6 +1530,7 @@ mod tests {
                 body,
                 reply_to: None,
                 metadata: None,
+                attachments: Vec::new(),
                 idempotency_key: None,
             }
         }
@@ -1937,6 +1938,7 @@ mod tests {
             body: body.into(),
             reply_to: None,
             metadata: None,
+            attachments: Vec::new(),
             idempotency_key: Some(key),
         };
         let sent = f
@@ -3544,6 +3546,7 @@ mod tests {
                     MessageUpdate {
                         body: Some(format!("starter {round}")),
                         metadata: None,
+                        attachments: None,
                         expected_updated_at: starter.updated_at,
                     },
                     Authorization::host(),

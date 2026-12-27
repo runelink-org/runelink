@@ -1,4 +1,5 @@
 pub mod app;
+pub mod asset;
 pub mod auth;
 pub mod ban;
 pub mod capability;
@@ -20,6 +21,7 @@ pub mod user;
 pub mod ws;
 
 pub use app::*;
+pub use asset::*;
 pub use auth::*;
 pub use ban::*;
 pub use capability::*;

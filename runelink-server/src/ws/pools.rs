@@ -702,6 +702,7 @@ mod tests {
                     reply_to: None,
                     reply_preview: None,
                     metadata: None,
+                    attachments: Vec::new(),
                     content: runelink_types::message::MessageContent::Deleted {
                         body: (),
                         deleted_at: time::OffsetDateTime::now_utc(),
