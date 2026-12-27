@@ -308,7 +308,8 @@ pub enum ClientWsRequest {
     },
     /// The authenticated user's read positions in every text channel of the
     /// servers and DM channels they are in. Channels on hosts that can't be
-    /// reached are left out.
+    /// reached are left out, and a `ReadPositionsStale` update is sent once
+    /// they can be.
     ReadPositionsGetAll,
     /// The authenticated user's read position in a text channel.
     ReadPositionsGetByTextChannel {
@@ -1305,6 +1306,11 @@ pub enum ClientWsUpdate {
     ReadPositionsDeleted {
         text_channel_refs: Vec<TextChannelRef>,
     },
+    /// The authenticated user's home host connected to a host of some of
+    /// their text channels. Positions there may have been left out of
+    /// `ReadPositionsGetAll` or missed updates, so clients get them all
+    /// again.
+    ReadPositionsStale,
     /// A thread was started, edited, archived, or reopened, as a new message
     /// in an archived thread does before the message arrives. Messages don't
     /// otherwise send it again, so clients keep it current from
@@ -1351,9 +1357,8 @@ impl ClientWsUpdate {
             }
             Self::PresenceTypingUpdated(_) => Capability::PresenceTyping,
             Self::ReadPositionsUpdated(_)
-            | Self::ReadPositionsDeleted { .. } => {
-                Capability::ReadPositionsEvents
-            }
+            | Self::ReadPositionsDeleted { .. }
+            | Self::ReadPositionsStale => Capability::ReadPositionsEvents,
             Self::ThreadUpserted(_) | Self::ThreadDeleted { .. } => {
                 Capability::ThreadsEvents
             }

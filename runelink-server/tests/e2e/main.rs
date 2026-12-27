@@ -109,3 +109,33 @@ async fn members_reconnect_after_their_home_host_crashes() {
     while bob.next_message().await != message {}
     assert_eq!(bob.messages(&text_channel).await, [message, missed]);
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_get_read_positions_once_an_unreachable_host_is_back() {
+    let mut host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let mut bob = TestUser::sign_up(&peer, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+    alice.send(&text_channel, "Hello").await;
+    bob.next_message().await;
+
+    host.kill();
+    assert_eq!(bob.read_positions().await, []);
+
+    host.run().await;
+    // The hosts' first connection may have made them stale before too
+    let summaries = loop {
+        bob.wait_for_stale_read_positions().await;
+        let summaries = bob.read_positions().await;
+        if !summaries.is_empty() {
+            break summaries;
+        }
+    };
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].text_channel_ref, text_channel);
+    assert_eq!(summaries[0].unread_count, 1);
+}

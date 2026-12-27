@@ -6,8 +6,8 @@ use runelink_client::ws::{
 use runelink_types::{
     AuthTokenPasswordRequest, ClientWsReply, ClientWsRequest, ClientWsUpdate,
     Message, MessagePageQuery, NewMessage, NewServer, NewServerChannel,
-    NewServerMembership, ServerChannel, ServerChannelKind, ServerRef,
-    ServerVisibility, SignupRequest, TextChannelRef, UserRef,
+    NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
+    ServerRef, ServerVisibility, SignupRequest, TextChannelRef, UserRef,
 };
 use tokio::{sync::mpsc::UnboundedReceiver, time};
 
@@ -184,5 +184,24 @@ impl TestUser {
         })
         .await
         .expect("no message arrived in time")
+    }
+
+    pub async fn read_positions(&self) -> Vec<ReadPositionSummary> {
+        request!(
+            self,
+            ClientWsRequest::ReadPositionsGetAll,
+            ClientWsReply::ReadPositionsGetAll(summaries) => summaries
+        )
+    }
+
+    /// Waits until the host says to get the read positions again.
+    pub async fn wait_for_stale_read_positions(&mut self) {
+        time::timeout(TIMEOUT, async {
+            while self.updates.recv().await.unwrap()
+                != ClientWsUpdate::ReadPositionsStale
+            {}
+        })
+        .await
+        .expect("the read positions weren't stale in time")
     }
 }
