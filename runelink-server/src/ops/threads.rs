@@ -18,8 +18,9 @@ use super::{federation, read_positions};
 use crate::{
     auth::Session,
     config::Locality,
+    db,
     error::{ApiError, ApiResult},
-    queries,
+    queries::{self, read_positions::PositionScope},
     state::AppState,
 };
 
@@ -162,34 +163,33 @@ const MAX_PAGE_LIMIT: u32 = 100;
 const DEFAULT_PAGE_LIMIT: u32 = 50;
 
 /// A page of the threads beneath a server channel. A page filtered by
-/// whether the session user joined its threads needs the threads they are
-/// in, which their home host gives, as `joined_thread_ids` does for a peer's
-/// user.
+/// whether the session user joined its threads, or with their unread ones
+/// first, needs their read positions there, which their home host gives, as
+/// `read_positions` does for a peer's user.
 pub async fn get_by_channel(
     state: &AppState,
     session: &Session,
     channel_ref: &ServerChannelRef,
     query: &ServerThreadPageQuery,
-    joined_thread_ids: Option<Vec<ServerThreadId>>,
+    read_positions: Option<Vec<ReadPosition>>,
 ) -> ApiResult<ServerThreadPage> {
-    let joined_thread_ids = match (query.joined, joined_thread_ids) {
-        (Some(_), None) => match &session.user_ref {
-            Some(user_ref)
-                if state.config.locality(&user_ref.host).is_local() =>
-            {
-                Some(
-                    queries::read_positions::get_joined_thread_ids(
-                        &*state.db_pool,
-                        state.config.public_host(),
-                        user_ref,
-                        channel_ref,
-                    )
-                    .await?,
+    let needs_positions = query.joined.is_some() || query.unread_first;
+    let read_positions = match &session.user_ref {
+        Some(user_ref)
+            if needs_positions
+                && state.config.locality(&user_ref.host).is_local() =>
+        {
+            Some(
+                queries::read_positions::get_by_user(
+                    &*state.db_pool,
+                    state.config.public_host(),
+                    user_ref,
+                    PositionScope::Channel(channel_ref),
                 )
-            }
-            _ => None,
-        },
-        (_, ids) => ids,
+                .await?,
+            )
+        }
+        _ => read_positions,
     };
     match state.config.locality(&channel_ref.host) {
         Locality::Local => {
@@ -201,12 +201,40 @@ pub async fn get_by_channel(
                 }
                 limit => limit.min(MAX_PAGE_LIMIT),
             };
+            if needs_positions && read_positions.is_none() {
+                return Err(ApiError::BadRequest(
+                    "Listing threads by whether they are joined or unread \
+                    needs a user and their read positions"
+                        .into(),
+                ));
+            }
+            let read_positions = read_positions.unwrap_or_default();
+            // So that a reply between the queries isn't on the page while its
+            // thread is still listed as read
+            let mut tx = db::begin_snapshot(&state.db_pool).await?;
+            let unread_ids = match &session.user_ref {
+                Some(user_ref) if query.unread_first => {
+                    queries::threads::get_unread_ids(
+                        &mut *tx,
+                        channel_ref.id,
+                        user_ref,
+                        &read_positions,
+                    )
+                    .await?
+                }
+                _ => Vec::new(),
+            };
+            let joined = read_positions
+                .iter()
+                .map(|position| position.text_channel_ref.id)
+                .collect::<Vec<_>>();
             queries::threads::list_page(
-                &*state.db_pool,
+                &mut *tx,
                 &channel_ref.host,
                 channel_ref.id,
                 query,
-                joined_thread_ids.as_deref(),
+                &joined,
+                &unread_ids,
                 limit,
             )
             .await
@@ -218,7 +246,7 @@ pub async fn get_by_channel(
             FederationWsRequest::ThreadsGetByChannel {
                 channel_id: channel_ref.id,
                 page: query.clone(),
-                joined_thread_ids,
+                read_positions,
             },
             FederationWsReply::ThreadsGetByChannel(page) => page
         ),

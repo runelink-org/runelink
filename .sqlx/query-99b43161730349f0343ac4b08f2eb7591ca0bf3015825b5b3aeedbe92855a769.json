@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH positions AS (\n            SELECT text_channel_id,\n                COALESCE(message_created_at, '-infinity') AS time,\n                COALESCE(message_id, '00000000-0000-0000-0000-000000000000')\n                    AS id\n            FROM UNNEST($4::UUID[], $5::UUID[], $6::TIMESTAMPTZ[])\n                AS p (text_channel_id, message_id, message_created_at)\n        )\n        SELECT t.id AS \"id!\"\n        FROM server_channels c\n        LEFT JOIN positions p ON p.text_channel_id = c.text_channel_id\n        JOIN messages m ON m.text_channel_id = c.text_channel_id\n            -- Without a position, every message is unread\n            AND (m.created_at, m.id) > (\n                COALESCE(p.time, '-infinity'),\n                COALESCE(p.id, '00000000-0000-0000-0000-000000000000')\n            )\n        JOIN server_threads t ON t.starter_message_id = m.id\n        WHERE c.id = $1 AND t.archived_at IS NULL AND m.deleted_at IS NULL\n            AND (m.author_name, m.author_host) IS DISTINCT FROM ($2, $3)\n            AND m.id NOT IN (SELECT UNNEST($7::UUID[]))\n        UNION\n        SELECT t.id\n        FROM positions p\n        JOIN server_threads t ON t.text_channel_id = p.text_channel_id\n        WHERE t.parent_channel_id = $1 AND t.archived_at IS NULL\n            AND EXISTS (\n                SELECT FROM messages m\n                WHERE m.text_channel_id = p.text_channel_id\n                    AND (m.created_at, m.id) > (p.time, p.id)\n                    AND m.deleted_at IS NULL\n                    AND (m.author_name, m.author_host)\n                        IS DISTINCT FROM ($2, $3)\n                    AND m.id NOT IN (SELECT UNNEST($7::UUID[]))\n            )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "UuidArray",
+        "UuidArray",
+        "TimestamptzArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "99b43161730349f0343ac4b08f2eb7591ca0bf3015825b5b3aeedbe92855a769"
+}

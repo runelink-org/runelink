@@ -4,7 +4,7 @@ use runelink_types::{
     channel::{ServerChannelId, TextChannelId},
     host::Host,
     message::{MessageId, MessageReplyPreview, NewMessage},
-    read_position::MessagePosition,
+    read_position::{MessagePosition, ReadPosition},
     server::ServerId,
     thread::{
         NewServerThread, ServerThread, ServerThreadId, ServerThreadPage,
@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgExecutor, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::messages::content;
+use super::{messages::content, read_positions::message_parts};
 use crate::error::{ApiError, ApiResult};
 
 // Nullable database columns are confined to this boundary.
@@ -233,18 +233,92 @@ pub async fn list_active_by_server(
     .collect()
 }
 
-/// The most joined threads a page can be filtered by.
-const MAX_JOINED_THREAD_IDS: usize = 10_000;
+/// The threads beneath a server channel that are unread to a user, by the same
+/// rules as their read position summaries. `read_positions` gives their
+/// positions and marks in the channel and its threads.
+///
+/// This starts from the messages after the positions, so read threads before
+/// them cost nothing.
+pub async fn get_unread_ids(
+    executor: impl PgExecutor<'_>,
+    channel_id: ServerChannelId,
+    user_ref: &UserRef,
+    read_positions: &[ReadPosition],
+) -> ApiResult<Vec<ServerThreadId>> {
+    let text_channel_ids = read_positions
+        .iter()
+        .map(|position| position.text_channel_ref.id.as_uuid())
+        .collect::<Vec<_>>();
+    let (message_ids, message_times): (Vec<_>, Vec<_>) =
+        read_positions.iter().map(message_parts).unzip();
+    let mark_ids = read_positions
+        .iter()
+        .flat_map(|position| position.marks.iter())
+        .map(|mark| mark.id.as_uuid())
+        .collect::<Vec<_>>();
+    // Marks are in subqueries, which are hashed, as there can be many
+    let ids = sqlx::query_scalar!(
+        r#"
+        WITH positions AS (
+            SELECT text_channel_id,
+                COALESCE(message_created_at, '-infinity') AS time,
+                COALESCE(message_id, '00000000-0000-0000-0000-000000000000')
+                    AS id
+            FROM UNNEST($4::UUID[], $5::UUID[], $6::TIMESTAMPTZ[])
+                AS p (text_channel_id, message_id, message_created_at)
+        )
+        SELECT t.id AS "id!"
+        FROM server_channels c
+        LEFT JOIN positions p ON p.text_channel_id = c.text_channel_id
+        JOIN messages m ON m.text_channel_id = c.text_channel_id
+            -- Without a position, every message is unread
+            AND (m.created_at, m.id) > (
+                COALESCE(p.time, '-infinity'),
+                COALESCE(p.id, '00000000-0000-0000-0000-000000000000')
+            )
+        JOIN server_threads t ON t.starter_message_id = m.id
+        WHERE c.id = $1 AND t.archived_at IS NULL AND m.deleted_at IS NULL
+            AND (m.author_name, m.author_host) IS DISTINCT FROM ($2, $3)
+            AND m.id NOT IN (SELECT UNNEST($7::UUID[]))
+        UNION
+        SELECT t.id
+        FROM positions p
+        JOIN server_threads t ON t.text_channel_id = p.text_channel_id
+        WHERE t.parent_channel_id = $1 AND t.archived_at IS NULL
+            AND EXISTS (
+                SELECT FROM messages m
+                WHERE m.text_channel_id = p.text_channel_id
+                    AND (m.created_at, m.id) > (p.time, p.id)
+                    AND m.deleted_at IS NULL
+                    AND (m.author_name, m.author_host)
+                        IS DISTINCT FROM ($2, $3)
+                    AND m.id NOT IN (SELECT UNNEST($7::UUID[]))
+            )
+        "#,
+        channel_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+        &text_channel_ids,
+        &message_ids as &[Option<Uuid>],
+        &message_times as &[Option<OffsetDateTime>],
+        &mark_ids,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(ids.into_iter().map(Into::into).collect())
+}
 
 /// A page of the threads beneath a server channel, of at most `limit`, as
-/// `query` sorts and filters them. `joined_thread_ids` gives the threads the
-/// requesting user is in, which a filter by them needs.
+/// `query` sorts and filters them. `joined` gives the text channels of the
+/// threads the requesting user is in, which a filter by them needs, and
+/// `unread_ids` the threads to list first.
 pub async fn list_page(
     executor: impl PgExecutor<'_>,
     host: &Host,
     channel_id: ServerChannelId,
     query: &ServerThreadPageQuery,
-    joined_thread_ids: Option<&[ServerThreadId]>,
+    joined: &[TextChannelId],
+    unread_ids: &[ServerThreadId],
     limit: u32,
 ) -> ApiResult<ServerThreadPage> {
     let cursor = query
@@ -255,33 +329,23 @@ pub async fn list_page(
             .map(str::trim)
             .filter(|text| !text.is_empty())
     });
-    let joined_thread_ids = match (query.joined, joined_thread_ids) {
-        (None, _) => None,
-        (Some(_), Some(ids)) if ids.len() > MAX_JOINED_THREAD_IDS => {
-            return Err(ApiError::BadRequest(
-                "Too many joined threads to filter by".into(),
-            ));
-        }
-        (Some(_), Some(ids)) => {
-            Some(ids.iter().map(|id| id.as_uuid()).collect::<Vec<_>>())
-        }
-        (Some(_), None) => {
-            return Err(ApiError::BadRequest(
-                "Filtering by joined threads needs the threads joined".into(),
-            ));
-        }
-    };
+    let joined = joined.iter().map(|id| id.as_uuid()).collect::<Vec<_>>();
+    let unread_ids =
+        unread_ids.iter().map(|id| id.as_uuid()).collect::<Vec<_>>();
     // One more than the limit tells whether another page follows
     let mut rows = query_threads!(
         r#"
         CROSS JOIN LATERAL (
             SELECT CASE WHEN $2 THEN t.created_at
                 ELSE COALESCE(latest.created_at, t.created_at)
-            END AS time
+            END AS time, t.id IN (SELECT UNNEST($13::UUID[])) AS is_unread
         ) sort
         WHERE t.parent_channel_id = $1
             AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)
-            AND ($5::BOOL IS NULL OR (t.id = ANY($6)) = $5)
+            AND (
+                $5::BOOL IS NULL
+                OR (t.text_channel_id IN (SELECT UNNEST($6::UUID[]))) = $5
+            )
             AND (
                 $7::TEXT IS NULL
                 OR ($11 AND lower($7) IN (
@@ -304,10 +368,14 @@ pub async fn list_page(
             AND ($12::TEXT IS NULL OR strpos(lower(t.title), lower($12)) > 0)
             AND (
                 $8::TIMESTAMPTZ IS NULL
-                OR ($3 AND (sort.time, t.id) < ($8, $9))
-                OR (NOT $3 AND (sort.time, t.id) > ($8, $9))
+                OR sort.is_unread < $14
+                OR (sort.is_unread = $14 AND (
+                    ($3 AND (sort.time, t.id) < ($8, $9))
+                    OR (NOT $3 AND (sort.time, t.id) > ($8, $9))
+                ))
             )
         ORDER BY
+            sort.is_unread DESC,
             CASE WHEN $3 THEN sort.time END DESC,
             CASE WHEN $3 THEN t.id END DESC,
             sort.time ASC, t.id ASC
@@ -318,13 +386,15 @@ pub async fn list_page(
         query.direction == SortDirection::Descending,
         query.archived,
         query.joined,
-        joined_thread_ids.as_deref() as Option<&[Uuid]>,
+        &joined,
         creator,
         cursor.map(|cursor| cursor.after_time),
         cursor.map(|cursor| cursor.after_id.as_uuid()),
         i64::from(limit) + 1,
         query.creator_exact,
         title,
+        &unread_ids,
+        cursor.is_some_and(|cursor| cursor.after_unread),
     )
     .fetch_all(executor)
     .await?;
@@ -343,6 +413,7 @@ pub async fn list_page(
                     .map_or(thread.created_at, |message| message.created_at),
             },
             after_id: thread.id,
+            after_unread: unread_ids.contains(&thread.id.as_uuid()),
         }
     });
     Ok(ServerThreadPage { threads, next })
@@ -636,10 +707,13 @@ pub async fn check_starter(
 
 #[cfg(test)]
 mod tests {
-    use runelink_types::message::MessageContent;
+    use runelink_types::{channel::ServerChannelRef, message::MessageContent};
     use sqlx::PgPool;
 
     use super::*;
+    use crate::queries::read_positions::{
+        PositionScope, get_by_user, get_summaries,
+    };
 
     // Use one connection and roll back every test mutation, as the message
     // query tests do.
@@ -876,7 +950,8 @@ mod tests {
             host,
             parent.into(),
             &ServerThreadPageQuery::default(),
-            None,
+            &[],
+            &[],
             10,
         )
         .await
@@ -990,27 +1065,27 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let titles =
-            |query: ServerThreadPageQuery,
-             joined: Option<Vec<ServerThreadId>>| {
-                let pool = pool.clone();
-                async move {
-                    let page = list_page(
-                        &pool,
-                        host,
-                        parent.into(),
-                        &query,
-                        joined.as_deref(),
-                        10,
-                    )
-                    .await
-                    .unwrap();
-                    page.threads
-                        .into_iter()
-                        .map(|thread| thread.title.unwrap())
-                        .collect::<Vec<_>>()
-                }
-            };
+        let titles = |query: ServerThreadPageQuery,
+                      joined: Option<Vec<TextChannelId>>| {
+            let pool = pool.clone();
+            async move {
+                let page = list_page(
+                    &pool,
+                    host,
+                    parent.into(),
+                    &query,
+                    &joined.unwrap_or_default(),
+                    &[],
+                    10,
+                )
+                .await
+                .unwrap();
+                page.threads
+                    .into_iter()
+                    .map(|thread| thread.title.unwrap())
+                    .collect::<Vec<_>>()
+            }
+        };
         let created = ServerThreadPageQuery {
             sort: ServerThreadSort::Created,
             ..Default::default()
@@ -1028,9 +1103,10 @@ mod tests {
         };
         let mut paged = Vec::new();
         loop {
-            let page = list_page(&pool, host, parent.into(), &query, None, 1)
-                .await
-                .unwrap();
+            let page =
+                list_page(&pool, host, parent.into(), &query, &[], &[], 1)
+                    .await
+                    .unwrap();
             paged.extend(page.threads.into_iter().map(|thread| thread.title));
             match page.next {
                 Some(cursor) => query = query.after(cursor),
@@ -1052,7 +1128,7 @@ mod tests {
             .await,
             ["b"]
         );
-        let joined = Some(vec![threads[2].0]);
+        let joined = Some(vec![threads[2].1]);
         assert_eq!(
             titles(
                 ServerThreadPageQuery {
@@ -1123,6 +1199,181 @@ mod tests {
                     "{creator}, exact: {creator_exact}"
                 );
             }
+        }
+        sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn unread_threads_come_first_on_every_page() {
+        let pool = test_pool().await;
+        let host = &Host::parse("localhost").unwrap();
+        let [reader, other] = ["threads-unread-reader", "threads-unread-other"]
+            .map(|name| UserRef::new(name.into(), host.clone()));
+        for user in [&reader, &other] {
+            sqlx::query(
+                "INSERT INTO users (name, host, role) VALUES ($1, $2, 'user')",
+            )
+            .bind(&user.name)
+            .bind(user.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let server: Uuid = sqlx::query_scalar(
+            "INSERT INTO servers (title, visibility, discoverable)
+            VALUES ('test', 'public', TRUE) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO server_users (server_id, user_name, user_host, role) VALUES ($1, $2, $3, 'member')")
+            .bind(server)
+            .bind(&reader.name)
+            .bind(reader.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut forums = Vec::new();
+        for position in 0..2 {
+            let forum: (Uuid, Uuid) = sqlx::query_as("WITH t AS (INSERT INTO text_channels DEFAULT VALUES RETURNING id) INSERT INTO server_channels (server_id, title, kind, text_channel_id, position) SELECT $1, 'f', 'forum', id, $2 FROM t RETURNING id, text_channel_id")
+                .bind(server)
+                .bind(position)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            forums.push(forum);
+        }
+        let (forum, forum_text_channel) = forums[0];
+        // Sent this many seconds into 2026
+        let send = async |channel: Uuid, author: &UserRef, seconds: i32| {
+            let id = message(&pool, channel, author, false).await;
+            sqlx::query("UPDATE messages SET created_at = TIMESTAMPTZ '2026-01-01' + make_interval(secs => $2) WHERE id = $1")
+                .bind(id)
+                .bind(f64::from(seconds))
+                .execute(&pool)
+                .await
+                .unwrap();
+            id
+        };
+        // Moves the reader to a message, or joins them at none
+        let read = async |channel: Uuid, message: Option<Uuid>| {
+            sqlx::query("INSERT INTO read_positions (user_name, user_host, text_channel_id, server_id, message_id, message_created_at) VALUES ($1, $2, $3, $4, $5, (SELECT created_at FROM messages WHERE id = $5))")
+                .bind(&reader.name)
+                .bind(reader.host.as_str())
+                .bind(channel)
+                .bind(server)
+                .bind(message)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        // Posts 1 to 6, oldest first, of which the reader started 5
+        let mut posts = Vec::new();
+        for n in 1..=6 {
+            let author = if n == 5 { &reader } else { &other };
+            let starter = send(forum_text_channel, author, n).await;
+            let mut conn = pool.acquire().await.unwrap();
+            let new_thread = NewServerThread {
+                starter_message_id: Some(starter.into()),
+                starter_message: None,
+                title: Some(n.to_string()),
+                metadata: None,
+                first_message: None,
+            };
+            let (id, text_channel_id) = insert(
+                &mut conn,
+                server.into(),
+                forum.into(),
+                &new_thread,
+                author,
+            )
+            .await
+            .unwrap();
+            drop(conn);
+            sqlx::query("UPDATE server_threads SET created_at = TIMESTAMPTZ '2026-01-01' + make_interval(secs => $2), archived_at = CASE WHEN $3 THEN now() END WHERE id = $1")
+                .bind(id.as_uuid())
+                .bind(f64::from(n))
+                .bind(n == 6)
+                .execute(&pool)
+                .await
+                .unwrap();
+            posts.push((text_channel_id.as_uuid(), starter));
+        }
+        // They read up to post 1, and post 3 on its own. Of those they are
+        // in, 1 has another's reply, and 3 only theirs.
+        read(forum_text_channel, Some(posts[0].1)).await;
+        sqlx::query("INSERT INTO read_marks (user_name, user_host, text_channel_id, message_id, message_created_at) SELECT $1, $2, text_channel_id, id, created_at FROM messages WHERE id = $3")
+            .bind(&reader.name)
+            .bind(reader.host.as_str())
+            .bind(posts[2].1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (post, author) in [(0, &other), (2, &reader)] {
+            read(posts[post].0, None).await;
+            send(posts[post].0, author, 10).await;
+        }
+        read(forums[1].1, None).await;
+
+        let positions = get_by_user(
+            &pool,
+            host,
+            &reader,
+            PositionScope::Channel(&ServerChannelRef::new(
+                host.clone(),
+                forum.into(),
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(positions.len(), 3);
+        // Summaries count the same ones
+        let mut counts = get_summaries(&pool, host, &reader, &positions, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|summary| summary.channel_id == Some(forum.into()))
+            .map(|summary| summary.unread_count)
+            .collect::<Vec<_>>();
+        counts.sort_unstable();
+        assert_eq!(counts, [0, 1, 2]);
+        let unread_ids =
+            get_unread_ids(&pool, forum.into(), &reader, &positions)
+                .await
+                .unwrap();
+        for (direction, expected) in [
+            (SortDirection::Descending, ["4", "2", "1", "6", "5", "3"]),
+            (SortDirection::Ascending, ["1", "2", "4", "3", "5", "6"]),
+        ] {
+            let mut query = ServerThreadPageQuery {
+                sort: ServerThreadSort::Created,
+                direction,
+                unread_first: true,
+                ..Default::default()
+            };
+            let mut paged = Vec::new();
+            loop {
+                let page = list_page(
+                    &pool,
+                    host,
+                    forum.into(),
+                    &query,
+                    &[],
+                    &unread_ids,
+                    1,
+                )
+                .await
+                .unwrap();
+                paged.extend(
+                    page.threads.into_iter().filter_map(|thread| thread.title),
+                );
+                match page.next {
+                    Some(cursor) => query = query.after(cursor),
+                    None => break,
+                }
+            }
+            assert_eq!(paged, expected);
         }
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }

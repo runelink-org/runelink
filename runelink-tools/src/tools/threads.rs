@@ -43,6 +43,10 @@ pub struct ListThreads {
     sort: Option<ServerThreadSort>,
     #[serde(default)]
     oldest_first: bool,
+    /// Those with messages you haven't read before the others. One read
+    /// between pages is listed again.
+    #[serde(default)]
+    unread_first: bool,
     #[schemars(range(min = 1))]
     limit: Option<u32>,
     /// The `next_cursor` of the page before. Keep the other arguments the
@@ -149,6 +153,7 @@ impl Tool for ListThreads {
                     true => SortDirection::Ascending,
                     false => SortDirection::Descending,
                 },
+                unread_first: self.unread_first,
                 title: self.title,
                 creator: self.creator,
                 joined: self.joined,
@@ -160,6 +165,9 @@ impl Tool for ListThreads {
                 },
                 after_time: self.cursor.map(|cursor| cursor.after_time),
                 after_id: self.cursor.map(|cursor| cursor.after_id),
+                after_unread: self
+                    .cursor
+                    .is_some_and(|cursor| cursor.after_unread),
                 ..Default::default()
             },
         )

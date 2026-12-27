@@ -6,6 +6,7 @@ use runelink_types::{
     },
     host::Host,
     presence::OwnedChannelTyping,
+    read_position::ReadPosition,
     server::{FullServerMembership, ServerRef},
     user::UserRef,
     ws::{
@@ -23,6 +24,22 @@ use crate::{
     ops, presence, queries,
     state::AppState,
 };
+
+/// Check read positions that a peer gives. Only the positions' times are
+/// read, not their marks'.
+fn check_position_times(read_positions: &[ReadPosition]) -> ApiResult<()> {
+    let mut messages = read_positions
+        .iter()
+        .filter_map(|position| position.message);
+    if messages.all(|message| db::is_storable(message.created_at)) {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(
+        "Read position times must be to the microsecond, within years 0 to \
+        9999 in UTC"
+            .into(),
+    ))
+}
 
 /// Fanout a remote server update to the server's cached local members (best
 /// effort). Updates for servers that are not cached are dropped.
@@ -1380,8 +1397,11 @@ pub(super) async fn handle_federation_request(
         FederationWsRequest::ThreadsGetByChannel {
             channel_id,
             page,
-            joined_thread_ids,
+            read_positions,
         } => {
+            check_position_times(
+                read_positions.as_deref().unwrap_or_default(),
+            )?;
             let requirement =
                 ops::channels::auth::federated::get_by_id(state, channel_id)
                     .await?;
@@ -1397,7 +1417,7 @@ pub(super) async fn handle_federation_request(
                 &session,
                 &state.config.local_ref(channel_id),
                 &page,
-                joined_thread_ids,
+                read_positions,
             )
             .await?;
             Ok(FederationWsReply::ThreadsGetByChannel(page))
@@ -1502,18 +1522,7 @@ pub(super) async fn handle_federation_request(
                         .into(),
                 )
             })?;
-            // Only the positions' times are read, not their marks'
-            if !read_positions.iter().all(|position| {
-                position
-                    .message
-                    .is_none_or(|message| db::is_storable(message.created_at))
-            }) {
-                return Err(ApiError::BadRequest(
-                    "Read position times must be to the microsecond, within \
-                    years 0 to 9999 in UTC"
-                        .into(),
-                ));
-            }
+            check_position_times(&read_positions)?;
             let summaries = queries::read_positions::get_summaries(
                 &*state.db_pool,
                 state.config.public_host(),
