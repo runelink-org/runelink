@@ -149,10 +149,10 @@ impl FederationWsManager {
     }
 
     /// Adds an authenticated connection with a host, and sends the host its
-    /// users in this host's servers and DM channels and then the messages
-    /// waiting for a connection to it. If this errs, the socket must be closed.
-    /// Without the lists, the host could pass on updates to users who were
-    /// removed.
+    /// users that this host knows, with the servers and DM channels they are
+    /// in, and then the messages waiting for a connection to it. If this errs,
+    /// the socket must be closed. Without the lists of members, the host could
+    /// pass on updates to users who were removed.
     pub async fn add_connection(
         &self,
         host: Host,
@@ -175,9 +175,12 @@ impl FederationWsManager {
             let dm_members =
                 queries::dm_channels::get_local_members_from(&mut **db, &host)
                     .await?;
+            let users =
+                queries::users::get_accounts_from(&mut **db, &host).await?;
             for update in [
                 FederationWsUpdate::ServerMembersListed(server_members),
                 FederationWsUpdate::DmMembersListed(dm_members),
+                FederationWsUpdate::RemoteUsersListed(users),
             ] {
                 messages.push(FederationWsEnvelope::Update {
                     event_id: EventId::new(),

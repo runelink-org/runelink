@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+
 use runelink_types::{
     Host, NewUser, User, UserRef, UserRole,
+    invite::Timestamp,
     user::{UserAccount, UserUpdate},
 };
 use sqlx::{PgConnection, PgExecutor};
@@ -296,22 +299,61 @@ pub async fn get_by_ref(
     Ok(user)
 }
 
+/// The names of `host`'s users that this host has records of, and when their
+/// accounts were created.
+pub async fn get_accounts_from(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+) -> ApiResult<HashMap<String, Timestamp>> {
+    let rows = sqlx::query!(
+        "SELECT name, created_at FROM users WHERE host = $1",
+        host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.name, Timestamp(row.created_at)))
+        .collect())
+}
+
+/// The accounts of `host`'s users, out of the given ones, that are recorded as
+/// deleted.
+pub async fn get_deleted(
+    executor: impl PgExecutor<'_>,
+    host: &Host,
+    accounts: HashMap<String, Timestamp>,
+) -> ApiResult<Vec<UserAccount>> {
+    let (names, dates): (Vec<_>, Vec<_>) = accounts
+        .into_iter()
+        .map(|(name, Timestamp(created_at))| (name, created_at))
+        .unzip();
+    let rows = sqlx::query!(
+        r#"
+        SELECT name, created_at
+        FROM deleted_users
+        JOIN UNNEST($2::TEXT[], $3::TIMESTAMPTZ[]) AS listed(name, created_at)
+            USING (name, created_at)
+        WHERE host = $1;
+        "#,
+        host.as_str(),
+        &names,
+        &dates,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| UserAccount {
+            user_ref: UserRef::new(row.name, host.clone()),
+            created_at: row.created_at,
+        })
+        .collect())
+}
+
 /// Delete an account and record the deletion, which blocks reusing a home
 /// user's name, or recreating a remote user's record, for [`NAME_REUSE_DELAY`].
-/// Records past that delay are removed along the way.
 pub async fn delete(pool: &DbPool, account: &UserAccount) -> ApiResult<()> {
-    // Outside the transaction, so concurrent deletions never lock the same
-    // expired rows while holding different name locks.
-    sqlx::query!(
-        r#"
-        DELETE FROM deleted_users
-        WHERE deleted_at <= NOW() - make_interval(secs => $1);
-        "#,
-        NAME_REUSE_DELAY.as_seconds_f64(),
-    )
-    .execute(pool)
-    .await?;
-
     let UserRef { name, host } = &account.user_ref;
     let mut tx = pool.begin().await?;
     lock_user_name(&mut tx, name, host).await?;
@@ -328,13 +370,27 @@ pub async fn delete(pool: &DbPool, account: &UserAccount) -> ApiResult<()> {
     Ok(())
 }
 
-/// Record an account as deleted without deleting its record yet, so that
-/// [`upsert_remote`] refuses it from now on.
+/// Record a remote user's account as deleted without deleting its record yet,
+/// so that [`upsert_remote`] refuses it from now on. Its host's records past
+/// [`NAME_REUSE_DELAY`] are removed along the way. Those of home users are kept,
+/// to tell peers that missed the deletion.
 pub async fn mark_deleted(
     pool: &DbPool,
     account: &UserAccount,
 ) -> ApiResult<()> {
     let UserRef { name, host } = &account.user_ref;
+    // Outside the transaction, so concurrent deletions never lock the same
+    // expired rows while holding different name locks.
+    sqlx::query!(
+        r#"
+        DELETE FROM deleted_users
+        WHERE host = $1 AND deleted_at <= NOW() - make_interval(secs => $2);
+        "#,
+        host.as_str(),
+        NAME_REUSE_DELAY.as_seconds_f64(),
+    )
+    .execute(pool)
+    .await?;
     let mut tx = pool.begin().await?;
     lock_user_name(&mut tx, name, host).await?;
     insert_deleted(&mut tx, account).await?;

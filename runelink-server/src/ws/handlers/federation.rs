@@ -396,6 +396,10 @@ pub(super) async fn handle_federation_update(
             ops::dm_channels::forget_unlisted(state, sender, &members).await?;
         }
 
+        FederationWsUpdate::RemoteUsersListed(accounts) => {
+            ops::users::correct_accounts(state, sender, accounts).await?;
+        }
+
         FederationWsUpdate::RemoteUserUpserted(user) => {
             ops::users::forget_other_account(state, &user.clone().into())
                 .await?;
