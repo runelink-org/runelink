@@ -53,6 +53,9 @@ pub struct ServerListArgs {
     /// The host to list servers from (if not provided, lists servers the user is a member of)
     #[clap(long)]
     pub host: Option<String>,
+    /// Mark the private servers you're invited to, which tells the host who you are
+    #[clap(long, requires = "host")]
+    pub show_invited: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -178,13 +181,17 @@ pub async fn handle_server_commands(
                 ctx.strict_input,
             )?;
 
-            let access_token = ctx.get_access_token().await?;
             if let Some(host) = &target_host {
                 // List all servers in the specified host
+                let access_token = if list_args.show_invited {
+                    Some(ctx.get_access_token().await?)
+                } else {
+                    None
+                };
                 let servers = requests::servers::fetch_discoverable(
                     ctx.client,
                     &api_url,
-                    &access_token,
+                    access_token.as_deref(),
                     Some(host),
                 )
                 .await?;
@@ -193,14 +200,18 @@ pub async fn handle_server_commands(
                         println!("No servers found in host: {host}");
                     }
                     for server in &servers {
-                        println!(
-                            "{}",
-                            preview_label(server, ctx.show_ids, ctx.show_hosts)
-                        );
+                        let label =
+                            preview_label(server, ctx.show_ids, ctx.show_hosts);
+                        if server.invited {
+                            println!("{label} - invited");
+                        } else {
+                            println!("{label}");
+                        }
                     }
                 })?;
             } else {
                 // List servers the user is a member of (current behavior)
+                let access_token = ctx.get_access_token().await?;
                 let account = ctx.account.ok_or(CliError::MissingAccount)?;
                 let memberships = requests::memberships::fetch_by_user(
                     ctx.client,

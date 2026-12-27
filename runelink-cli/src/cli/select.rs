@@ -198,7 +198,7 @@ pub async fn get_server_selection(
             requests::servers::fetch_discoverable(
                 ctx.client,
                 &api_url,
-                &access_token,
+                Some(&access_token),
                 Some(host),
             )
             .await?
@@ -221,7 +221,7 @@ pub async fn get_server_selection(
                 requests::servers::fetch_discoverable(
                     ctx.client,
                     &api_url,
-                    &access_token,
+                    Some(&access_token),
                     Some(host)
                 ),
                 requests::servers::fetch_by_user(
