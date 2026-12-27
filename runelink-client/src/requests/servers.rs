@@ -9,7 +9,7 @@ use runelink_types::{
 
 use crate::{error::Result, requests};
 
-use super::{delete_authed, fetch_json_authed, post_json_authed};
+use super::{delete_authed, fetch_json, fetch_json_authed, post_json_authed};
 
 pub async fn create(
     client: &Client,
@@ -33,10 +33,12 @@ pub async fn create(
     .await
 }
 
+/// The servers that a host shows to everyone. Those that a user is invited to
+/// are only marked given their token, which also tells the host who they are.
 pub async fn fetch_discoverable(
     client: &Client,
     api_url: &str,
-    access_token: &str,
+    access_token: Option<&str>,
     target_host: Option<&Host>,
 ) -> Result<Vec<ServerPreview>> {
     let mut url = format!("{api_url}/servers");
@@ -44,7 +46,11 @@ pub async fn fetch_discoverable(
         url = format!("{url}?target_host={host}");
     }
     info!("fetching discoverable servers: {url}");
-    fetch_json_authed(client, &url, access_token, Capability::ServersRead).await
+    let capability = Capability::ServersRead;
+    match access_token {
+        Some(token) => fetch_json_authed(client, &url, token, capability).await,
+        None => fetch_json(client, &url, capability).await,
+    }
 }
 
 pub async fn fetch_preview(

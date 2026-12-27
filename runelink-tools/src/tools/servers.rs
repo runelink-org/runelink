@@ -107,7 +107,7 @@ impl Tool for FindServers {
         let servers = requests::servers::fetch_discoverable(
             &session.client,
             &session.api_url,
-            &session.access_token,
+            Some(&session.access_token),
             self.host.as_ref().map(|host| &host.0),
         )
         .await?;
