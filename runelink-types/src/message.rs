@@ -339,6 +339,23 @@ impl fmt::Display for Message {
     }
 }
 
+/// An edit never changes identity, authorship, channel, or reply target.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MessageUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Omitted preserves metadata, null clears it, and an object replaces it.
+    #[serde(
+        default,
+        deserialize_with = "crate::edit::nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub metadata: Option<Option<Metadata>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expected_updated_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,21 +416,4 @@ mod tests {
             assert!(serde_json::from_value::<Message>(wire).is_err());
         }
     }
-}
-
-/// An edit never changes identity, authorship, channel, or reply target.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct MessageUpdate {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
-    /// Omitted preserves metadata, null clears it, and an object replaces it.
-    #[serde(
-        default,
-        deserialize_with = "crate::edit::nullable_patch",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub metadata: Option<Option<Metadata>>,
-    #[serde(with = "time::serde::rfc3339")]
-    pub expected_updated_at: OffsetDateTime,
 }
