@@ -34,6 +34,7 @@ mod ops;
 mod peer_policy;
 mod presence;
 mod queries;
+mod sfu;
 mod state;
 mod ws;
 
@@ -42,11 +43,21 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 
 #[derive(Parser)]
 #[command(version)]
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Forward call media for a host, which starts this itself.
+    #[command(hide = true)]
+    Sfu,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    Cli::parse();
+    let cli = Cli::parse();
 
     // Initialize logger - reads RUST_LOG environment variable
     // Examples: RUST_LOG=info, RUST_LOG=debug, RUST_LOG=runelink_server=debug
@@ -55,6 +66,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env_logger::Env::default().default_filter_or("info"),
     )
     .init();
+
+    if let Some(Command::Sfu) = cli.command {
+        return sfu::run().await;
+    }
 
     let config_path = std::env::var("RUNELINK_CONFIG")
         .map(std::path::PathBuf::from)
@@ -113,6 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
             actors,
             presence,
+            calls: Default::default(),
             authorization_codes: AuthorizationCodes::default(),
         };
         app_state.federation_ws_manager.set_state(app_state.clone());
@@ -132,6 +148,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     log::warn!("Failed setting TCP_NODELAY: {error}");
                 }
             });
+        if let Some(addr) = config.call_media_addr.clone() {
+            tokio::spawn(ops::calls::run_local_sfu(app_state.clone(), addr));
+        }
         let app = api::router()
             .merge(mcp::router(app_state.clone(), listener.local_addr()?)?)
             .with_state(app_state);

@@ -668,6 +668,7 @@ impl PresenceTask {
             Event::Left(user_ref) => {
                 let typing = self.typing.left(&self.state, &user_ref).await;
                 self.forget_unless_member(&user_ref).await?;
+                crate::ops::calls::recheck(&self.state, &user_ref).await?;
                 typing?;
             }
 

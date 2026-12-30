@@ -28,6 +28,7 @@ pub struct AppState {
     pub jwks_cache: Arc<tokio::sync::RwLock<JwksCache>>,
     pub actors: Actors,
     pub presence: Presence,
+    pub calls: crate::ops::calls::Calls,
     pub authorization_codes: AuthorizationCodes,
 }
 

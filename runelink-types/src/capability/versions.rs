@@ -137,6 +137,13 @@ pub mod messages {
     pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
 }
 
+pub mod calls {
+    use crate::capability::CapabilityVersion;
+
+    pub const VERSIONS: &[CapabilityVersion] =
+        &[CapabilityVersion::new(2026, 12, 30)];
+}
+
 pub mod presence {
     use crate::capability::CapabilityVersion;
 

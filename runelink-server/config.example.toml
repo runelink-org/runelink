@@ -21,5 +21,7 @@ key_dir = "/home/your-user/.local/share/runelink/keys"
 # address as the host. It defaults to the host itself, but some apps only connect
 # to URLs without a port.
 # public_url = "https://example.com"
+# Turns on calls (prototype). Media goes here, over UDP and TCP.
+# call_media_addr = "127.0.0.1:7443"
 # The page of a web client where users log in to connect an app
 # login_page = "https://app.runelink.chat/authorize"

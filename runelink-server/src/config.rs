@@ -77,6 +77,9 @@ pub struct HostConfig {
     pub public_url: String,
     /// The page of a web client where users log in to connect an app.
     pub login_page: Url,
+    /// The IP address and port of this host's SFU, for both UDP and TCP,
+    /// which clients must be able to reach. Without it, there are no calls.
+    pub call_media_addr: Option<String>,
 }
 
 impl HostConfig {
@@ -131,6 +134,7 @@ impl HostConfig {
             max_message_page_limit: DEFAULT_MAX_MESSAGE_PAGE_LIMIT,
             public_url: "http://localhost:7000".into(),
             login_page: default_login_page(),
+            call_media_addr: None,
         }
     }
 
@@ -232,6 +236,7 @@ struct RawHostConfig {
     public_url: Option<Url>,
     #[serde(default = "default_login_page")]
     login_page: Url,
+    call_media_addr: Option<String>,
 }
 
 impl RawHostConfig {
@@ -308,6 +313,7 @@ impl RawHostConfig {
             max_message_page_limit: self.max_message_page_limit,
             public_url: public_origin,
             login_page: self.login_page,
+            call_media_addr: self.call_media_addr,
         })
     }
 }

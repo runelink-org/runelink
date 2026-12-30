@@ -56,6 +56,7 @@ use crate::{
     user::{NewUser, User, UserAccount, UserRef, UserUpdate},
 };
 
+use crate::call::{CallReply, CallRequest, ChannelCall};
 use crate::capability::{Capability, CapabilityHello, CapabilityWelcome};
 
 pub use crate::ids::{EventId, RequestId};
@@ -376,6 +377,10 @@ pub enum ClientWsRequest {
     ThreadsLeave {
         thread_ref: ServerThreadRef,
     },
+    Calls {
+        text_channel_ref: TextChannelRef,
+        call_request: CallRequest,
+    },
     /// Chooses the authenticated user's presence status.
     PresenceStatusUpdate {
         status: ChosenPresenceStatus,
@@ -489,6 +494,7 @@ impl ClientWsRequest {
             Self::ThreadsJoin { .. } | Self::ThreadsLeave { .. } => {
                 Capability::ThreadMembershipsWrite
             }
+            Self::Calls { .. } => Capability::Calls,
             Self::PresenceStatusUpdate { .. } => Capability::PresenceStatus,
             Self::PresenceTypingUpdate { .. } => Capability::PresenceTyping,
         }
@@ -696,6 +702,7 @@ impl ClientWsRequest {
             Self::ThreadsDelete { .. } => matches!(reply, Reply::ThreadsDelete),
             Self::ThreadsJoin { .. } => matches!(reply, Reply::ThreadsJoin),
             Self::ThreadsLeave { .. } => matches!(reply, Reply::ThreadsLeave),
+            Self::Calls { .. } => matches!(reply, Reply::Calls(_)),
             Self::PresenceStatusUpdate { .. } => {
                 matches!(reply, Reply::PresenceStatusUpdate)
             }
@@ -789,6 +796,7 @@ pub enum ClientWsReply {
     ThreadsDelete,
     ThreadsJoin,
     ThreadsLeave,
+    Calls(CallReply),
     PresenceStatusUpdate,
     PresenceTypingUpdate,
 }
@@ -1012,6 +1020,10 @@ pub enum FederationWsRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dm_channel_ids: Option<Vec<DmChannelId>>,
     },
+    Calls {
+        text_channel_id: TextChannelId,
+        call_request: CallRequest,
+    },
     /// What this host knows about typing that the requesting host should,
     /// which replaces what the requesting host heard from it before. Hosts
     /// send it whenever they connect, or one of their connections closes,
@@ -1082,6 +1094,7 @@ impl FederationWsRequest {
             Self::ThreadsUpdate { .. } => Capability::ThreadsUpdate,
             Self::ThreadsDelete { .. } => Capability::ThreadsDelete,
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
+            Self::Calls { .. } => Capability::Calls,
             Self::PresenceTypingGet => Capability::PresenceTyping,
         }
     }
@@ -1144,6 +1157,7 @@ pub enum FederationWsReply {
     ThreadsUpdate(ServerThread),
     ThreadsDelete,
     PresenceStatusesGet(Vec<UserPresenceStatus>),
+    Calls(CallReply),
     PresenceTypingGet(TypingSnapshot),
 }
 
@@ -1234,8 +1248,12 @@ impl FederationWsReply {
                         channel.typing.text_channel_ref.host == *host
                     })
             }
+            Self::Calls(
+                CallReply::Call(call) | CallReply::Joined { call, .. },
+            ) => call.text_channel_ref.host == *host,
             // Peers answer for the members of their own servers.
-            Self::PresenceStatusesGet(_)
+            Self::Calls(_)
+            | Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
             | Self::MembershipsDelete
             | Self::MembershipsGetMembersByServer(_)
@@ -1308,6 +1326,7 @@ pub enum ClientWsUpdate {
     /// authenticated user is in, which may include that user. Channels with
     /// no update have no one typing.
     PresenceTypingUpdated(ChannelTyping),
+    CallUpdated(ChannelCall),
     /// Read positions of the authenticated user's that moved or gained
     /// marks, including those they start with in the text channels of a
     /// server or DM channel they join. Positions may be sent again
@@ -1371,6 +1390,7 @@ impl ClientWsUpdate {
                 Capability::PresenceStatus
             }
             Self::PresenceTypingUpdated(_) => Capability::PresenceTyping,
+            Self::CallUpdated(_) => Capability::Calls,
             Self::ReadPositionsUpdated(_)
             | Self::ReadPositionsDeleted { .. }
             | Self::ReadPositionsStale => Capability::ReadPositionsEvents,
@@ -1441,6 +1461,13 @@ pub enum FederationWsUpdate {
     /// Who is typing in a text channel of a server or DM channel on the
     /// sending host, for its members on the receiving host.
     PresenceTypingRelayed(OwnedChannelTyping),
+    /// A call in a channel of a server or DM channel on the sending host, for
+    /// its members on the receiving host.
+    CallUpdated {
+        #[serde(flatten)]
+        owner: TextChannelOwner,
+        call: ChannelCall,
+    },
     /// The read positions that a user on the receiving host starts with in
     /// the text channels of a server or DM channel on the sending host, which
     /// they just joined: each channel's latest message.
@@ -1495,6 +1522,7 @@ impl FederationWsUpdate {
             Self::PresenceTypingRelayed(channel) => {
                 &channel.typing.text_channel_ref.host
             }
+            Self::CallUpdated { call, .. } => &call.text_channel_ref.host,
             // Every position must be on the sending host, which the
             // receiving host checks.
             Self::ReadPositionsSeeded { .. }
@@ -1531,6 +1559,7 @@ impl FederationWsUpdate {
             Self::PresenceTypingUpdated(_) | Self::PresenceTypingRelayed(_) => {
                 Capability::PresenceTyping
             }
+            Self::CallUpdated { .. } => Capability::Calls,
             Self::ReadPositionsSeeded { .. } => Capability::ReadPositionsEvents,
             Self::ThreadUpserted(_) | Self::ThreadDeleted { .. } => {
                 Capability::ThreadsEvents

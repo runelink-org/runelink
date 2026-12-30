@@ -65,6 +65,7 @@ define_capabilities! {
     AuthSignup => "auth.signup",
     AuthToken => "auth.token",
     AuthUserinfo => "auth.userinfo",
+    Calls => "calls",
     ChannelsUpdate => "channels.update",
     ChannelsCreate => "channels.create",
     ChannelsDelete => "channels.delete",

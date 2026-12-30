@@ -1,6 +1,6 @@
 use log::debug;
 use runelink_types::{
-    channel::TextChannelOwner,
+    channel::{TextChannelOwner, TextChannelOwnerRef},
     dm_channel::{
         DmChannelRef, FullDmChannelMembership, NewDmChannelMembership,
     },
@@ -452,6 +452,21 @@ pub(super) async fn handle_federation_update(
             typing,
         }) => {
             state.presence.typing_relayed(owner, typing);
+        }
+
+        FederationWsUpdate::CallUpdated { owner, call } => {
+            let members = queries::memberships::get_remote_members_of(
+                &state.db_pool,
+                &TextChannelOwnerRef::new(sender.clone(), owner),
+            )
+            .await?;
+            state
+                .client_ws_manager
+                .send_update_to_users(
+                    members,
+                    ClientWsUpdate::CallUpdated(call),
+                )
+                .await;
         }
 
         FederationWsUpdate::ReadPositionsSeeded {
@@ -1583,6 +1598,33 @@ pub(super) async fn handle_federation_request(
             let owners = presence::requested_owners(server_ids, dm_channel_ids);
             let statuses = state.presence.statuses(user_ref, owners).await?;
             Ok(FederationWsReply::PresenceStatusesGet(statuses))
+        }
+
+        FederationWsRequest::Calls {
+            text_channel_id,
+            call_request,
+        } => {
+            let requirement =
+                ops::messages::auth::federated::get_by_text_channel(
+                    state,
+                    text_channel_id,
+                )
+                .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let reply = ops::calls::handle(
+                state,
+                &session,
+                &state.config.local_ref(text_channel_id),
+                call_request,
+            )
+            .await?;
+            Ok(FederationWsReply::Calls(reply))
         }
 
         FederationWsRequest::PresenceTypingGet => {

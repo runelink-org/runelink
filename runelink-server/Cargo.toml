@@ -27,7 +27,7 @@ sqlx = { version = "0.9.1", features = [
 ] }
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.54.1", features = ["io-std", "macros", "process", "rt-multi-thread"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 argon2 = "0.6.0"
 rand = "0.10.3"
@@ -38,6 +38,7 @@ dirs-next = "2.0.0"
 # Without traces, in which dependencies log whole requests, with their secrets
 log = { version = "0.4.34", features = ["max_level_debug"] }
 sha2 = "0.11.1"
+str0m = "0.26.0"
 env_logger = "0.11.11"
 futures-util = "0.3.34"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }

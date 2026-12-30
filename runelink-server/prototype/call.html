@@ -1,0 +1,237 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Call prototype</title>
+<style>
+    body { font: 16px system-ui; margin: 2rem; }
+    video { width: 320px; background: #222; }
+    form { display: grid; gap: 0.5rem; max-width: 26rem; }
+</style>
+<form>
+    <input name="user" placeholder="User name on this host" />
+    <input name="password" type="password" placeholder="Password" />
+    <input name="channel" placeholder="Text channel, as id@host" />
+    <label><input name="camera" type="checkbox" /> Camera</label>
+    <button>Join</button>
+    <button type="button" id="leave">Leave</button>
+</form>
+<ul id="participants"></ul>
+<div id="videos"></div>
+<script type="module">
+    /** The client's WebSocket to its home host, which is all it signals over. */
+    class HomeHost {
+        waiting = new Map();
+        constructor(onUpdate) {
+            this.onUpdate = onUpdate;
+        }
+        async connect(name, password) {
+            this.socket = new WebSocket(`ws://${location.host}/ws/client`);
+            await new Promise((resolve) => (this.socket.onopen = resolve));
+            const welcome = new Promise((resolve) => (this.welcomed = resolve));
+            this.socket.onmessage = ({ data }) => this.receive(JSON.parse(data));
+            const discovery = await (await fetch("/.well-known/runelink")).json();
+            const { negotiation_version, client_websocket: capabilities } = discovery;
+            this.send({ type: "hello", data: { negotiation_version, capabilities } });
+            await welcome;
+            const tokens = await this.request("auth_token_password", { username: name, password });
+            await this.request("auth_token_access", { access_token: tokens.access_token });
+        }
+        send(envelope) {
+            this.socket.send(JSON.stringify(envelope));
+        }
+        receive({ type, data }) {
+            if (type === "welcome") this.welcomed();
+            if (type === "reply") this.waiting.get(data.request_id)?.resolve(data.reply.data);
+            if (type === "error") this.waiting.get(data.request_id)?.reject(new Error(data.error.message));
+            if (type === "update" && data.update.type === "call_updated") this.onUpdate(data.update.data);
+        }
+        request(type, data) {
+            const request_id = crypto.randomUUID();
+            this.send({ type: "request", data: { request_id, request: { type, data } } });
+            return new Promise((resolve, reject) => this.waiting.set(request_id, { resolve, reject }));
+        }
+    }
+
+    class CallClient {
+        call = null;
+        revision = 0;
+        marks = {};
+        reconnects = 0;
+        constructor(channel) {
+            const [id, host] = channel.split("@");
+            this.channel = { host, id };
+            this.home = new HomeHost((update) => this.updated(update));
+        }
+        request(call_request) {
+            return this.home.request("calls", { text_channel_ref: this.channel, call_request });
+        }
+        mark(name) {
+            this.marks[name] ??= performance.now() - this.started;
+        }
+        async join(tracks) {
+            this.tracks = tracks;
+            this.active = true;
+            await this.connect();
+        }
+        /** A new media connection, which needs a new join token. */
+        async connect() {
+            this.started = performance.now();
+            this.marks = {};
+            this.pc?.close();
+            const joined = await this.request({ type: "join", participant_id: this.participantId });
+            this.mark("token");
+            this.participantId = joined.participant_id;
+            this.joinToken = joined.join_token;
+            this.accept(joined.call);
+            this.sfuId = joined.call.call.sfu_id;
+            const pc = (this.pc = new RTCPeerConnection({ bundlePolicy: "max-bundle" }));
+            this.receiving = new Map();
+            pc.onconnectionstatechange = () => {
+                if (this.pc !== pc) return;
+                this.mark(pc.connectionState);
+                if (pc.connectionState === "failed") this.reconnect();
+            };
+            pc.ontrack = ({ track }) => play(track);
+            for (const track of this.tracks) {
+                pc.addTransceiver(track, {
+                    direction: "sendonly",
+                    ...(track.kind === "video" && {
+                        sendEncodings: [100, 350, 1000].map((kbps, i) => ({
+                            rid: "qhf"[i],
+                            scaleResolutionDownBy: 2 ** (2 - i),
+                            maxBitrate: kbps * 1000,
+                            scalabilityMode: "L1T3",
+                        })),
+                    }),
+                });
+            }
+            this.negotiating = undefined;
+            await this.negotiate();
+        }
+        async reconnect() {
+            if (!this.active || this.reconnecting) return;
+            this.reconnecting = true;
+            this.reconnects++;
+            for (;;) {
+                try {
+                    await this.connect();
+                    break;
+                } catch (error) {
+                    console.log(`Reconnecting: ${error.message}`);
+                    await new Promise((resolve) => setTimeout(resolve, 200));
+                }
+            }
+            this.reconnecting = false;
+        }
+        /** Keeps the newest state, since a reply and an update can cross. */
+        accept({ text_channel_ref, revision, call }) {
+            if (text_channel_ref.id !== this.channel.id || revision < this.revision) return false;
+            this.revision = revision;
+            this.call = call;
+            show(call);
+            return true;
+        }
+        /** The call as its host sees it. Subscriptions follow from it. */
+        updated(update) {
+            if (!this.accept(update) || !this.active) return;
+            if (this.reconnecting) {
+                this.stale = true;
+                return;
+            }
+            const { call } = update;
+            if (call && this.sfuId && call.sfu_id !== this.sfuId) this.reconnect();
+            else if (this.negotiating || this.pc?.remoteDescription) this.negotiate();
+        }
+        /** One exchange at a time, again if the call changed meanwhile. */
+        negotiate() {
+            this.stale = true;
+            const pc = this.pc;
+            this.negotiating ??= (async () => {
+                while (this.stale && this.pc === pc) {
+                    this.stale = false;
+                    await this.exchange(pc);
+                }
+            })().finally(() => {
+                if (this.pc === pc) this.negotiating = undefined;
+            });
+            return this.negotiating;
+        }
+        async exchange(pc) {
+            const streams = (this.call?.participants ?? [])
+                .filter((participant) => participant.id !== this.participantId)
+                .flatMap((participant) => participant.streams);
+            for (const [transceiver, id] of this.receiving) {
+                if (streams.some((stream) => stream.id === id)) continue;
+                transceiver.direction = "inactive";
+                this.receiving.delete(transceiver);
+            }
+            for (const { id, kind } of streams) {
+                if ([...this.receiving.values()].includes(id)) continue;
+                const idle = pc
+                    .getTransceivers()
+                    .find((t) => t.direction === "inactive" && t.receiver.track.kind === kind);
+                if (idle) idle.direction = "recvonly";
+                this.receiving.set(idle ?? pc.addTransceiver(kind, { direction: "recvonly" }), id);
+            }
+            await pc.setLocalDescription();
+            const join_token = this.joinToken;
+            this.joinToken = undefined;
+            const { answer } = await this.request({
+                type: "negotiate",
+                participant_id: this.participantId,
+                join_token,
+                offer: pc.localDescription.sdp,
+                receive: Object.fromEntries([...this.receiving].map(([t, id]) => [t.mid, id])),
+            });
+            await pc.setRemoteDescription({ type: "answer", sdp: answer });
+            this.mark("answered");
+        }
+        async leave() {
+            this.active = false;
+            await this.request({ type: "leave", participant_id: this.participantId });
+            this.pc.close();
+        }
+    }
+
+    function play(track) {
+        const element = document.createElement(track.kind);
+        element.autoplay = true;
+        element.muted = track.kind === "video";
+        element.srcObject = new MediaStream([track]);
+        track.onmute = () => (element.hidden = true);
+        track.onunmute = () => (element.hidden = false);
+        document.querySelector("#videos").append(element);
+    }
+
+    function show(call) {
+        const items = (call?.participants ?? []).map(({ user_ref, streams }) => {
+            const item = document.createElement("li");
+            const kinds = streams.map(({ kind }) => kind).join(", ");
+            item.textContent = `${user_ref.name}@${user_ref.host}: ${kinds}`;
+            return item;
+        });
+        document.querySelector("#participants").replaceChildren(...items);
+    }
+
+    // For tests to drive
+    window.start = async ({ user, password, channel, camera }) => {
+        const client = (window.client = new CallClient(channel));
+        await client.home.connect(user, password);
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: camera && { width: 960, height: 540, frameRate: 20 },
+        });
+        await client.join(stream.getTracks());
+        return client.marks;
+    };
+
+    const form = document.querySelector("form");
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        try {
+            await window.start(Object.fromEntries(new FormData(form)));
+        } catch (error) {
+            alert(error.message);
+        }
+    };
+    document.querySelector("#leave").onclick = () => window.client?.leave();
+</script>
