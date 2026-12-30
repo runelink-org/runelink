@@ -1,15 +1,18 @@
 use std::{
+    convert::Infallible,
     error::Error,
     time::{Duration, Instant},
 };
 
 use futures_util::future::try_join_all;
 use runelink_types::{
-    ClientWsReply, ClientWsRequest, ClientWsUpdate, Message, MessagePageCursor,
-    MessagePagePosition, MessagePageQuery, MessageUpdate, NewServerMembership,
-    ServerRef, ServerWithChannels, TextChannelRef, User, UserRef,
+    ClientWsReply, ClientWsRequest, ClientWsUpdate, Host, Message,
+    MessagePageCursor, MessagePagePosition, MessagePageQuery, MessageUpdate,
+    NewServer, NewServerMembership, ServerRef, ServerVisibility,
+    ServerWithChannels, TextChannelRef, User, UserRef,
 };
 use tokio::{
+    net::TcpListener,
     sync::mpsc::UnboundedReceiver,
     time::{sleep, timeout},
 };
@@ -262,10 +265,38 @@ pub async fn measure(
     };
     recorder.each("Send to a peer's channel", send).await?;
 
+    // Accepts connections, but never says anything
+    let silent = TcpListener::bind("127.0.0.1:0").await?;
+    let silent_host = Host::parse(&silent.local_addr()?.to_string())?;
     let send_to_one = async |_: usize| {
         alice.send(&long_channel).await?;
         Ok(())
     };
+    // One at a time, as a client can only have so many in progress
+    let ask_silent_host = async || -> Infallible {
+        loop {
+            let new_server = NewServer {
+                title: "Never made".into(),
+                description: None,
+                visibility: ServerVisibility::Public,
+                discoverable: None,
+                default_channels: false,
+            };
+            let request = ClientWsRequest::ServersCreate {
+                new_server,
+                target_host: Some(silent_host.clone()),
+            };
+            let _ = alice.connection.request(request).await;
+        }
+    };
+    let name = "Send a message while a peer doesn't answer";
+    tokio::select! {
+        // Only asks if this is measured
+        biased;
+        measured = recorder.each(name, send_to_one) => measured?,
+        never = ask_silent_host() => match never {},
+    }
+
     let name = "Send to 1 channel, 16 at once";
     recorder
         .concurrently(name, CONCURRENT, MIN_RUNS, send_to_one)

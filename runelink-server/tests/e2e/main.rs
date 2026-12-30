@@ -15,7 +15,7 @@ use runelink_types::{
     server::ServerMove,
 };
 use sqlx::Connection;
-use tokio::time;
+use tokio::{net::TcpListener, time};
 
 use crate::{
     host::TestHost,
@@ -272,4 +272,37 @@ async fn members_hear_of_a_deleted_server_once_their_host_forgot_it() {
     lock.commit().await.unwrap();
     assert_eq!(bob.next_server_deleted().await, server_ref);
     assert_eq!(bob.servers().await, []);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn requests_are_sent_once_their_host_connects_to_this_one() {
+    let host = TestHost::start().await;
+    let mut peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+
+    // Something in the peer's place accepts the host's connection, but never
+    // answers
+    peer.kill();
+    let peer_host = peer.host.clone();
+    let listener = TcpListener::bind(peer_host.as_str()).await.unwrap();
+    let request = tokio::spawn(async move {
+        alice
+            .request(ClientWsRequest::ServersGetAll {
+                target_host: Some(peer_host),
+            })
+            .await
+    });
+    let _unanswered = listener.accept().await.unwrap();
+    drop(listener);
+
+    peer.run().await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    bob.join(channel.server_ref()).await;
+    time::timeout(Duration::from_secs(1), request)
+        .await
+        .expect("the request should be sent on the peer's connection")
+        .unwrap()
+        .unwrap();
 }

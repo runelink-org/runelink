@@ -5,7 +5,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
     time::Duration as StdDuration,
 };
 
@@ -33,7 +33,7 @@ use runelink_types::{
 use time::Duration;
 use tokio::{
     net::TcpStream,
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, Notify, OwnedMutexGuard, mpsc, oneshot},
 };
 use tokio_tungstenite::{
     client_async_tls_with_config, tungstenite::client::IntoClientRequest,
@@ -92,6 +92,32 @@ fn cached_by(request: &FederationWsRequest) -> &'static [Capability] {
     }
 }
 
+/// A line for each host that requests are being sent to.
+#[derive(Clone, Default)]
+struct Lines(Arc<StdMutex<HashMap<Host, Arc<Mutex<()>>>>>);
+
+impl Lines {
+    /// Gets in line right away, returning a future that resolves once those
+    /// ahead have had their turns.
+    fn join(&self, host: &Host) -> impl Future<Output = Turn> + use<> {
+        let mut lines = self.0.lock().unwrap();
+        // Hosts nobody is in line for any more
+        lines.retain(|_, line| Arc::strong_count(line) > 1);
+        let line = lines.entry(host.clone()).or_default().clone();
+        // The lock is fair, and polling it takes a place in it.
+        let mut turn = Box::pin(line.lock_owned());
+        let ready = (&mut turn).now_or_never();
+        async move {
+            match ready {
+                Some(turn) => turn,
+                None => turn.await,
+            }
+        }
+    }
+}
+
+type Turn = OwnedMutexGuard<()>;
+
 /// High-level manager for federation websocket connections.
 ///
 /// This manager combines connection-pool responsibilities with request/reply
@@ -106,12 +132,16 @@ pub struct FederationWsManager {
     /// sending to that host, and messages sent before and after a switch can
     /// arrive out of order.
     connecting: Arc<Mutex<HashMap<Host, Shared<BoxFuture<'static, ()>>>>>,
+    /// Notified when a host connects, which may be to this one while an
+    /// attempt to connect to it is in progress.
+    connected: Arc<Notify>,
     /// Updates waiting for a connection to their host, and the responses sent
     /// after them, by host, in order. Every message to a host is queued on a
     /// connection, and every connection authenticated, under this lock, so
     /// that a new connection is given the waiting messages before any others.
     /// It is never held across a connection attempt.
     waiting: Arc<Mutex<HashMap<Host, Vec<FederationWsEnvelope>>>>,
+    lines: Lines,
     /// This host's state, for connecting to the hosts updates are sent to.
     state: Arc<OnceLock<AppState>>,
 }
@@ -139,7 +169,9 @@ impl FederationWsManager {
             pool,
             pending: Arc::new(Mutex::new(HashMap::new())),
             connecting: Arc::default(),
+            connected: Arc::default(),
             waiting: Arc::default(),
+            lines: Lines::default(),
             state: Arc::default(),
         }
     }
@@ -195,6 +227,7 @@ impl FederationWsManager {
             .await;
         messages.extend(waiting.remove(&host).unwrap_or_default());
         self.send_queue(&host, messages).await;
+        self.connected.notify_waiters();
         Ok(conn_id)
     }
 
@@ -261,6 +294,8 @@ impl FederationWsManager {
     }
 
     /// Sends a request to the given host and waits for a reply with a timeout.
+    /// Requests are sent in the order they get in line for the host, so they
+    /// are admitted then, as connecting to the host may take long.
     pub async fn send_request_to_host(
         &self,
         state: &AppState,
@@ -269,12 +304,17 @@ impl FederationWsManager {
         request: FederationWsRequest,
         timeout: StdDuration,
     ) -> FederationRequestResult<FederationWsReply> {
+        let turn = self.lines.join(host);
+        crate::admission::admit();
+        // While in line, so that all of the requests waiting for a host share
+        // one attempt to connect to it.
         if !self.ensure_connection(state, host).await {
             return Err(FederationRequestError::HostUnavailable {
                 host: host.clone(),
             });
         }
-        self.send_request_if_connected(host, delegated_user, request, timeout)
+        let turn = turn.await;
+        self.send_request(host, delegated_user, request, timeout, Some(turn))
             .await
     }
 
@@ -286,6 +326,20 @@ impl FederationWsManager {
         delegated_user: Option<UserAccount>,
         request: FederationWsRequest,
         timeout: StdDuration,
+    ) -> FederationRequestResult<FederationWsReply> {
+        self.send_request(host, delegated_user, request, timeout, None)
+            .await
+    }
+
+    /// Sends a request to `host` on a connection it already has, ending its
+    /// turn once it is sent.
+    async fn send_request(
+        &self,
+        host: &Host,
+        delegated_user: Option<UserAccount>,
+        request: FederationWsRequest,
+        timeout: StdDuration,
+        turn: Option<Turn>,
     ) -> FederationRequestResult<FederationWsReply> {
         for capability in std::iter::once(request.capability())
             .chain(cached_by(&request).iter().cloned())
@@ -334,9 +388,8 @@ impl FederationWsManager {
                 host: host.clone(),
             });
         }
-        // The request is now queued on the peer's connection in order, so
-        // later requests on the caller's connection may be read.
-        crate::admission::admit();
+        // It is now queued on the peer's connection in order.
+        drop(turn);
 
         let result = tokio::time::timeout(timeout, rx).await;
         match result {
@@ -535,7 +588,7 @@ impl FederationWsManager {
         if self.pool.has_host(host).await {
             return true;
         }
-        let attempt = {
+        let mut attempt = {
             let mut connecting = self.connecting.lock().await;
             match connecting.get(host) {
                 Some(attempt) => attempt.clone(),
@@ -570,8 +623,17 @@ impl FederationWsManager {
             }
         };
         // Whether it worked or not, the host may also have connected to us.
-        attempt.await;
-        self.pool.has_host(host).await
+        loop {
+            // Before checking, so that a connection made meanwhile is noticed
+            let connected = self.connected.notified();
+            if self.pool.has_host(host).await {
+                return true;
+            }
+            tokio::select! {
+                () = &mut attempt => return self.pool.has_host(host).await,
+                () = connected => {}
+            }
+        }
     }
 
     fn connect_to_host<'a>(
@@ -750,7 +812,7 @@ mod tests {
     };
     use tokio::sync::mpsc;
 
-    use super::FederationWsManager;
+    use super::{FederationWsManager, Lines};
 
     fn error(code: &str) -> WsError {
         WsError {
@@ -789,5 +851,30 @@ mod tests {
             assert_eq!(error.code, code);
         }
         assert!(manager.waiting.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn requests_take_turns_in_the_order_they_got_in_line() {
+        let lines = Lines::default();
+        let host = Host::parse("example.com").unwrap();
+        let first = lines.join(&host);
+        let second = lines.join(&host);
+        let third = lines.join(&host);
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        for (name, turn) in [("third", third), ("second", second)] {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let _turn = turn.await;
+                sender.send(name).unwrap();
+            });
+        }
+        let turn = first.await;
+        tokio::task::yield_now().await;
+        assert!(receiver.try_recv().is_err());
+        // Other hosts have lines of their own.
+        lines.join(&Host::parse("example.org").unwrap()).await;
+        drop(turn);
+        assert_eq!(receiver.recv().await, Some("second"));
+        assert_eq!(receiver.recv().await, Some("third"));
     }
 }
