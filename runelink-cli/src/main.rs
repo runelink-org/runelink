@@ -6,6 +6,10 @@ use storage_auth::AuthCache;
 
 use crate::{cli::Cli, error::CliError};
 
+// First, so that the other modules use its `println!`
+#[macro_use]
+mod output;
+
 mod cli;
 mod error;
 mod storage;
