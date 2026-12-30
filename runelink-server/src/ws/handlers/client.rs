@@ -1051,7 +1051,11 @@ pub(super) async fn handle_client_request(
             )
             .await?;
             ops::read_positions::mark_sent(
-                state, &session, &message, mark_read,
+                state,
+                &session,
+                &text_channel_ref,
+                &message,
+                mark_read,
             )
             .await;
             Ok(ClientWsReply::MessagesCreate(message))

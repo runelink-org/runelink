@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH moved AS (\n                UPDATE read_positions\n                SET message_id = $4, message_created_at = $5\n                WHERE user_name = $1 AND user_host = $2\n                    AND text_channel_id = $3\n                    AND (\n                        message_id IS NULL\n                        OR (message_created_at, message_id) < ($5, $4)\n                    )\n                RETURNING 1\n            ), passed AS (\n                DELETE FROM read_marks\n                WHERE EXISTS (SELECT FROM moved)\n                    AND user_name = $1 AND user_host = $2\n                    AND text_channel_id = $3\n                    AND (message_created_at, message_id) <= ($5, $4)\n            )\n            SELECT EXISTS (SELECT FROM moved) AS \"moved!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "moved!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ff56fb4288368ce5ca67fdfe2c9e7e691530124d86b1fd6871bad5d987216df0"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH moved AS (\n            INSERT INTO read_positions (\n                user_name, user_host, text_channel_id, server_id,\n                dm_channel_id, message_id, message_created_at\n            )\n            SELECT $1, $2, x.id, COALESCE(c.server_id, t.server_id), d.id,\n                $4, $5\n            FROM text_channels x\n            LEFT JOIN server_channels c ON c.text_channel_id = x.id\n            LEFT JOIN server_threads t ON t.text_channel_id = x.id\n            LEFT JOIN dm_channels d ON d.text_channel_id = x.id\n            WHERE x.id = $3 AND ($6 OR t.id IS NOT NULL)\n            ON CONFLICT (user_name, user_host, text_channel_id) DO UPDATE\n                SET message_id = EXCLUDED.message_id,\n                    message_created_at = EXCLUDED.message_created_at\n                WHERE $6 AND (\n                    read_positions.message_id IS NULL\n                    OR (\n                        read_positions.message_created_at,\n                        read_positions.message_id\n                    ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)\n                )\n            RETURNING 1\n        ), passed AS (\n            DELETE FROM read_marks\n            WHERE EXISTS (SELECT FROM moved)\n                AND user_name = $1 AND user_host = $2\n                AND text_channel_id = $3\n                AND (message_created_at, message_id) <= ($5, $4)\n        )\n        SELECT EXISTS (SELECT FROM moved) AS \"moved!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "moved!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "541d77b3f3c8575edf02e21a352a26bfb1e8c370077c2067518f37824a867d66"
+}
