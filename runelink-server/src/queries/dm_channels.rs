@@ -37,7 +37,9 @@ impl DmChannelRow {
                 user_refs: self
                     .user_refs
                     .ok_or_else(|| {
-                        ApiError::Unknown("One-to-one user_refs is null".into())
+                        ApiError::Internal(
+                            "One-to-one user_refs is null".into(),
+                        )
                     })?
                     .0,
             },
@@ -81,7 +83,7 @@ impl TryFrom<MemberRow> for DmChannelMember {
     type Error = ApiError;
 
     fn try_from(row: MemberRow) -> ApiResult<Self> {
-        let user = row.user.ok_or(ApiError::Unknown("User is null".into()))?;
+        let user = row.user.ok_or(ApiError::Internal("User is null".into()))?;
         Ok(DmChannelMember {
             user: user.0,
             role: row.role,

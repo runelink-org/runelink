@@ -395,8 +395,12 @@ impl Facts for ActorFacts<'_> {
         Ok(self.state.members.get(user_ref).copied())
     }
 
-    async fn is_listed(&mut self, server_id: ServerId) -> ApiResult<bool> {
-        queries::servers::is_listed(&mut *self.conn, server_id).await
+    async fn server(
+        &mut self,
+        config: &HostConfig,
+        server_id: ServerId,
+    ) -> ApiResult<Server> {
+        queries::servers::get_by_id(&mut *self.conn, config, server_id).await
     }
 }
 
@@ -555,7 +559,7 @@ async fn run_owner<A: OwnerActor>(
         let mut guard = StopOnPanic(state.write().await);
         let state = &mut *guard.0;
         if state.stopped {
-            let _ = reply.send(Err(stopped()));
+            let _ = reply.send(Err(ApiError::ActorStopped));
             continue;
         }
         let creating = A::creates(&op);
@@ -1414,7 +1418,7 @@ impl Actors {
         let owner = A::owner(id);
         let entry = self.owner(owner).await?;
         let result = send(owner_mailbox::<A>(entry)?, op, auth).await;
-        if matches!(result, Err(ApiError::Unavailable(_))) {
+        if matches!(result, Err(ApiError::ActorStopped)) {
             // Unless it stopped because the owner is gone
             OwnerState::load(&self.ctx, owner).await?;
         }
@@ -1429,7 +1433,7 @@ impl Actors {
     ) -> ApiResult<ChannelOutput> {
         let mailbox = self.channel(text_channel_id).await?;
         let result = send(mailbox, op, auth).await;
-        if matches!(result, Err(ApiError::Unavailable(_))) {
+        if matches!(result, Err(ApiError::ActorStopped)) {
             // Unless it stopped because the channel is gone
             queries::channels::get_owner_by_text_channel(
                 &self.ctx.db_pool,
@@ -1568,18 +1572,13 @@ async fn send<Op, Output>(
     mailbox
         .send(Envelope { op, auth, reply })
         .await
-        .map_err(|_| stopped())?;
+        .map_err(|_| ApiError::ActorStopped)?;
     drop(mailbox);
     // Later requests from the same connection may now be read.
     crate::admission::admit();
     result
         .await
         .map_err(|_| ApiError::Internal("Actor stopped unexpectedly".into()))?
-}
-
-/// What an actor that stopped answers, until a new one is started.
-fn stopped() -> ApiError {
-    ApiError::Unavailable("The actor stopped".into())
 }
 
 fn owner_mailbox<A: OwnerActor>(
@@ -3305,17 +3304,14 @@ mod tests {
         let queued = queue("queued");
         assert!(matches!(
             refused.await.unwrap(),
-            Err(ApiError::Unavailable(_))
+            Err(ApiError::ActorStopped)
         ));
         *state.write().await = live;
         drop(registry);
 
         // What it had queued is refused even though the state is back, while
         // a new actor takes over the channel.
-        assert!(matches!(
-            queued.await.unwrap(),
-            Err(ApiError::Unavailable(_))
-        ));
+        assert!(matches!(queued.await.unwrap(), Err(ApiError::ActorStopped)));
         f.actors
             .create_message(
                 text_channel_id,

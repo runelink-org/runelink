@@ -8,8 +8,7 @@ use runelink_types::{
     message::{DuplicateMessage, MessageRef},
     ws::{UnreachablePeer, WsError},
 };
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -33,9 +32,6 @@ pub enum ApiError {
 
     #[error("Resource not found")]
     NotFound,
-
-    #[error("Database error: {0}")]
-    DatabaseError(String),
 
     /// The request needs a login, or its credentials don't work. Clients log
     /// in again when they get this, so it is never for a failed permission
@@ -61,8 +57,9 @@ pub enum ApiError {
     #[error("Unavailable: {0}")]
     Unavailable(String),
 
-    #[error("Unknown error: {0}")]
-    Unknown(String),
+    /// Another one is started for the next operation.
+    #[error("The actor stopped")]
+    ActorStopped,
 
     #[error("Internal error: {0}")]
     Internal(String),
@@ -70,24 +67,23 @@ pub enum ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        match e {
-            sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => {
+        let code = e.as_database_error().and_then(|error| error.code());
+        match (&e, code.as_deref()) {
+            (sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed, _) => {
                 ApiError::Unavailable(e.to_string())
             }
-
-            sqlx::Error::Database(db_err) => match db_err.code().as_deref() {
-                Some("23505") => ApiError::UniqueViolation,
-                // A concurrent change removed a referenced row
-                Some("23503" | "23001") => {
-                    log::warn!("Foreign key violation: {}", db_err.message());
-                    ApiError::ForeignKeyViolation
-                }
-                _ => ApiError::DatabaseError(db_err.message().to_string()),
-            },
-
-            sqlx::Error::RowNotFound => ApiError::NotFound,
-
-            _ => ApiError::Unknown(e.to_string()),
+            (sqlx::Error::RowNotFound, _) => ApiError::NotFound,
+            (_, Some("23505")) => ApiError::UniqueViolation,
+            // A concurrent change removed a referenced row
+            (_, Some("23503" | "23001")) => {
+                log::warn!("Foreign key violation: {e}");
+                ApiError::ForeignKeyViolation
+            }
+            // In text and JSON, which can hold any other character
+            (_, Some("22021" | "22P05")) => ApiError::BadRequest(
+                "Text cannot contain null characters".into(),
+            ),
+            _ => ApiError::Internal(e.to_string()),
         }
     }
 }
@@ -154,7 +150,7 @@ impl ApiError {
                 message,
                 Some(json!(UnreachablePeer { host })),
             ),
-            Self::Unavailable(_) => {
+            Self::Unavailable(_) | Self::ActorStopped => {
                 log::warn!("A request failed for now: {log_message}");
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -164,7 +160,7 @@ impl ApiError {
                 )
             }
             // The cause may hold what isn't for others, so it is only logged
-            Self::DatabaseError(_) | Self::Internal(_) | Self::Unknown(_) => {
+            Self::Internal(_) => {
                 log::error!("A request failed: {log_message}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -185,27 +181,19 @@ impl ApiError {
 
 impl From<JoinError> for ApiError {
     fn from(e: JoinError) -> Self {
-        ApiError::Unknown(format!("Join error: {e}"))
+        ApiError::Internal(format!("Join error: {e}"))
     }
-}
-
-#[derive(Serialize)]
-struct ErrorResponse {
-    error: String,
-    code: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<Value>,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, error) = self.into_reply();
-        let body = Json(ErrorResponse {
-            error: error.message,
-            code: error.code,
-            details: error.details,
+        let body = json!({
+            "error": error.message,
+            "code": error.code,
+            "details": error.details,
         });
-        (status, body).into_response()
+        (status, Json(body)).into_response()
     }
 }
 
@@ -223,6 +211,8 @@ mod tests {
         message::{DuplicateMessage, MessageId, MessageRef},
         ws::WsError,
     };
+    use serde_json::json;
+    use sqlx::{Connection, PgConnection};
 
     use super::ApiError;
     use crate::ws::error::FederationRequestError;
@@ -270,8 +260,23 @@ mod tests {
 
     #[test]
     fn causes_of_internal_errors_are_not_sent() {
-        let sent = WsError::from(ApiError::DatabaseError("secret".into()));
+        let sent = WsError::from(ApiError::Internal("secret".into()));
         assert!(!sent.message.contains("secret"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a PostgreSQL database"]
+    async fn null_characters_are_refused_in_text_and_json() {
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let mut conn = PgConnection::connect(&url).await.unwrap();
+        for query in [
+            sqlx::query("SELECT $1::TEXT").bind("\0"),
+            sqlx::query("SELECT $1::JSONB").bind(json!({ "a": ["\0"] })),
+        ] {
+            let result = query.execute(&mut conn).await;
+            let error = ApiError::from(result.unwrap_err());
+            assert!(matches!(error, ApiError::BadRequest(_)), "{error:?}");
+        }
     }
 
     #[test]

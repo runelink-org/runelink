@@ -1,4 +1,5 @@
 use runelink_client::validation::{validate_description, validate_title};
+use runelink_types::metadata::{Metadata, validate_metadata};
 
 use crate::error::{ApiError, ApiResult};
 
@@ -29,4 +30,10 @@ fn check_text(title: Option<&str>, description: Option<&str>) -> ApiResult<()> {
             .map_err(|error| ApiError::invalid_field("description", error))?;
     }
     Ok(())
+}
+
+fn check_metadata(metadata: Option<&Metadata>) -> ApiResult<()> {
+    metadata
+        .map_or(Ok(()), validate_metadata)
+        .map_err(|error| ApiError::invalid_field("metadata", error))
 }

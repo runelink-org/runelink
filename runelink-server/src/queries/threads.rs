@@ -158,10 +158,7 @@ pub async fn insert(
     creator: &UserRef,
 ) -> ApiResult<(ServerThreadId, TextChannelId)> {
     super::check_text(new_thread.title.as_deref(), None)?;
-    if let Some(metadata) = &new_thread.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    super::check_metadata(new_thread.metadata.as_ref())?;
     let text_channel_id = sqlx::query_scalar!(
         "INSERT INTO text_channels DEFAULT VALUES RETURNING id;"
     )
@@ -490,10 +487,7 @@ pub async fn update(
     update: &ServerThreadUpdate,
 ) -> ApiResult<ServerThread> {
     super::check_text(update.title.as_ref().and_then(Option::as_deref), None)?;
-    if let Some(Some(metadata)) = &update.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    super::check_metadata(update.metadata.as_ref().and_then(Option::as_ref))?;
     let row = sqlx::query!(
         r#"
         SELECT title, metadata, archived_at, updated_at

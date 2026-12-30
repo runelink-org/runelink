@@ -104,6 +104,10 @@ impl CliError {
 /// Formats a host's error message as `: <message>`. Those that aren't short
 /// plain text (such as proxy HTML pages) are omitted.
 fn api_error_suffix(message: &str) -> String {
+    // Some errors that aren't written like the others still have a message
+    let body: serde_json::Value =
+        serde_json::from_str(message).unwrap_or_default();
+    let message = body["message"].as_str().unwrap_or(message);
     if message.len() > 300 || message.contains(['<', '\n']) {
         return String::new();
     }

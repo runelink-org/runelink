@@ -73,25 +73,6 @@ pub async fn insert(
     Ok(row.into_server(config))
 }
 
-/// Whether anyone may know that a server exists, as [`Server::is_listed`] says,
-/// if it does.
-pub async fn is_listed(
-    executor: impl PgExecutor<'_>,
-    server_id: ServerId,
-) -> ApiResult<bool> {
-    let is_listed = sqlx::query_scalar!(
-        r#"
-        SELECT visibility = 'public' OR discoverable AS "is_listed!"
-        FROM servers
-        WHERE id = $1
-        "#,
-        server_id.as_uuid(),
-    )
-    .fetch_optional(executor)
-    .await?;
-    Ok(is_listed.unwrap_or(false))
-}
-
 /// Cache a remote server, unless a newer version is cached.
 pub async fn upsert_remote(
     executor: impl PgExecutor<'_>,

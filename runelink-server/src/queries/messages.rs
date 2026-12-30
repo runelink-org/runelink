@@ -201,10 +201,7 @@ pub async fn insert(
     created_at: OffsetDateTime,
 ) -> ApiResult<Message> {
     check_body(&new_message.body)?;
-    if let Some(metadata) = &new_message.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    super::check_metadata(new_message.metadata.as_ref())?;
     let displayed_created_at = new_message
         .displayed_created_at
         .map(crate::db::to_microseconds);
@@ -590,10 +587,7 @@ pub async fn update(
     if let Some(body) = &update.body {
         check_body(body)?;
     }
-    if let Some(Some(metadata)) = &update.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    super::check_metadata(update.metadata.as_ref().and_then(Option::as_ref))?;
     if let Some(attachments) = &update.attachments {
         check_attachment_count(attachments)?;
     }

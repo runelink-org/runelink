@@ -85,10 +85,7 @@ pub async fn insert(
         Some(&new_channel.title),
         new_channel.description.as_deref(),
     )?;
-    if let Some(metadata) = &new_channel.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    super::check_metadata(new_channel.metadata.as_ref())?;
     let text_channel_id = match new_channel.kind {
         ServerChannelKind::Text | ServerChannelKind::Forum => Some(
             sqlx::query_scalar!(
@@ -473,10 +470,7 @@ pub async fn update(
         update.title.as_deref(),
         update.description.as_ref().and_then(Option::as_deref),
     )?;
-    if let Some(Some(metadata)) = &update.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    super::check_metadata(update.metadata.as_ref().and_then(Option::as_ref))?;
     let mut row = sqlx::query_as::<_, ServerChannelRow>(
         "SELECT * FROM server_channels WHERE id = $1 AND server_id = $2",
     )

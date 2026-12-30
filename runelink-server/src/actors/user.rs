@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, time::Duration};
 use runelink_types::{
     channel::TextChannelOwner,
     host::Host,
-    server::{ServerId, ServerMove, ServerRef},
+    server::{Server, ServerId, ServerMove, ServerRef},
     user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use super::{Actors, Envelope, MAILBOX_CAPACITY, UserMailbox};
 use crate::{
     auth::{Authorization, Facts, Role},
+    config::HostConfig,
     db::DbPool,
     error::{ApiError, ApiResult},
     queries,
@@ -135,8 +136,12 @@ impl Facts for UserFacts<'_> {
         Ok(None)
     }
 
-    async fn is_listed(&mut self, _server_id: ServerId) -> ApiResult<bool> {
-        Ok(false)
+    async fn server(
+        &mut self,
+        _config: &HostConfig,
+        _server_id: ServerId,
+    ) -> ApiResult<Server> {
+        Err(ApiError::NotFound)
     }
 }
 

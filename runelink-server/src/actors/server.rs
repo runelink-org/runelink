@@ -369,19 +369,21 @@ async fn apply(
                 queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
                     .await?;
             // Host admins see every server
-            let is_known = server.is_listed() || by_host_admin;
+            let refused = |reason: String| {
+                if server.is_listed() || by_host_admin {
+                    ApiError::Forbidden(reason)
+                } else {
+                    ApiError::NotFound
+                }
+            };
             if queries::bans::get_by_server(&mut *conn, server_id)
                 .await?
                 .iter()
                 .any(|ban| ban.target.covers(&user_ref))
             {
-                return Err(if is_known {
-                    ApiError::Forbidden(format!(
-                        "{user_ref} is banned from the server"
-                    ))
-                } else {
-                    ApiError::NotFound
-                });
+                return Err(refused(format!(
+                    "{user_ref} is banned from the server"
+                )));
             }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(&mut *conn, remote_user).await?;
@@ -400,18 +402,25 @@ async fn apply(
                 let user =
                     queries::users::get_by_ref(&mut *conn, user_ref.clone())
                         .await?;
-                use_invite(
-                    conn,
+                let invite = queries::invites::find_admitting(
+                    &mut *conn,
                     server_id,
                     new_membership.invite_code.as_deref(),
                     &user_ref,
-                    user.created_at,
                 )
-                .await
-                .map_err(|error| match error {
-                    ApiError::Forbidden(_) if !is_known => ApiError::NotFound,
-                    error => error,
+                .await?
+                .filter(|invite| {
+                    queries::invites::is_for_account(invite, user.created_at)
+                })
+                .ok_or_else(|| {
+                    refused("Joining this server takes a valid invite".into())
                 })?;
+                queries::invites::insert_use(
+                    &mut *conn,
+                    &invite.code,
+                    &user_ref,
+                )
+                .await?;
             }
             membership_outcome(ctx, conn, server_id, &user_ref)
                 .await?
@@ -973,28 +982,6 @@ async fn create(
         user_updates: Vec::new(),
         changes,
     })
-}
-
-/// Use an invite that lets a user join, failing if there is none.
-async fn use_invite(
-    conn: &mut PgConnection,
-    server_id: ServerId,
-    code: Option<&str>,
-    user_ref: &UserRef,
-    account_created_at: OffsetDateTime,
-) -> ApiResult<()> {
-    let invite =
-        queries::invites::find_admitting(&mut *conn, server_id, code, user_ref)
-            .await?
-            .filter(|invite| {
-                queries::invites::is_for_account(invite, account_created_at)
-            })
-            .ok_or_else(|| {
-                ApiError::Forbidden(
-                    "Joining this server takes a valid invite".into(),
-                )
-            })?;
-    queries::invites::insert_use(&mut *conn, &invite.code, user_ref).await
 }
 
 async fn get_invite(

@@ -16,10 +16,10 @@ pub enum ValidationError {
     InvalidLoginName,
     InvalidHost,
     TitleEmpty,
-    TitleTooLong,
-    DescriptionTooLong,
-    MessageTooLong,
-    NullCharacter,
+    TextTooLong {
+        what: &'static str,
+        max_length: usize,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -40,20 +40,11 @@ impl fmt::Display for ValidationError {
                 "Expected a host name or IP address, with an optional port."
             ),
             Self::TitleEmpty => write!(f, "Titles cannot be empty."),
-            Self::TitleTooLong => write!(
-                f,
-                "Titles cannot be longer than {MAX_TITLE_LENGTH} characters."
-            ),
-            Self::DescriptionTooLong => write!(
-                f,
-                "Descriptions cannot be longer than {MAX_DESCRIPTION_LENGTH} characters."
-            ),
-            Self::MessageTooLong => write!(
-                f,
-                "Messages cannot be longer than {MAX_MESSAGE_LENGTH} characters."
-            ),
-            Self::NullCharacter => {
-                write!(f, "Text cannot contain null characters.")
+            Self::TextTooLong { what, max_length } => {
+                write!(
+                    f,
+                    "{what} cannot be longer than {max_length} characters."
+                )
             }
         }
     }
@@ -113,32 +104,24 @@ pub fn validate_title(title: &str) -> Result<(), ValidationError> {
     if title.trim().is_empty() {
         return Err(ValidationError::TitleEmpty);
     }
-    check_text(title, MAX_TITLE_LENGTH, ValidationError::TitleTooLong)
+    check_length("Titles", title, MAX_TITLE_LENGTH)
 }
 
 pub fn validate_description(description: &str) -> Result<(), ValidationError> {
-    check_text(
-        description,
-        MAX_DESCRIPTION_LENGTH,
-        ValidationError::DescriptionTooLong,
-    )
+    check_length("Descriptions", description, MAX_DESCRIPTION_LENGTH)
 }
 
 pub fn validate_message_body(body: &str) -> Result<(), ValidationError> {
-    check_text(body, MAX_MESSAGE_LENGTH, ValidationError::MessageTooLong)
+    check_length("Messages", body, MAX_MESSAGE_LENGTH)
 }
 
-fn check_text(
+fn check_length(
+    what: &'static str,
     text: &str,
     max_length: usize,
-    too_long: ValidationError,
 ) -> Result<(), ValidationError> {
-    // Which PostgreSQL can't store
-    if text.contains('\0') {
-        return Err(ValidationError::NullCharacter);
-    }
     if text.chars().count() > max_length {
-        return Err(too_long);
+        return Err(ValidationError::TextTooLong { what, max_length });
     }
     Ok(())
 }
@@ -217,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn text_has_a_length_limit_and_no_null_characters() {
+    fn text_has_a_length_limit_in_characters() {
         for (validate, max_length) in [
             (validate_title as fn(&str) -> _, MAX_TITLE_LENGTH),
             (validate_description, MAX_DESCRIPTION_LENGTH),
@@ -225,7 +208,6 @@ mod tests {
         ] {
             assert_eq!(validate(&"é".repeat(max_length)), Ok(()));
             assert!(validate(&"é".repeat(max_length + 1)).is_err());
-            assert_eq!(validate("a\0b"), Err(ValidationError::NullCharacter));
         }
     }
 

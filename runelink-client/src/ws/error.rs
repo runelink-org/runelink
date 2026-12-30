@@ -112,7 +112,7 @@ pub enum HostErrorKind {
     /// The host can't do this right now, so try again (`unavailable`).
     Unavailable,
     /// The host failed to complete the request (`internal_error`), or replied
-    /// with an error code this client does not know.
+    /// with an error code or details this client does not know.
     Internal { code: String },
 }
 
@@ -145,55 +145,45 @@ impl Error {
                 issue: Some(error.message),
             };
         }
-        match HostError::try_from(error) {
-            Ok(error) => Self::Host(error),
-            Err(InvalidDetails(code)) => {
-                Self::protocol(format!("Invalid details in a {code} error"))
-            }
+        Self::Host(error.into())
+    }
+}
+
+impl From<WsError> for HostError {
+    fn from(error: WsError) -> Self {
+        Self {
+            kind: known_kind(&error).unwrap_or_else(|| {
+                HostErrorKind::Internal {
+                    code: error.code.clone(),
+                }
+            }),
+            message: error.message,
+            details: error.details,
         }
     }
 }
 
-/// An error reply lacks the details that its code comes with.
-#[derive(Clone, Debug, Error)]
-#[error("invalid details in a {0} error")]
-pub struct InvalidDetails(String);
-
-impl TryFrom<WsError> for HostError {
-    type Error = InvalidDetails;
-
-    /// The error by its code.
-    fn try_from(error: WsError) -> Result<Self, InvalidDetails> {
-        fn details<'a, T: Deserialize<'a>>(
-            error: &'a WsError,
-        ) -> Result<T, InvalidDetails> {
-            error
-                .details
-                .as_ref()
-                .and_then(|details| T::deserialize(details).ok())
-                .ok_or_else(|| InvalidDetails(error.code.clone()))
-        }
-        let kind = match error.code.as_str() {
-            "unauthenticated" => HostErrorKind::Unauthenticated,
-            "forbidden" => HostErrorKind::Forbidden,
-            "bad_request" => HostErrorKind::BadRequest,
-            "not_found" => HostErrorKind::NotFound,
-            "conflict" => HostErrorKind::Conflict,
-            DuplicateMessage::CODE => HostErrorKind::DuplicateMessage {
-                message_ref: details::<DuplicateMessage>(&error)?.message_ref,
-            },
-            UnreachablePeer::CODE => HostErrorKind::PeerUnreachable {
-                host: details::<UnreachablePeer>(&error)?.host,
-            },
-            "unavailable" => HostErrorKind::Unavailable,
-            code => HostErrorKind::Internal { code: code.into() },
-        };
-        Ok(Self {
-            kind,
-            message: error.message,
-            details: error.details,
-        })
-    }
+/// The kind of an error by its code, if it is known and has the details that
+/// come with it.
+fn known_kind(error: &WsError) -> Option<HostErrorKind> {
+    let details = error.details.as_ref();
+    Some(match error.code.as_str() {
+        "unauthenticated" => HostErrorKind::Unauthenticated,
+        "forbidden" => HostErrorKind::Forbidden,
+        "bad_request" => HostErrorKind::BadRequest,
+        "not_found" => HostErrorKind::NotFound,
+        "conflict" => HostErrorKind::Conflict,
+        DuplicateMessage::CODE => HostErrorKind::DuplicateMessage {
+            message_ref: DuplicateMessage::deserialize(details?)
+                .ok()?
+                .message_ref,
+        },
+        UnreachablePeer::CODE => HostErrorKind::PeerUnreachable {
+            host: UnreachablePeer::deserialize(details?).ok()?.host,
+        },
+        "unavailable" => HostErrorKind::Unavailable,
+        _ => return None,
+    })
 }
 
 fn suffix(reason: &str) -> String {
@@ -256,6 +246,9 @@ mod tests {
             panic!("expected a host error");
         };
         assert_eq!(error.kind, HostErrorKind::DuplicateMessage { message_ref });
-        assert!(matches!(reply(None), Error::Protocol { .. }));
+        let Error::Host(error) = reply(None) else {
+            panic!("expected a host error");
+        };
+        assert!(matches!(error.kind, HostErrorKind::Internal { .. }));
     }
 }

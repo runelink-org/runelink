@@ -41,7 +41,7 @@ impl TryFrom<ServerMemberRow> for ServerMember {
     type Error = ApiError;
 
     fn try_from(row: ServerMemberRow) -> Result<Self, Self::Error> {
-        let user = row.user.ok_or(ApiError::Unknown("User is null".into()))?.0;
+        let user = row.user.ok_or(ApiError::Internal("User is null".into()))?.0;
         Ok(ServerMember {
             user,
             profile: row.profile.map(|profile| profile.0),
@@ -82,7 +82,7 @@ impl ServerMembershipRow {
             .unwrap_or_else(|| config.public_host().clone());
 
         // Needed because of weird sqlx limitations (or misuse)
-        let get_error = || ApiError::Unknown("Sqlx conversion error".into());
+        let get_error = || ApiError::Internal("Sqlx conversion error".into());
         Ok(ServerMembership {
             server: Server {
                 id: self.server_id.ok_or_else(get_error)?,

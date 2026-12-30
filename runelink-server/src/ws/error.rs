@@ -51,18 +51,11 @@ impl FederationRequestError {
 
 /// The error for a peer's error reply.
 fn remote_error(error: WsError, host: &Host) -> ApiError {
-    let failed = |reason: String| {
-        ApiError::Internal(format!("{host} failed a request: {reason}"))
-    };
-    let error = match HostError::try_from(error) {
-        Ok(error) => error,
-        Err(error) => return failed(error.to_string()),
-    };
     let HostError {
         kind,
         message,
         details,
-    } = error;
+    } = error.into();
     match kind {
         HostErrorKind::Forbidden => ApiError::Forbidden(message),
         HostErrorKind::BadRequest => {
@@ -93,6 +86,8 @@ fn remote_error(error: WsError, host: &Host) -> ApiError {
         }
         // Including `unauthenticated`, which is about this host's connection
         // rather than the user's login
-        kind => failed(format!("{kind:?}: {message}")),
+        kind => ApiError::Internal(format!(
+            "{host} failed a request: {kind:?}: {message}"
+        )),
     }
 }

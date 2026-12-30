@@ -56,13 +56,16 @@ impl Error {
             code,
             details,
         }) = serde_json::from_str(&body)
-            && let Ok(error) = HostError::try_from(WsError {
+        {
+            let error = WsError {
                 code,
                 message,
                 details,
-            })
-        {
-            return Self::Host { status, error };
+            };
+            return Self::Host {
+                status,
+                error: error.into(),
+            };
         }
         if let Ok(error) = serde_json::from_str::<CapabilityError>(&body)
             && error.code == "unsupported_capability"

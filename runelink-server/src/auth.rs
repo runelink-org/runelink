@@ -5,7 +5,7 @@ use runelink_types::{
     channel::TextChannelOwner,
     dm_channel::{DmChannelRef, DmChannelRole},
     host::Host,
-    server::{ServerId, ServerRef, ServerRole},
+    server::{Server, ServerId, ServerRef, ServerRole},
     user::{User, UserRef},
 };
 
@@ -318,12 +318,12 @@ pub trait Facts: Send {
         user_ref: &UserRef,
     ) -> impl Future<Output = ApiResult<Option<Role>>> + Send;
 
-    /// Whether anyone may know that a local server exists, as
-    /// [`Server::is_listed`] says, if it does.
-    fn is_listed(
+    /// A local server.
+    fn server(
         &mut self,
+        config: &HostConfig,
         server_id: ServerId,
-    ) -> impl Future<Output = ApiResult<bool>> + Send;
+    ) -> impl Future<Output = ApiResult<Server>> + Send;
 }
 
 /// A member's role in a server or DM channel.
@@ -440,7 +440,7 @@ impl Authorization {
         let is_known = role.is_some()
             || match owner {
                 TextChannelOwner::Server(server_id) => {
-                    facts.is_listed(server_id).await?
+                    facts.server(config, server_id).await?.is_listed()
                 }
                 TextChannelOwner::DmChannel(_) => false,
             };
@@ -520,8 +520,13 @@ impl Facts for DbFacts<'_> {
         })
     }
 
-    async fn is_listed(&mut self, server_id: ServerId) -> ApiResult<bool> {
-        queries::servers::is_listed(&*self.state.db_pool, server_id).await
+    async fn server(
+        &mut self,
+        config: &HostConfig,
+        server_id: ServerId,
+    ) -> ApiResult<Server> {
+        queries::servers::get_by_id(&*self.state.db_pool, config, server_id)
+            .await
     }
 }
 
