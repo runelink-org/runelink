@@ -1,4 +1,4 @@
-mod federation;
+pub mod federation;
 
 pub mod apps;
 pub mod bans;

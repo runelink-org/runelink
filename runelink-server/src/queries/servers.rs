@@ -1,6 +1,9 @@
-use runelink_types::server::{
-    NewServer, Server, ServerId, ServerPreview, ServerRef, ServerUpdate,
-    ServerVisibility,
+use runelink_types::{
+    host::Host,
+    server::{
+        NewServer, Server, ServerId, ServerPreview, ServerRef, ServerUpdate,
+        ServerVisibility,
+    },
 };
 use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
@@ -128,6 +131,53 @@ pub async fn update_remote(pool: &DbPool, server: &Server) -> ApiResult<bool> {
     .execute(pool)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// The hosts whose users or servers this host has records of.
+pub async fn get_cached_hosts(
+    executor: impl PgExecutor<'_>,
+    config: &HostConfig,
+) -> ApiResult<Vec<Host>> {
+    let hosts = sqlx::query_scalar!(
+        r#"
+        SELECT host AS "host!: Host" FROM users WHERE host <> $1
+        UNION
+        SELECT host FROM cached_remote_servers
+        "#,
+        config.public_host().as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(hosts)
+}
+
+/// Forget `host`'s cached servers that no local user is in anymore, which
+/// includes those it deleted without this host hearing.
+pub async fn delete_unused_remote(pool: &DbPool, host: &Host) -> ApiResult<()> {
+    let mut tx = pool.begin().await?;
+    // Waits for anyone joining one of them, whose membership only the next
+    // statement would see
+    sqlx::query!(
+        "SELECT id FROM cached_remote_servers WHERE host = $1
+        ORDER BY id FOR UPDATE",
+        host.as_str(),
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"
+        DELETE FROM cached_remote_servers s
+        WHERE host = $1 AND NOT EXISTS (
+            SELECT FROM user_remote_server_memberships m
+            WHERE m.remote_server_host = s.host AND m.remote_server_id = s.id
+        )
+        "#,
+        host.as_str(),
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn delete_remote(

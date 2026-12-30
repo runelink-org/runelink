@@ -19,6 +19,34 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 // A host that is up answers a ping right away.
 const PING_TIMEOUT: Duration = Duration::from_millis(1500);
 
+// Soon after starting, for hosts that never run a whole interval.
+const FIRST_CACHE_CHECK: Duration = Duration::from_secs(60);
+const CACHE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Regularly connects to the hosts whose users and servers this host has
+/// cached, since hosts tell each other on connecting which are gone.
+pub async fn run_cache_checks(state: AppState) {
+    tokio::time::sleep(FIRST_CACHE_CHECK).await;
+    loop {
+        match queries::servers::get_cached_hosts(&*state.db_pool, &state.config)
+            .await
+        {
+            Ok(hosts) => {
+                for host in hosts {
+                    state
+                        .federation_ws_manager
+                        .ensure_connection(&state, &host)
+                        .await;
+                }
+            }
+            Err(error) => {
+                log::warn!("Failed to check cached users and servers: {error}");
+            }
+        }
+        tokio::time::sleep(CACHE_CHECK_INTERVAL).await;
+    }
+}
+
 /// Send a request to a peer host and take the value out of the reply it
 /// expects, on behalf of the session's user if there is a session:
 ///

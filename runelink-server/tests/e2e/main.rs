@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use runelink_client::ws::{Error, HostErrorKind, Status};
 use runelink_types::{
-    ClientWsConnectionState, ClientWsReply, ClientWsRequest, server::ServerMove,
+    ClientWsConnectionState, ClientWsReply, ClientWsRequest, ServerId,
+    server::ServerMove,
 };
 use sqlx::Connection;
 use tokio::time;
@@ -142,6 +143,43 @@ async fn members_get_read_positions_once_an_unreachable_host_is_back() {
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].text_channel_ref, text_channel);
     assert_eq!(summaries[0].unread_count, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn hosts_forget_remote_servers_that_no_user_is_in() {
+    let host = TestHost::start().await;
+    let mut peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let left = alice.create_channel().await;
+    let joined = alice.create_channel().await;
+    bob.join(left.server_ref()).await;
+    bob.join(joined.server_ref()).await;
+    request!(
+        bob,
+        ClientWsRequest::MembershipsDelete {
+            server_ref: left.server_ref(),
+            user_ref: bob.user_ref.clone(),
+        },
+        ClientWsReply::MembershipsDelete => ()
+    );
+
+    // Hosts tell each other who is in their servers when they connect
+    peer.kill();
+    bob.wait_for_status(Status::Reconnecting).await;
+    peer.run().await;
+    bob.wait_for_status(Status::Connected).await;
+    bob.log_in(PASSWORD).await.unwrap();
+    bob.messages(&joined.text_channel_ref().unwrap()).await;
+
+    let cached = sqlx::query_scalar::<_, ServerId>(
+        "SELECT id FROM cached_remote_servers",
+    )
+    .fetch_all(&mut peer.connect_database().await)
+    .await
+    .unwrap();
+    assert_eq!(cached, [joined.server_id]);
 }
 
 #[tokio::test]

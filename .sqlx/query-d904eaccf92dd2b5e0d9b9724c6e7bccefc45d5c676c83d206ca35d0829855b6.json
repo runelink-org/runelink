@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM cached_remote_servers s\n        WHERE host = $1 AND NOT EXISTS (\n            SELECT FROM user_remote_server_memberships m\n            WHERE m.remote_server_host = s.host AND m.remote_server_id = s.id\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d904eaccf92dd2b5e0d9b9724c6e7bccefc45d5c676c83d206ca35d0829855b6"
+}
