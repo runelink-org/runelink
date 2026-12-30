@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use runelink_types::{
     host::Host,
     invite::Timestamp,
-    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
     ws::{FederationWsReply, FederationWsRequest, FederationWsUpdate},
 };
 
@@ -52,28 +52,34 @@ pub async fn get_by_ref(
     state: &AppState,
     user_ref: UserRef,
 ) -> ApiResult<User> {
+    Ok(get_profile(state, user_ref).await?.user)
+}
+
+/// Find a user with their profile, which only their home host has (public).
+pub async fn get_profile(
+    state: &AppState,
+    user_ref: UserRef,
+) -> ApiResult<UserProfile> {
     if state.config.locality(&user_ref.host).is_local() {
-        let user =
-            queries::users::get_by_ref(&*state.db_pool, user_ref).await?;
-        Ok(user)
+        queries::users::get_profile(&*state.db_pool, user_ref).await
     } else {
         let host = user_ref.host.clone();
-        let user = federation::request!(
+        let profile = federation::request!(
             state,
             &host,
             None,
             FederationWsRequest::UsersGetByRef {
                 user_ref: user_ref.clone()
             },
-            FederationWsReply::UsersGetByRef(user) => user
+            FederationWsReply::UsersGetByRef(profile) => profile
         )?;
-        if user.as_ref() != user_ref {
+        if profile.user.as_ref() != user_ref {
             return Err(ApiError::BadRequest(format!(
                 "{host} returned another user than {user_ref}"
             )));
         }
-        forget_other_account(state, &user.clone().into()).await?;
-        Ok(user)
+        forget_other_account(state, &profile.user.clone().into()).await?;
+        Ok(profile)
     }
 }
 
@@ -132,7 +138,7 @@ pub async fn update(
     session: &Session,
     user_ref: UserRef,
     user_update: UserUpdate,
-) -> ApiResult<User> {
+) -> ApiResult<UserProfile> {
     state
         .actors
         .update_home_user(user_ref, user_update, session.authorization())

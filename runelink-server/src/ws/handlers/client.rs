@@ -232,8 +232,8 @@ pub(super) async fn handle_client_request(
         }
 
         ClientWsRequest::UsersGetByRef { user_ref } => {
-            let user = ops::users::get_by_ref(state, user_ref).await?;
-            Ok(ClientWsReply::UsersGetByRef(user))
+            let profile = ops::users::get_profile(state, user_ref).await?;
+            Ok(ClientWsReply::UsersGetByRef(profile))
         }
 
         ClientWsRequest::UsersUpdate {

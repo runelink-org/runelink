@@ -85,7 +85,7 @@ macro_rules! tools {
 tools![
     users::GetUser,
     users::ListUsers,
-    users::SetDisplayName,
+    users::UpdateProfile,
     users::CreateUser,
     users::DeleteUser,
     servers::ListServers,

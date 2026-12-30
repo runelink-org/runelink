@@ -2,7 +2,7 @@ use log::info;
 use reqwest::Client;
 use runelink_types::{
     capability::Capability,
-    user::{NewUser, User, UserRef, UserUpdate},
+    user::{NewUser, User, UserProfile, UserRef, UserUpdate},
 };
 
 use crate::error::Result;
@@ -50,10 +50,10 @@ pub async fn fetch_by_ref(
     client: &Client,
     api_url: &str,
     user_ref: UserRef,
-) -> Result<User> {
+) -> Result<UserProfile> {
     let url = format!("{api_url}/users/{}", user_path(&user_ref));
     info!("fetching user: {url}");
-    fetch_json::<User>(client, &url, Capability::UsersRead).await
+    fetch_json::<UserProfile>(client, &url, Capability::UsersRead).await
 }
 
 pub async fn update(
@@ -62,7 +62,7 @@ pub async fn update(
     access_token: &str,
     user_ref: &UserRef,
     update: &UserUpdate,
-) -> Result<User> {
+) -> Result<UserProfile> {
     let url = format!("{api_url}/users/{}", user_path(user_ref));
     info!("updating user: {url}");
     patch_json_authed(

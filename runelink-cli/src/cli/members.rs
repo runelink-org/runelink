@@ -335,7 +335,7 @@ pub async fn handle_member_commands(
                 account.user_ref.clone(),
             )
             .await?;
-            if !me.is_admin() {
+            if !me.user.is_admin() {
                 return Err(CliError::NoActionPossible(
                     "Only host admins can add members.".into(),
                 ));

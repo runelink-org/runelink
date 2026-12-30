@@ -513,8 +513,8 @@ pub(super) async fn handle_federation_request(
             if state.config.locality(&user_ref.host).is_remote() {
                 return Err(ApiError::NotFound);
             }
-            let user = ops::users::get_by_ref(state, user_ref).await?;
-            Ok(FederationWsReply::UsersGetByRef(user))
+            let profile = ops::users::get_profile(state, user_ref).await?;
+            Ok(FederationWsReply::UsersGetByRef(profile))
         }
 
         FederationWsRequest::MembershipsCreate { new_membership } => {

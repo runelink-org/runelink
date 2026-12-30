@@ -373,7 +373,7 @@ pub async fn handle_account_commands(
                     let api_url =
                         resolve_api_url(ctx.client, ctx.config, &user_ref.host)
                             .await?;
-                    let user = requests::users::fetch_by_ref(
+                    let profile = requests::users::fetch_by_ref(
                         ctx.client,
                         &api_url,
                         user_ref.clone(),
@@ -389,7 +389,9 @@ pub async fn handle_account_commands(
                         error => error.into(),
                     })?;
                     ctx.config.update(|config| {
-                        config.get_or_create_account_config(user.as_ref());
+                        config.get_or_create_account_config(
+                            profile.user.as_ref(),
+                        );
                     })?;
                     ctx.config
                         .get_account_config(user_ref)

@@ -62,7 +62,7 @@ use runelink_types::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
         ServerThreadUpdate,
     },
-    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -1097,10 +1097,10 @@ impl Actors {
         user_ref: UserRef,
         update: UserUpdate,
         auth: Authorization,
-    ) -> ApiResult<User> {
+    ) -> ApiResult<UserProfile> {
         let op = UserOp::UpdateHome(update);
         match self.user_op(user_ref, op, auth).await? {
-            UserOutput::User(user) => Ok(user),
+            UserOutput::Profile(profile) => Ok(profile),
             output => Err(unexpected(output)),
         }
     }
@@ -2532,11 +2532,13 @@ mod tests {
         let update = async |f: &Fixture, name: Option<&str>| {
             let update = UserUpdate {
                 display_name: Some(name.map(Into::into)),
+                ..Default::default()
             };
             let auth = Authorization::host();
             f.actors
                 .update_home_user(f.user_ref.clone(), update, auth)
                 .await
+                .map(|profile| profile.user)
         };
         let named = update(&f, Some(" Alice K ")).await.unwrap();
         assert_eq!(named.display_name.as_deref(), Some("Alice K"));

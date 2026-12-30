@@ -58,7 +58,7 @@ use crate::{
         ServerThreadPage, ServerThreadPageQuery, ServerThreadRef,
         ServerThreadUpdate,
     },
-    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
 };
 
 use crate::capability::{Capability, CapabilityHello, CapabilityWelcome};
@@ -808,8 +808,8 @@ pub enum ClientWsReply {
     AppsAuthorize(AppAuthorization),
     UsersCreate(User),
     UsersGetAll(Vec<User>),
-    UsersGetByRef(User),
-    UsersUpdate(User),
+    UsersGetByRef(UserProfile),
+    UsersUpdate(UserProfile),
     UsersDelete,
     MembershipsGetByUser(Vec<ServerMembership>),
     MembershipsGetMembersByServer(Vec<ServerMember>),
@@ -1195,7 +1195,7 @@ pub enum FederationWsReply {
     ChannelsUpdate(ServerChannel),
     MessagesUpdate(Message),
     ConnectionState(FederationWsConnectionState),
-    UsersGetByRef(User),
+    UsersGetByRef(UserProfile),
     MembershipsCreate(FullServerMembership),
     MembershipsUpdate(FullServerMembership),
     MembershipsDelete,
@@ -1330,7 +1330,7 @@ impl FederationWsReply {
             Self::ThreadsGetByServer(list) => threads(list),
             Self::ThreadsGetByChannel(page) => threads(&page.threads),
             // Peers answer for their own users only.
-            Self::UsersGetByRef(user) => user.host == *host,
+            Self::UsersGetByRef(profile) => profile.user.host == *host,
             // Peers answer for their own users and channels.
             Self::PresenceTypingGet(TypingSnapshot { users, channels }) => {
                 users.iter().all(|typing| typing.user_ref.host == *host)
@@ -1786,6 +1786,13 @@ mod tests {
             created_at: OffsetDateTime::UNIX_EPOCH,
             updated_at: OffsetDateTime::UNIX_EPOCH,
             synced_at: None,
+        }
+    }
+
+    fn profile(host: &Host) -> UserProfile {
+        UserProfile {
+            user: user(host),
+            bio: None,
         }
     }
 
@@ -2422,8 +2429,8 @@ mod tests {
             !FederationWsReply::MembershipsCreate(membership(&b, &a))
                 .is_owned_by(&a)
         );
-        assert!(FederationWsReply::UsersGetByRef(user(&a)).is_owned_by(&a));
-        assert!(!FederationWsReply::UsersGetByRef(user(&b)).is_owned_by(&a));
+        assert!(FederationWsReply::UsersGetByRef(profile(&a)).is_owned_by(&a));
+        assert!(!FederationWsReply::UsersGetByRef(profile(&b)).is_owned_by(&a));
         assert!(
             FederationWsReply::ReadPositionsLocate(read_position(&a))
                 .is_owned_by(&a)

@@ -10,7 +10,7 @@ use runelink_types::{
     channel::TextChannelOwner,
     host::Host,
     server::{ServerMove, ServerRef},
-    user::{NewUser, User, UserAccount, UserRef, UserUpdate},
+    user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
 use tokio::sync::mpsc;
@@ -69,6 +69,7 @@ pub(super) enum UserOp {
 pub(super) enum UserOutput {
     User(User),
     ServerOrder(Vec<ServerRef>),
+    Profile(UserProfile),
     Done,
 }
 
@@ -187,8 +188,11 @@ async fn execute(
             .await?
             .into_iter()
             .collect::<BTreeSet<_>>();
-            let user =
+            let profile =
                 queries::users::update(&ctx.db_pool, user_ref, update).await?;
+            // Without the bio, which is asked for where it is shown. The newer
+            // `updated_at` tells those showing it that it may have changed.
+            let user = &profile.user;
             let _ = ctx
                 .client_ws_manager
                 .broadcast_update(ClientWsUpdate::UserUpserted(user.clone()))
@@ -200,7 +204,7 @@ async fn execute(
                     FederationWsUpdate::RemoteUserUpserted(user.clone()),
                 )
                 .await;
-            Ok(UserOutput::User(user))
+            Ok(UserOutput::Profile(profile))
         }
 
         UserOp::UpsertRemote(user) => {

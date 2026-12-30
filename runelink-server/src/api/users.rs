@@ -52,8 +52,8 @@ pub async fn get_by_ref(
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /users/{host}/{name}");
     let user_ref = UserRef::new(name, host);
-    let user = ops::users::get_by_ref(&state, user_ref).await?;
-    Ok((StatusCode::OK, Json(user)))
+    let profile = ops::users::get_profile(&state, user_ref).await?;
+    Ok((StatusCode::OK, Json(profile)))
 }
 
 /// PATCH /users/{host}/{name}
