@@ -22,6 +22,11 @@ pub async fn insert(
     conn: &mut PgConnection,
     new_user: &NewUser,
 ) -> ApiResult<User> {
+    let display_name = new_user
+        .display_name
+        .as_deref()
+        .map(normalize_display_name)
+        .transpose()?;
     lock_user_name(conn, &new_user.name, &new_user.host).await?;
     let recently_deleted = sqlx::query_scalar!(
         r#"
@@ -45,8 +50,8 @@ pub async fn insert(
     let user = sqlx::query_as!(
         User,
         r#"
-        INSERT INTO users (name, host, role)
-        VALUES ($1, $2, $3)
+        INSERT INTO users (name, host, display_name, role)
+        VALUES ($1, $2, $3, $4)
         RETURNING
             name,
             host AS "host: Host",
@@ -58,6 +63,7 @@ pub async fn insert(
         "#,
         new_user.name,
         new_user.host.as_str(),
+        display_name,
         new_user.role as UserRole,
     )
     .fetch_one(conn)

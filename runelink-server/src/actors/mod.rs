@@ -2559,6 +2559,7 @@ mod tests {
                 NewUser {
                     name: bot.name.clone(),
                     host: bot.host.clone(),
+                    display_name: None,
                     role: runelink_types::user::UserRole::User,
                 },
                 Some(FirstLogin::Manager {
@@ -2647,6 +2648,7 @@ mod tests {
                 NewUser {
                     name: f.user_ref.name.clone(),
                     host: f.user_ref.host.clone(),
+                    display_name: None,
                     role: runelink_types::user::UserRole::User,
                 },
                 None,

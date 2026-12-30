@@ -117,6 +117,7 @@ pub async fn create_linked_account(
     let new_user = NewUser {
         name,
         host: state.config.public_host().clone(),
+        display_name: new_account.display_name,
         role: UserRole::User,
     };
     state

@@ -86,6 +86,8 @@ impl std::fmt::Debug for NewPassword {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewLinkedAccount {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Starts a session as one of the user's linked accounts.

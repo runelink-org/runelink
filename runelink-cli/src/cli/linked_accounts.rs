@@ -24,6 +24,9 @@ pub struct LinkedAccountCreateArgs {
     /// The username of the new account
     #[clap(long)]
     pub name: Option<String>,
+    /// The new account's display name, shown instead of its username
+    #[clap(long)]
+    pub display_name: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -94,10 +97,16 @@ pub async fn handle_linked_account_commands(
                 &access_token,
                 &NewLinkedAccount {
                     name: user_ref.name.clone(),
+                    display_name: args.display_name.clone(),
                 },
             )
             .await?;
-            ctx.output(&user, || println!("Created linked account: {user}"))?;
+            ctx.output(&user, || {
+                println!(
+                    "Created linked account: {}",
+                    ctx.user_names().full(&user)
+                )
+            })?;
         }
 
         LinkedAccountCommands::Login(args) => {

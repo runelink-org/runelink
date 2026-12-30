@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO users (name, host, role)\n        VALUES ($1, $2, $3)\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
+  "query": "\n        INSERT INTO users (name, host, display_name, role)\n        VALUES ($1, $2, $3, $4)\n        RETURNING\n            name,\n            host AS \"host: Host\",\n            display_name,\n            role AS \"role: UserRole\",\n            created_at,\n            updated_at,\n            synced_at;\n        ",
   "describe": {
     "columns": [
       {
@@ -95,6 +95,7 @@
       "Left": [
         "Text",
         "Text",
+        "Text",
         {
           "Custom": {
             "name": "user_role",
@@ -118,5 +119,5 @@
       true
     ]
   },
-  "hash": "75eb09894155bee3d301550f253fd5b74c201af0e32a80eab47da4475de36b77"
+  "hash": "7b5fe1f36ed242a651d9d888acc50de4190c39031ce7d0b133864168701132f7"
 }

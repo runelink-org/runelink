@@ -33,6 +33,7 @@ impl Tool for ListLinkedAccounts {
 pub struct CreateLinkedAccount {
     /// Without a host.
     name: String,
+    display_name: Option<String>,
 }
 
 impl Tool for CreateLinkedAccount {
@@ -45,7 +46,10 @@ impl Tool for CreateLinkedAccount {
             &session.client,
             &session.api_url,
             &session.access_token,
-            &NewLinkedAccount { name: self.name },
+            &NewLinkedAccount {
+                name: self.name,
+                display_name: self.display_name,
+            },
         )
         .await?;
         Ok(user.into())
