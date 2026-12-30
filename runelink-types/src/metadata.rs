@@ -1,6 +1,8 @@
+use serde_json::Value;
+
 /// Application-defined JSON object. Core does not interpret its keys or merge
 /// channel metadata into messages.
-pub type Metadata = serde_json::Map<String, serde_json::Value>;
+pub type Metadata = serde_json::Map<String, Value>;
 
 /// Maximum encoded size of a metadata object, in bytes.
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -15,7 +17,23 @@ pub fn validate_metadata(metadata: &Metadata) -> Result<(), String> {
             "Metadata must be at most {MAX_METADATA_BYTES} bytes"
         ));
     }
+    // Which PostgreSQL can't store
+    if metadata.iter().any(|(key, value)| has_null(key, value)) {
+        return Err("Metadata cannot contain null characters".into());
+    }
     Ok(())
+}
+
+fn has_null(key: &str, value: &Value) -> bool {
+    key.contains('\0')
+        || match value {
+            Value::String(text) => text.contains('\0'),
+            Value::Array(items) => items.iter().any(|item| has_null("", item)),
+            Value::Object(fields) => {
+                fields.iter().any(|(key, value)| has_null(key, value))
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
 }
 
 #[cfg(test)]
@@ -25,7 +43,7 @@ mod tests {
         channel::{NewServerChannel, ServerChannelUpdate},
         message::{MessageUpdate, NewMessage},
     };
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     #[test]
     fn creation_normalizes_null_and_missing_to_omission() {
@@ -90,5 +108,23 @@ mod tests {
         metadata.insert("value".into(), json!("x".repeat(MAX_METADATA_BYTES)));
         assert!(validate_metadata(&metadata).is_err());
         assert!(validate_metadata(&Metadata::new()).is_ok());
+    }
+
+    #[test]
+    fn metadata_has_no_null_characters() {
+        for (value, is_valid) in [
+            (json!({"a": "\0"}), false),
+            (json!({"\0": 1}), false),
+            (json!({"a": [{"\0": 1}]}), false),
+            (json!({"a": [["\0"]]}), false),
+            (json!({"a": "\\u0000"}), true),
+        ] {
+            let metadata = value.as_object().unwrap();
+            assert_eq!(
+                validate_metadata(metadata).is_ok(),
+                is_valid,
+                "{value}"
+            );
+        }
     }
 }

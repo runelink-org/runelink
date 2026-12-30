@@ -66,6 +66,7 @@ pub async fn create(
             created,
             Err(ApiError::Forbidden(_)
                 | ApiError::BadRequest(_)
+                | ApiError::InvalidField { .. }
                 | ApiError::NotFound)
         ) {
             queries::memberships::delete_pending_join(

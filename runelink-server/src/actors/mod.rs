@@ -2461,6 +2461,7 @@ mod tests {
         let [a, b, c] = &guests;
         refused(join(a, None).await);
         refused(join(a, Some("wrong")).await);
+        refused(join(a, Some("\0")).await);
 
         // For one user, once.
         let for_a = invite(NewServerInvite {
