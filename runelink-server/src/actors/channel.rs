@@ -7,14 +7,13 @@ use runelink_types::{
     host::Host,
     message::{Message, MessageContent, MessageId, MessageUpdate, NewMessage},
 };
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, RwLockReadGuard, RwLockWriteGuard, mpsc};
 
 use super::{
     ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
-    SharedState, Update, begin_checked, check_auth, message_upserted,
-    thread_upserted,
+    SharedState, Update, check_auth, message_upserted, thread_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -151,43 +150,41 @@ async fn execute(
 ) -> ApiResult<(Message, Vec<Update>)> {
     let host = ctx.config.public_host();
     let is_forum = state.forum_text_channels.contains(&text_channel_id);
-    let reopens = matches!(op, ChannelOp::Create(_))
-        && state.archived_text_channels.contains(&text_channel_id);
-    // The most common operation, with a single write, needs no transaction
-    if matches!(op, ChannelOp::Create(_)) && !reopens {
-        let mut conn = ctx.db_pool.acquire().await?;
-        check_auth(ctx, owner, state, &auth, &mut conn).await?;
-        if is_forum {
+    let creates = matches!(op, ChannelOp::Create(_));
+    let reopens =
+        creates && state.archived_text_channels.contains(&text_channel_id);
+    let mut conn = ctx.db_pool.acquire().await?;
+    check_auth(ctx, owner, state, &auth, &mut conn).await?;
+    if is_forum {
+        if creates {
             return Err(ApiError::BadRequest(
                 "Messages can't be sent in a forum, so start a post instead"
                     .into(),
             ));
         }
-        let now = clock.next(&mut conn, text_channel_id).await?;
-        let message = apply(&mut conn, host, text_channel_id, op, now).await?;
-        let update = message_upserted(owner, message.clone());
-        return Ok((message, vec![update]));
-    }
-    let mut tx = begin_checked(ctx, owner, state, &auth).await?;
-    let mut updates = Vec::new();
-    // A new message reopens its archived thread, which clients hear about
-    // first.
-    if reopens
-        && let Some(thread_id) =
-            queries::threads::reopen(&mut *tx, text_channel_id).await?
-    {
-        let thread =
-            queries::threads::get_by_id(&mut *tx, host, thread_id).await?;
-        updates.push(thread_upserted(thread));
-    }
-    // The server actor also writes the messages of forums
-    if is_forum {
+        // The server actor also writes the messages of forums
         clock.last = None;
     }
-    let now = clock.next(&mut tx, text_channel_id).await?;
+    let now = clock.next(&mut conn, text_channel_id).await?;
     let is_delete = matches!(op, ChannelOp::Delete(_));
-    let mut message = apply(&mut tx, host, text_channel_id, op, now).await?;
-    tx.commit().await?;
+    let mut updates = Vec::new();
+    let mut message = if reopens {
+        let mut tx = conn.begin().await?;
+        // Clients hear first that the message reopened its archived thread.
+        if let Some(thread_id) =
+            queries::threads::reopen(&mut *tx, text_channel_id).await?
+        {
+            let thread =
+                queries::threads::get_by_id(&mut *tx, host, thread_id).await?;
+            updates.push(thread_upserted(thread));
+        }
+        let message = apply(&mut tx, host, text_channel_id, op, now).await?;
+        tx.commit().await?;
+        message
+    } else {
+        // A single write, which needs no transaction
+        apply(&mut conn, host, text_channel_id, op, now).await?
+    };
     // Deleting again keeps the first deletion, which clients have, so they
     // don't count it twice
     let changed = !is_delete
@@ -200,9 +197,10 @@ async fn execute(
     }
     // Authors can delete their messages after leaving, but must not see what
     // others wrote since
-    if !auth
-        .user_ref()
-        .is_some_and(|user| state.members.contains_key(user))
+    if !creates
+        && !auth
+            .user_ref()
+            .is_some_and(|user| state.members.contains_key(user))
     {
         message.reply_preview = None;
     }

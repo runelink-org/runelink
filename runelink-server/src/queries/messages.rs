@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    db::DbPool,
+    db::{self, DbPool},
     error::{ApiError, ApiResult},
 };
 
@@ -468,23 +468,28 @@ pub async fn delete(
     message_id: MessageId,
     now: OffsetDateTime,
 ) -> ApiResult<Message> {
-    sqlx::query!(
+    let deleted = query_messages!(
         r#"
-        UPDATE messages
-        SET body = NULL, metadata = NULL, deleted_at = $3, updated_at = $3
-        WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL;
+        WITH deleted AS (
+            UPDATE messages
+            SET body = NULL, metadata = NULL, deleted_at = $3, updated_at = $3
+            WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL
+            RETURNING *
+        )
         "#,
+        "deleted",
+        "",
         message_id.as_uuid(),
         text_channel_id.as_uuid(),
         now,
     )
-    .execute(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    let message = get_by_id(conn, host, message_id).await?;
-    if message.text_channel_id != text_channel_id {
-        return Err(ApiError::NotFound);
+    match deleted {
+        Some(row) => row,
+        None => get_in(conn, text_channel_id, message_id).await?,
     }
-    Ok(message)
+    .into_message(host)
 }
 
 /// Edit a message. `now` is the edit time, chosen by the caller.
@@ -507,15 +512,42 @@ pub async fn update(
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
-    let mut row = query_messages!(
-        "",
-        "messages",
-        "WHERE m.id = $1 AND m.text_channel_id = $2;",
-        message_id.as_uuid(),
-        text_channel_id.as_uuid(),
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    let edited = if !db::is_storable(update.expected_updated_at) {
+        None
+    } else {
+        query_messages!(
+            r#"
+        WITH edited AS (
+            UPDATE messages
+            SET body = COALESCE($4, body),
+                metadata = CASE WHEN $5 THEN $6 ELSE metadata END,
+                edited_at = $7, updated_at = $7
+            WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL
+                AND updated_at = $3
+                AND (
+                    body <> $4
+                    OR ($5 AND metadata IS DISTINCT FROM $6)
+                )
+            RETURNING *
+        )
+        "#,
+            "edited",
+            "",
+            message_id.as_uuid(),
+            text_channel_id.as_uuid(),
+            update.expected_updated_at,
+            update.body,
+            update.metadata.is_some(),
+            update.metadata.as_ref().and_then(Option::as_ref).map(Json) as _,
+            now,
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+    };
+    if let Some(row) = edited {
+        return row.into_message(host);
+    }
+    let row = get_in(conn, text_channel_id, message_id).await?;
     if row.deleted_at.is_some() {
         return Err(ApiError::Conflict("Message was deleted".into()));
     }
@@ -524,32 +556,26 @@ pub async fn update(
             "Message changed. Reload it before saving.".into(),
         ));
     }
-    let body = update.body.as_ref().or(row.body.as_ref());
-    let metadata = update
-        .metadata
-        .as_ref()
-        .map(|value| value.clone().map(serde_json::Value::Object))
-        .unwrap_or_else(|| row.metadata.clone());
-    if body != row.body.as_ref() || metadata != row.metadata {
-        sqlx::query(
-            r#"
-            UPDATE messages
-            SET body = $2, metadata = $3, edited_at = $4, updated_at = $4
-            WHERE id = $1
-        "#,
-        )
-        .bind(message_id)
-        .bind(body)
-        .bind(&metadata)
-        .bind(now)
-        .execute(&mut *conn)
-        .await?;
-        row.body = body.cloned();
-        row.metadata = metadata;
-        row.updated_at = now;
-        row.edited_at = Some(now);
-    }
+    // The edit changes nothing
     row.into_message(host)
+}
+
+/// A message, if it is in the text channel.
+async fn get_in(
+    conn: &mut PgConnection,
+    text_channel_id: TextChannelId,
+    message_id: MessageId,
+) -> ApiResult<DbMessage> {
+    let row = query_messages!(
+        "",
+        "messages",
+        "WHERE m.id = $1 AND m.text_channel_id = $2;",
+        message_id.as_uuid(),
+        text_channel_id.as_uuid(),
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(row)
 }
 
 #[cfg(test)]
