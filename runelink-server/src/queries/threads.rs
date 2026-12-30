@@ -34,6 +34,7 @@ struct ThreadRow {
     archived_at: Option<OffsetDateTime>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    latest_message_at: Option<OffsetDateTime>,
     creator: Option<Json<User>>,
     starter_author: Option<Json<User>>,
     starter_profile: Option<Json<Profile>>,
@@ -112,6 +113,7 @@ macro_rules! query_threads {
                 t.archived_at,
                 t.created_at AS "created_at!",
                 t.updated_at AS "updated_at!",
+                t.latest_message_at,
                 to_jsonb(c) - 'bio' AS "creator: Json<User>",
                 to_jsonb(sa) - 'bio' AS "starter_author: Json<User>",
                 to_jsonb(sp) - 'bio' AS "starter_profile: Json<Profile>",
@@ -341,66 +343,75 @@ pub async fn list_page(
     // One more than the limit tells whether another page follows
     let mut rows = query_threads!(
         r#"
-        CROSS JOIN LATERAL (
-            SELECT CASE WHEN $2 THEN t.created_at
-                ELSE COALESCE(latest.created_at, t.created_at)
-            END AS time, t.id IN (SELECT UNNEST($13::UUID[])) AS is_unread
-        ) sort
-        LEFT JOIN profiles cp
-            ON cp.server_id = t.server_id
-                AND cp.user_name = t.creator_name
-                AND cp.user_host = t.creator_host
-        CROSS JOIN LATERAL (
-            -- A thread can start from someone else's message
-            SELECT COALESCE(
-                CASE WHEN (s.author_name, s.author_host)
-                    IS NOT DISTINCT FROM (t.creator_name, t.creator_host)
-                    THEN sp.display_name
-                END,
-                cp.display_name,
-                c.display_name
-            ) AS name
-        ) shown
-        WHERE t.parent_channel_id = $1
-            AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)
-            AND (
-                $5::BOOL IS NULL
-                OR (t.text_channel_id IN (SELECT UNNEST($6::UUID[]))) = $5
-            )
-            AND (
-                $7::TEXT IS NULL
-                OR ($11 AND lower($7) IN (
-                    lower(shown.name),
-                    t.creator_name,
-                    '@' || t.creator_host,
-                    t.creator_name || '@' || t.creator_host
-                ))
-                OR (NOT $11 AND (
-                    strpos(lower(shown.name), lower($7)) > 0
-                    OR strpos(
-                        CASE WHEN strpos($7, '@') > 0
-                            THEN t.creator_name || '@' || t.creator_host
-                            ELSE t.creator_name
-                        END,
-                        lower($7)
-                    ) > 0
-                ))
-            )
-            AND ($12::TEXT IS NULL OR strpos(lower(t.title), lower($12)) > 0)
-            AND (
-                $8::TIMESTAMPTZ IS NULL
-                OR sort.is_unread < $14
-                OR (sort.is_unread = $14 AND (
-                    ($3 AND (sort.time, t.id) < ($8, $9))
-                    OR (NOT $3 AND (sort.time, t.id) > ($8, $9))
-                ))
-            )
-        ORDER BY
-            sort.is_unread DESC,
-            CASE WHEN $3 THEN sort.time END DESC,
-            CASE WHEN $3 THEN t.id END DESC,
-            sort.time ASC, t.id ASC
-        LIMIT $10
+        JOIN UNNEST(ARRAY(
+            SELECT t.id
+            FROM server_threads t
+            LEFT JOIN users c
+                ON c.name = t.creator_name AND c.host = t.creator_host
+            LEFT JOIN messages s ON s.id = t.starter_message_id
+            LEFT JOIN profiles sp ON sp.id = s.profile_id
+            LEFT JOIN profiles cp
+                ON cp.server_id = t.server_id
+                    AND cp.user_name = t.creator_name
+                    AND cp.user_host = t.creator_host
+            CROSS JOIN LATERAL (
+                -- A thread can start from someone else's message
+                SELECT COALESCE(
+                    CASE WHEN (s.author_name, s.author_host)
+                        IS NOT DISTINCT FROM (t.creator_name, t.creator_host)
+                        THEN sp.display_name
+                    END,
+                    cp.display_name,
+                    c.display_name
+                ) AS name
+            ) shown
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN $2 THEN t.created_at
+                    ELSE COALESCE(t.latest_message_at, t.created_at)
+                END AS time, t.id IN (SELECT UNNEST($13::UUID[])) AS is_unread
+            ) sort
+            WHERE t.parent_channel_id = $1
+                AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)
+                AND (
+                    $5::BOOL IS NULL
+                    OR (t.text_channel_id IN (SELECT UNNEST($6::UUID[]))) = $5
+                )
+                AND (
+                    $7::TEXT IS NULL
+                    OR ($11 AND lower($7) IN (
+                        lower(shown.name),
+                        t.creator_name,
+                        '@' || t.creator_host,
+                        t.creator_name || '@' || t.creator_host
+                    ))
+                    OR (NOT $11 AND (
+                        strpos(lower(shown.name), lower($7)) > 0
+                        OR strpos(
+                            CASE WHEN strpos($7, '@') > 0
+                                THEN t.creator_name || '@' || t.creator_host
+                                ELSE t.creator_name
+                            END,
+                            lower($7)
+                        ) > 0
+                    ))
+                )
+                AND ($12::TEXT IS NULL OR strpos(lower(t.title), lower($12)) > 0)
+                AND (
+                    $8::TIMESTAMPTZ IS NULL
+                    OR sort.is_unread < $14
+                    OR (sort.is_unread = $14 AND (
+                        ($3 AND (sort.time, t.id) < ($8, $9))
+                        OR (NOT $3 AND (sort.time, t.id) > ($8, $9))
+                    ))
+                )
+            ORDER BY
+                sort.is_unread DESC,
+                CASE WHEN $3 THEN sort.time END DESC,
+                CASE WHEN $3 THEN t.id END DESC,
+                sort.time ASC, t.id ASC
+            LIMIT $10
+        )) WITH ORDINALITY AS page (id, position) ON page.id = t.id
+        ORDER BY page.position
         "#,
         channel_id.as_uuid(),
         query.sort == ServerThreadSort::Created,
@@ -421,22 +432,23 @@ pub async fn list_page(
     .await?;
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
+    let next =
+        rows.last()
+            .filter(|_| has_more)
+            .map(|row| ServerThreadPageCursor {
+                after_time: match query.sort {
+                    ServerThreadSort::Created => row.created_at,
+                    ServerThreadSort::LatestActivity => {
+                        row.latest_message_at.unwrap_or(row.created_at)
+                    }
+                },
+                after_id: row.id.into(),
+                after_unread: unread_ids.contains(&row.id),
+            });
     let threads = rows
         .into_iter()
         .map(|row| row.into_thread(host))
         .collect::<ApiResult<Vec<_>>>()?;
-    let next = threads.last().filter(|_| has_more).map(|thread| {
-        ServerThreadPageCursor {
-            after_time: match query.sort {
-                ServerThreadSort::Created => thread.created_at,
-                ServerThreadSort::LatestActivity => thread
-                    .latest_message
-                    .map_or(thread.created_at, |message| message.created_at),
-            },
-            after_id: thread.id,
-            after_unread: unread_ids.contains(&thread.id.as_uuid()),
-        }
-    });
     Ok(ServerThreadPage { threads, next })
 }
 
@@ -732,8 +744,9 @@ mod tests {
     use sqlx::PgPool;
 
     use super::*;
-    use crate::queries::read_positions::{
-        PositionScope, get_by_user, get_summaries,
+    use crate::queries::{
+        messages,
+        read_positions::{PositionScope, get_by_user, get_summaries},
     };
 
     // Use one connection and roll back every test mutation, as the message
@@ -757,19 +770,36 @@ mod tests {
         author: &UserRef,
         deleted: bool,
     ) -> Uuid {
-        sqlx::query_scalar(
-            "INSERT INTO messages (text_channel_id, author_name, author_host, body, deleted_at, created_at)
-            VALUES ($1, $2, $3, CASE WHEN $4 THEN NULL ELSE 'text' END,
-                CASE WHEN $4 THEN NOW() END, clock_timestamp())
-            RETURNING id",
+        let message = messages::insert(
+            &mut pool.acquire().await.unwrap(),
+            &author.host,
+            MessageId::new(),
+            text_channel.into(),
+            &NewMessage {
+                author: author.clone(),
+                body: "text".into(),
+                reply_to: None,
+                metadata: None,
+                idempotency_key: None,
+                attachments: Vec::new(),
+                profile_id: None,
+                displayed_created_at: None,
+            },
+            crate::db::now(),
         )
-        .bind(text_channel)
-        .bind(&author.name)
-        .bind(author.host.as_str())
-        .bind(deleted)
-        .fetch_one(pool)
         .await
-        .unwrap()
+        .unwrap();
+        if deleted {
+            sqlx::query(
+                "UPDATE messages SET body = NULL, deleted_at = now()
+                WHERE id = $1",
+            )
+            .bind(message.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        message.id.as_uuid()
     }
 
     #[tokio::test]
@@ -1053,8 +1083,8 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        // Created a, b, c in order, with a reply in a, the latest activity,
-        // and b closed
+        // Created a, b, c in order, with a deleted reply in a, still the
+        // latest activity, and b closed
         let mut threads = Vec::new();
         for (title, creator) in [("a", &ana), ("b", &bo), ("c", &ana)] {
             let mut conn = pool.acquire().await.unwrap();
@@ -1082,7 +1112,7 @@ mod tests {
                 .unwrap();
             threads.push((id, text_channel_id));
         }
-        message(&pool, threads[0].1.as_uuid(), &ana, false).await;
+        message(&pool, threads[0].1.as_uuid(), &ana, true).await;
         sqlx::query(
             "UPDATE server_threads SET archived_at = now() WHERE id = $1",
         )
@@ -1122,26 +1152,30 @@ mod tests {
         );
         // Pages of one continue in order, ascending too, and the last has no
         // next cursor.
-        let mut query = ServerThreadPageQuery {
-            direction: SortDirection::Ascending,
-            ..created.clone()
-        };
-        let mut paged = Vec::new();
-        loop {
-            let page =
-                list_page(&pool, host, parent.into(), &query, &[], &[], 1)
-                    .await
-                    .unwrap();
-            paged.extend(page.threads.into_iter().map(|thread| thread.title));
-            match page.next {
-                Some(cursor) => query = query.after(cursor),
-                None => break,
+        for (sort, expected) in [
+            (ServerThreadSort::Created, ["a", "b", "c"]),
+            (ServerThreadSort::LatestActivity, ["b", "c", "a"]),
+        ] {
+            let mut query = ServerThreadPageQuery {
+                sort,
+                direction: SortDirection::Ascending,
+                ..Default::default()
+            };
+            let mut paged = Vec::new();
+            loop {
+                let page =
+                    list_page(&pool, host, parent.into(), &query, &[], &[], 1)
+                        .await
+                        .unwrap();
+                paged
+                    .extend(page.threads.into_iter().map(|t| t.title.unwrap()));
+                match page.next {
+                    Some(cursor) => query = query.after(cursor),
+                    None => break,
+                }
             }
+            assert_eq!(paged, expected);
         }
-        assert_eq!(
-            paged,
-            [Some("a".into()), Some("b".into()), Some("c".into())]
-        );
         assert_eq!(
             titles(
                 ServerThreadPageQuery {

@@ -1,0 +1,249 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                t.id AS \"id!\",\n                t.server_id AS \"server_id!\",\n                t.parent_channel_id AS \"parent_channel_id!\",\n                t.text_channel_id AS \"text_channel_id!\",\n                t.starter_message_id,\n                t.title,\n                t.metadata,\n                t.archived_at,\n                t.created_at AS \"created_at!\",\n                t.updated_at AS \"updated_at!\",\n                t.latest_message_at,\n                to_jsonb(c) - 'bio' AS \"creator: Json<User>\",\n                to_jsonb(sa) - 'bio' AS \"starter_author: Json<User>\",\n                to_jsonb(sp) - 'bio' AS \"starter_profile: Json<Profile>\",\n                s.created_at AS \"starter_created_at?\",\n                s.body AS \"starter_body?\",\n                s.deleted_at AS \"starter_deleted_at?\",\n                (\n                    SELECT count(*)\n                    FROM messages m\n                    WHERE m.text_channel_id = t.text_channel_id\n                        AND m.deleted_at IS NULL\n                ) AS \"message_count!\",\n                latest.id AS \"latest_message_id?\",\n                latest.created_at AS \"latest_message_created_at?\"\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN users sa\n                ON sa.name = s.author_name AND sa.host = s.author_host\n            LEFT JOIN profiles sp ON sp.id = s.profile_id\n            LEFT JOIN LATERAL (\n                SELECT id, created_at\n                FROM messages\n                WHERE text_channel_id = t.text_channel_id\n                ORDER BY created_at DESC, id DESC\n                LIMIT 1\n            ) latest ON TRUE\n            \n        JOIN UNNEST(ARRAY(\n            SELECT t.id\n            FROM server_threads t\n            LEFT JOIN users c\n                ON c.name = t.creator_name AND c.host = t.creator_host\n            LEFT JOIN messages s ON s.id = t.starter_message_id\n            LEFT JOIN profiles sp ON sp.id = s.profile_id\n            LEFT JOIN profiles cp\n                ON cp.server_id = t.server_id\n                    AND cp.user_name = t.creator_name\n                    AND cp.user_host = t.creator_host\n            CROSS JOIN LATERAL (\n                -- A thread can start from someone else's message\n                SELECT COALESCE(\n                    CASE WHEN (s.author_name, s.author_host)\n                        IS NOT DISTINCT FROM (t.creator_name, t.creator_host)\n                        THEN sp.display_name\n                    END,\n                    cp.display_name,\n                    c.display_name\n                ) AS name\n            ) shown\n            CROSS JOIN LATERAL (\n                SELECT CASE WHEN $2 THEN t.created_at\n                    ELSE COALESCE(t.latest_message_at, t.created_at)\n                END AS time, t.id IN (SELECT UNNEST($13::UUID[])) AS is_unread\n            ) sort\n            WHERE t.parent_channel_id = $1\n                AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)\n                AND (\n                    $5::BOOL IS NULL\n                    OR (t.text_channel_id IN (SELECT UNNEST($6::UUID[]))) = $5\n                )\n                AND (\n                    $7::TEXT IS NULL\n                    OR ($11 AND lower($7) IN (\n                        lower(shown.name),\n                        t.creator_name,\n                        '@' || t.creator_host,\n                        t.creator_name || '@' || t.creator_host\n                    ))\n                    OR (NOT $11 AND (\n                        strpos(lower(shown.name), lower($7)) > 0\n                        OR strpos(\n                            CASE WHEN strpos($7, '@') > 0\n                                THEN t.creator_name || '@' || t.creator_host\n                                ELSE t.creator_name\n                            END,\n                            lower($7)\n                        ) > 0\n                    ))\n                )\n                AND ($12::TEXT IS NULL OR strpos(lower(t.title), lower($12)) > 0)\n                AND (\n                    $8::TIMESTAMPTZ IS NULL\n                    OR sort.is_unread < $14\n                    OR (sort.is_unread = $14 AND (\n                        ($3 AND (sort.time, t.id) < ($8, $9))\n                        OR (NOT $3 AND (sort.time, t.id) > ($8, $9))\n                    ))\n                )\n            ORDER BY\n                sort.is_unread DESC,\n                CASE WHEN $3 THEN sort.time END DESC,\n                CASE WHEN $3 THEN t.id END DESC,\n                sort.time ASC, t.id ASC\n            LIMIT $10\n        )) WITH ORDINALITY AS page (id, position) ON page.id = t.id\n        ORDER BY page.position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "server_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "parent_channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "parent_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "text_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "starter_message_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "starter_message_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "archived_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "archived_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "updated_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "latest_message_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "latest_message_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "creator: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "starter_author: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "starter_profile: Json<Profile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "starter_created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "starter_body?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "starter_deleted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "message_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "latest_message_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "latest_message_created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "UuidArray",
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Int8",
+        "Bool",
+        "Text",
+        "UuidArray",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      false,
+      true,
+      true,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "d436d5a248fd74163e144c92fce96aded80b6f0c05f9b168a0314b1369d27b26"
+}

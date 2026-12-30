@@ -224,6 +224,12 @@ pub async fn insert(
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING *
+        ), activity AS (
+            -- Every insert of messages must do this too, in the same
+            -- statement, so that it locks the thread before the text channel,
+            -- as deleting the thread does
+            UPDATE server_threads t SET latest_message_at = i.created_at
+            FROM inserted i WHERE t.text_channel_id = i.text_channel_id
         )
         "#,
         "inserted",
