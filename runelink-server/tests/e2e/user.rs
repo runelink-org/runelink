@@ -93,6 +93,14 @@ impl TestUser {
         .await
     }
 
+    /// Logs in again for an access token, which HTTP requests need.
+    pub async fn access_token(&self) -> String {
+        match self.log_in(PASSWORD).await {
+            Ok(ClientWsReply::AuthToken(token)) => token.access_token,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+
     pub async fn request(
         &self,
         request: ClientWsRequest,

@@ -12,12 +12,18 @@ mod state_sync;
 use std::time::Duration;
 
 use ::time::OffsetDateTime;
-use runelink_client::ws::{Error, HostError, HostErrorKind, Status};
+use reqwest::StatusCode;
+use runelink_client::{
+    error::Error as HttpError,
+    requests,
+    ws::{Error, HostError, HostErrorKind, Status},
+};
 use runelink_types::{
     ClientWsConnectionState, ClientWsReply, ClientWsRequest, MessageId,
-    NewDmChannel, NewServer, NewServerThread, ServerId, ServerRef,
-    ServerUpdate, ServerVisibility, server::ServerMove,
+    MessageRef, NewDmChannel, NewServer, NewServerMembership, NewServerThread,
+    ServerId, ServerRef, ServerUpdate, ServerVisibility, server::ServerMove,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Connection;
 use tokio::{net::TcpListener, time};
@@ -392,6 +398,17 @@ async fn errors_say_what_went_wrong_across_hosts() {
         host: host.host.clone(),
     };
     assert_eq!(error.kind, unreachable);
+
+    // HTTP replies say the same
+    let result = requests::servers::fetch_by_id(
+        &reqwest::Client::builder().no_proxy().build().unwrap(),
+        &peer.host.api_url(false),
+        &bob.access_token().await,
+        &public,
+    )
+    .await;
+    let (status, error) = http_refusal(result.map(drop));
+    assert_eq!((status, error.kind), (StatusCode::BAD_GATEWAY, unreachable));
 }
 
 /// The requests about a resource that not everyone may see.
@@ -459,6 +476,7 @@ fn resource_request(
         "new_membership": {
             "user_ref": user_ref,
             "server_ref": refs["server_ref"],
+            "invite_code": "guess",
             "dm_channel_ref": refs["dm_channel_ref"],
             "role": "member",
         },
@@ -495,6 +513,57 @@ fn resource_request(
 async fn refusal(user: &TestUser, request: ClientWsRequest) -> HostError {
     match user.request(request).await {
         Err(Error::Host(error)) => error,
+        result => panic!("expected a host error: {result:?}"),
+    }
+}
+
+/// The errors of some of the same requests over HTTP, with their statuses.
+async fn http_refusals(
+    user: &TestUser,
+    access_token: &str,
+    refs: &Value,
+) -> [(StatusCode, HostError); 3] {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = user.user_ref.host.api_url(false);
+    let server_ref = ServerRef::deserialize(&refs["server_ref"]).unwrap();
+    let message_ref = MessageRef::deserialize(&refs["message_ref"]).unwrap();
+    let new_membership = NewServerMembership {
+        user_ref: user.user_ref.clone(),
+        server_ref: server_ref.clone(),
+        invite_code: Some("guess".into()),
+    };
+    [
+        requests::servers::fetch_by_id(
+            &client,
+            &url,
+            access_token,
+            &server_ref,
+        )
+        .await
+        .map(drop),
+        requests::messages::fetch_by_id(
+            &client,
+            &url,
+            access_token,
+            &message_ref,
+        )
+        .await
+        .map(drop),
+        requests::memberships::create(
+            &client,
+            &url,
+            access_token,
+            &new_membership,
+        )
+        .await
+        .map(drop),
+    ]
+    .map(http_refusal)
+}
+
+fn http_refusal(result: Result<(), HttpError>) -> (StatusCode, HostError) {
+    match result {
+        Err(HttpError::Host { status, error }) => (status, error),
         result => panic!("expected a host error: {result:?}"),
     }
 }
@@ -565,12 +634,38 @@ async fn hidden_resources_look_like_missing_ones() {
     let bob = TestUser::sign_up(&host, "bob").await;
     let carol = TestUser::sign_up(&peer, "carol").await;
     let mut wrong = Vec::new();
-    for (user, expected) in [
-        (&visitor, HostErrorKind::Unauthenticated),
-        (&bob, HostErrorKind::NotFound),
-        (&carol, HostErrorKind::NotFound),
+    let bob_token = bob.access_token().await;
+    let carol_token = carol.access_token().await;
+    for (user, access_token, expected, expected_status) in [
+        (
+            &visitor,
+            "",
+            HostErrorKind::Unauthenticated,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &bob,
+            bob_token.as_str(),
+            HostErrorKind::NotFound,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &carol,
+            carol_token.as_str(),
+            HostErrorKind::NotFound,
+            StatusCode::NOT_FOUND,
+        ),
     ] {
+        let unknown = http_refusals(user, access_token, &missing).await;
         for hidden in &hidden {
+            let refused = http_refusals(user, access_token, hidden).await;
+            assert_eq!(refused, unknown, "{}", user.user_ref);
+            for (status, error) in refused {
+                assert_eq!(
+                    (status, error.kind),
+                    (expected_status, expected.clone())
+                );
+            }
             for name in RESOURCE_REQUESTS {
                 let request = |refs| resource_request(name, refs, user);
                 let hidden = refusal(user, request(hidden)).await;
