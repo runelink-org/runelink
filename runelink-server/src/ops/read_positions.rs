@@ -9,7 +9,7 @@ use futures_util::future::join_all;
 use runelink_types::{
     channel::{ServerChannelId, TextChannelId, TextChannelRef},
     host::Host,
-    message::{Message, MessageRef},
+    message::{Message, MessageId, MessageRef},
     read_position::{
         MessagePosition, OwnedReadPosition, ReadPosition, ReadPositionSummary,
         UNREAD_COUNT_LIMIT,
@@ -226,10 +226,7 @@ async fn backfill_host(
         )
         .await
         {
-            Ok(Some(moved)) => {
-                drop_passed_marks(state, user_ref, &moved.text_channel_ref);
-            }
-            Ok(None) | Err(ApiError::NotFound) => {}
+            Ok(_) | Err(ApiError::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
@@ -479,45 +476,13 @@ async fn upsert(
 ) -> ApiResult<Option<ReadPosition>> {
     let pool = &*state.db_pool;
     let local_host = state.config.public_host();
-    let read_position = &position.read_position;
-    let moved = if read_position.text_channel_ref.host == *local_host {
+    if position.read_position.text_channel_ref.host == *local_host {
         queries::read_positions::upsert_local(pool, user_ref, position, write)
-            .await?
+            .await
     } else {
         queries::read_positions::upsert_remote(pool, user_ref, position, write)
-            .await?
-    };
-    // Joining only starts positions, which have no marks yet
-    if moved.is_some() && write != PositionWrite::Join {
-        drop_passed_marks(state, user_ref, &read_position.text_channel_ref);
+            .await
     }
-    Ok(moved)
-}
-
-/// Drop the marks that a moved position passed, in the background, so that
-/// clients hear about the move as soon as it is written. Reads leave out
-/// passed marks, so failing to drop them only keeps them longer.
-fn drop_passed_marks(
-    state: &AppState,
-    user_ref: &UserRef,
-    text_channel_ref: &TextChannelRef,
-) {
-    let pool = state.db_pool.clone();
-    let local_host = state.config.public_host().clone();
-    let user_ref = user_ref.clone();
-    let text_channel_ref = text_channel_ref.clone();
-    tokio::spawn(async move {
-        if let Err(error) = queries::read_positions::delete_passed_marks(
-            &*pool,
-            &local_host,
-            &user_ref,
-            &text_channel_ref,
-        )
-        .await
-        {
-            log::warn!("Failed to drop passed read marks: {error}");
-        }
-    });
 }
 
 /// A home user's position in the text channel of a located message, with its
@@ -580,78 +545,105 @@ async fn write(
 /// Join the author to the thread of a message they just sent, if it is in one
 /// they aren't in, and with `mark_read`, move their read position to it.
 /// Without `mark_read`, positions in other text channels are left as they
-/// are. A remote message takes another round trip, so moving a position that
-/// exists is done in the background, which may finish after replying, and
-/// never starts one, so that it can't undo a leave meanwhile. Joining is done
-/// before replying. The message was sent either way, so failures are only
-/// logged.
+/// are. The message was sent either way, so failures are only logged. It was
+/// sent to `text_channel_ref`, whatever a peer's message says.
 pub async fn mark_sent(
     state: &AppState,
     session: &Session,
+    text_channel_ref: &TextChannelRef,
     message: &Message,
     mark_read: bool,
 ) {
-    let has_position = match reader(session) {
-        Ok(user_ref) => queries::read_positions::get(
-            &*state.db_pool,
-            state.config.public_host(),
-            user_ref,
-            &message.text_channel_ref(),
-        )
-        .await
-        .is_ok_and(|position| position.is_some()),
-        Err(_) => false,
-    };
-    let in_background =
-        state.config.locality(&message.host).is_remote() && has_position;
-    if in_background && !mark_read {
-        return;
-    }
-    let (state, session) = (state.clone(), session.clone());
-    let message_ref = message.to_ref();
-    let text_channel_ref = message.text_channel_ref();
-    let mark = async move {
-        let result = if in_background {
-            write(&state, &session, &message_ref, PositionWrite::Advance).await
-        } else if mark_read {
-            write(&state, &session, &message_ref, PositionWrite::JoinOrAdvance)
+    let position = ReadPosition::new(
+        text_channel_ref.clone(),
+        Some(MessagePosition {
+            id: message.id,
+            created_at: message.created_at,
+        }),
+    );
+    let result = match state.config.locality(&text_channel_ref.host) {
+        Locality::Local => {
+            mark_local_sent(state, session, &position, mark_read).await
+        }
+        Locality::Remote(_) => {
+            mark_remote_sent(state, session, &position, message.id, mark_read)
                 .await
-        } else {
-            join_sent(&state, &session, &message_ref, &text_channel_ref).await
-        };
-        if let Err(error) = result {
-            log::warn!(
-                "Failed to mark {message_ref} read after sending it: {error}"
-            );
         }
     };
-    if in_background {
-        tokio::spawn(mark);
-    } else {
-        mark.await;
+    if let Err(error) = result {
+        log::warn!(
+            "Failed to mark {} read after sending it: {error}",
+            message.to_ref()
+        );
     }
 }
 
-/// Join the author to the thread of a message they sent, if it is in one.
-/// Joining never moves a position, so only a missing one needs the message
-/// located, which saves a round trip in almost every other text channel.
-async fn join_sent(
+async fn mark_local_sent(
     state: &AppState,
     session: &Session,
-    message_ref: &MessageRef,
-    text_channel_ref: &TextChannelRef,
-) -> ApiResult<Option<ReadPosition>> {
+    position: &ReadPosition,
+    mark_read: bool,
+) -> ApiResult<()> {
+    let user_ref = reader(session)?;
+    let moved = queries::read_positions::upsert_sent(
+        &*state.db_pool,
+        user_ref,
+        position,
+        mark_read,
+    )
+    .await?;
+    if let Some(moved) = moved {
+        notify(state, user_ref, vec![moved]).await;
+    }
+    Ok(())
+}
+
+/// Only a missing position needs the message's host to locate it, which takes
+/// another round trip there.
+async fn mark_remote_sent(
+    state: &AppState,
+    session: &Session,
+    position: &ReadPosition,
+    message_id: MessageId,
+    mark_read: bool,
+) -> ApiResult<()> {
+    let user_ref = reader(session)?;
+    let host = &position.text_channel_ref.host;
+    if mark_read {
+        if !position.message.is_none_or(is_plausible) {
+            return Err(ApiError::Internal(format!(
+                "{host} gave an invalid message time"
+            )));
+        }
+        // Never starts one, so that it can't undo a leave meanwhile
+        let moved = queries::read_positions::advance_remote(
+            &*state.db_pool,
+            user_ref,
+            position,
+        )
+        .await?;
+        if let Some(moved) = moved {
+            notify(state, user_ref, vec![moved]).await;
+            return Ok(());
+        }
+    }
     let current = queries::read_positions::get(
         &*state.db_pool,
         state.config.public_host(),
-        reader(session)?,
-        text_channel_ref,
+        user_ref,
+        &position.text_channel_ref,
     )
     .await?;
-    if current.is_some() {
-        return Ok(current);
+    if current.is_none() {
+        let start = if mark_read {
+            PositionWrite::JoinOrAdvance
+        } else {
+            PositionWrite::Join
+        };
+        let message_ref = MessageRef::new(host.clone(), message_id);
+        write(state, session, &message_ref, start).await?;
     }
-    write(state, session, message_ref, PositionWrite::Join).await
+    Ok(())
 }
 
 /// Store the read positions that a home user starts with in the text
@@ -694,9 +686,6 @@ pub async fn store_seeded(
         );
     }
     tx.commit().await?;
-    for position in &moved {
-        drop_passed_marks(state, user_ref, &position.text_channel_ref);
-    }
     if !moved.is_empty() {
         notify(state, user_ref, moved).await;
     }
@@ -763,17 +752,21 @@ fn check_owned(host: &Host, position: &OwnedReadPosition) -> ApiResult<()> {
     if read_position.text_channel_ref.host != *host
         || !position.is_consistent()
         || !read_position.marks.is_empty()
-        || read_position.message.is_some_and(|message| {
-            !is_storable(message.created_at)
-                || message.created_at
-                    > time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW
-        })
+        || !read_position.message.is_none_or(is_plausible)
     {
         return Err(ApiError::Internal(format!(
             "{host} gave an invalid read position"
         )));
     }
     Ok(())
+}
+
+/// Whether a peer's message has a time that can be stored, and that isn't so
+/// far ahead that later messages could never move a position past it.
+fn is_plausible(message: MessagePosition) -> bool {
+    is_storable(message.created_at)
+        && message.created_at
+            <= time::OffsetDateTime::now_utc() + MAX_CLOCK_SKEW
 }
 
 /// Tell the user's clients that their read positions moved.

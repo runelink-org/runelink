@@ -287,7 +287,8 @@ impl PositionWrite {
 /// Write a home user's read position in a text channel on this host at
 /// `position`, which `locate` or `latest` found here, as `write` allows.
 /// Returns the new position, without marks, or `None` if it didn't change. A
-/// position at no message only starts one.
+/// position at no message only starts one. The marks a move passes are dropped
+/// along with it, except ones added meanwhile, which reads leave out.
 pub async fn upsert_local(
     executor: impl PgExecutor<'_>,
     user_ref: &UserRef,
@@ -298,24 +299,34 @@ pub async fn upsert_local(
     let read_position = &position.read_position;
     let (start, advance) = write.allows(position);
     let (message_id, message_created_at) = message_parts(read_position);
-    let result = if start {
-        sqlx::query!(
+    let moved = if start {
+        sqlx::query_scalar!(
             r#"
-            INSERT INTO read_positions (
-                user_name, user_host, text_channel_id, server_id,
-                dm_channel_id, message_id, message_created_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (user_name, user_host, text_channel_id) DO UPDATE
-                SET message_id = EXCLUDED.message_id,
-                    message_created_at = EXCLUDED.message_created_at
-                WHERE $8 AND EXCLUDED.message_id IS NOT NULL AND (
-                    read_positions.message_id IS NULL
-                    OR (
-                        read_positions.message_created_at,
-                        read_positions.message_id
-                    ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+            WITH moved AS (
+                INSERT INTO read_positions (
+                    user_name, user_host, text_channel_id, server_id,
+                    dm_channel_id, message_id, message_created_at
                 )
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT (user_name, user_host, text_channel_id) DO UPDATE
+                    SET message_id = EXCLUDED.message_id,
+                        message_created_at = EXCLUDED.message_created_at
+                    WHERE $8 AND EXCLUDED.message_id IS NOT NULL AND (
+                        read_positions.message_id IS NULL
+                        OR (
+                            read_positions.message_created_at,
+                            read_positions.message_id
+                        ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                    )
+                RETURNING 1
+            ), passed AS (
+                DELETE FROM read_marks
+                WHERE EXISTS (SELECT FROM moved)
+                    AND user_name = $1 AND user_host = $2
+                    AND text_channel_id = $3
+                    AND (message_created_at, message_id) <= ($7, $6)
+            )
+            SELECT EXISTS (SELECT FROM moved) AS "moved!"
             "#,
             user_ref.name,
             user_ref.host.as_str(),
@@ -326,21 +337,32 @@ pub async fn upsert_local(
             message_created_at,
             advance,
         )
-        .execute(executor)
+        .fetch_one(executor)
         .await
         .map_err(missing_membership)?
     } else if advance && let Some(message) = read_position.message {
         // Only an update, so that a position that was just dropped, such as
         // by leaving a thread, stays dropped.
-        sqlx::query!(
+        sqlx::query_scalar!(
             r#"
-            UPDATE read_positions
-            SET message_id = $4, message_created_at = $5
-            WHERE user_name = $1 AND user_host = $2 AND text_channel_id = $3
-                AND (
-                    message_id IS NULL
-                    OR (message_created_at, message_id) < ($5, $4)
-                )
+            WITH moved AS (
+                UPDATE read_positions
+                SET message_id = $4, message_created_at = $5
+                WHERE user_name = $1 AND user_host = $2
+                    AND text_channel_id = $3
+                    AND (
+                        message_id IS NULL
+                        OR (message_created_at, message_id) < ($5, $4)
+                    )
+                RETURNING 1
+            ), passed AS (
+                DELETE FROM read_marks
+                WHERE EXISTS (SELECT FROM moved)
+                    AND user_name = $1 AND user_host = $2
+                    AND text_channel_id = $3
+                    AND (message_created_at, message_id) <= ($5, $4)
+            )
+            SELECT EXISTS (SELECT FROM moved) AS "moved!"
             "#,
             user_ref.name,
             user_ref.host.as_str(),
@@ -348,12 +370,69 @@ pub async fn upsert_local(
             message.id.as_uuid(),
             message.created_at,
         )
-        .execute(executor)
+        .fetch_one(executor)
         .await?
     } else {
         return Ok(None);
     };
-    Ok((result.rows_affected() > 0).then(|| read_position.clone()))
+    Ok(moved.then(|| read_position.clone()))
+}
+
+/// Move a home user's read position to a message they sent on this host, as
+/// [`upsert_local`] does, starting one if there is none. Without `advance`,
+/// only start one in a thread, which joins it. Saves locating the message.
+pub async fn upsert_sent(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    read_position: &ReadPosition,
+    advance: bool,
+) -> ApiResult<Option<ReadPosition>> {
+    let (message_id, message_created_at) = message_parts(read_position);
+    let moved = sqlx::query_scalar!(
+        r#"
+        WITH moved AS (
+            INSERT INTO read_positions (
+                user_name, user_host, text_channel_id, server_id,
+                dm_channel_id, message_id, message_created_at
+            )
+            SELECT $1, $2, x.id, COALESCE(c.server_id, t.server_id), d.id,
+                $4, $5
+            FROM text_channels x
+            LEFT JOIN server_channels c ON c.text_channel_id = x.id
+            LEFT JOIN server_threads t ON t.text_channel_id = x.id
+            LEFT JOIN dm_channels d ON d.text_channel_id = x.id
+            WHERE x.id = $3 AND ($6 OR t.id IS NOT NULL)
+            ON CONFLICT (user_name, user_host, text_channel_id) DO UPDATE
+                SET message_id = EXCLUDED.message_id,
+                    message_created_at = EXCLUDED.message_created_at
+                WHERE $6 AND (
+                    read_positions.message_id IS NULL
+                    OR (
+                        read_positions.message_created_at,
+                        read_positions.message_id
+                    ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                )
+            RETURNING 1
+        ), passed AS (
+            DELETE FROM read_marks
+            WHERE EXISTS (SELECT FROM moved)
+                AND user_name = $1 AND user_host = $2
+                AND text_channel_id = $3
+                AND (message_created_at, message_id) <= ($5, $4)
+        )
+        SELECT EXISTS (SELECT FROM moved) AS "moved!"
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        read_position.text_channel_ref.id.as_uuid(),
+        message_id,
+        message_created_at,
+        advance,
+    )
+    .fetch_one(executor)
+    .await
+    .map_err(missing_membership)?;
+    Ok(moved.then(|| read_position.clone()))
 }
 
 /// Write a home user's read position in a text channel on another host at
@@ -368,27 +447,37 @@ pub async fn upsert_remote(
     let read_position = &position.read_position;
     let (start, advance) = write.allows(position);
     let (message_id, message_created_at) = message_parts(read_position);
-    let result = if start {
-        sqlx::query!(
+    let moved = if start {
+        sqlx::query_scalar!(
             r#"
-            INSERT INTO remote_read_positions (
-                user_name, user_host, text_channel_host, text_channel_id,
-                server_id, channel_id, thread_id, dm_channel_id, message_id,
-                message_created_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            ON CONFLICT (
-                user_name, user_host, text_channel_host, text_channel_id
-            ) DO UPDATE
-                SET message_id = EXCLUDED.message_id,
-                    message_created_at = EXCLUDED.message_created_at
-                WHERE $11 AND EXCLUDED.message_id IS NOT NULL AND (
-                    remote_read_positions.message_id IS NULL
-                    OR (
-                        remote_read_positions.message_created_at,
-                        remote_read_positions.message_id
-                    ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+            WITH moved AS (
+                INSERT INTO remote_read_positions (
+                    user_name, user_host, text_channel_host, text_channel_id,
+                    server_id, channel_id, thread_id, dm_channel_id,
+                    message_id, message_created_at
                 )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                ON CONFLICT (
+                    user_name, user_host, text_channel_host, text_channel_id
+                ) DO UPDATE
+                    SET message_id = EXCLUDED.message_id,
+                        message_created_at = EXCLUDED.message_created_at
+                    WHERE $11 AND EXCLUDED.message_id IS NOT NULL AND (
+                        remote_read_positions.message_id IS NULL
+                        OR (
+                            remote_read_positions.message_created_at,
+                            remote_read_positions.message_id
+                        ) < (EXCLUDED.message_created_at, EXCLUDED.message_id)
+                    )
+                RETURNING 1
+            ), passed AS (
+                DELETE FROM remote_read_marks
+                WHERE EXISTS (SELECT FROM moved)
+                    AND user_name = $1 AND user_host = $2
+                    AND text_channel_host = $3 AND text_channel_id = $4
+                    AND (message_created_at, message_id) <= ($10, $9)
+            )
+            SELECT EXISTS (SELECT FROM moved) AS "moved!"
             "#,
             user_ref.name,
             user_ref.host.as_str(),
@@ -402,13 +491,31 @@ pub async fn upsert_remote(
             message_created_at,
             advance,
         )
-        .execute(executor)
+        .fetch_one(executor)
         .await
         .map_err(missing_membership)?
-    } else if advance && let Some(message) = read_position.message {
+    } else if advance {
         // Only an update, as for local positions
-        sqlx::query!(
-            r#"
+        return advance_remote(executor, user_ref, read_position).await;
+    } else {
+        return Ok(None);
+    };
+    Ok(moved.then(|| read_position.clone()))
+}
+
+/// Move a home user's read position in a text channel on another host forward to
+/// `read_position`, if there is one before it. Returns it if it moved.
+pub async fn advance_remote(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    read_position: &ReadPosition,
+) -> ApiResult<Option<ReadPosition>> {
+    let Some(message) = read_position.message else {
+        return Ok(None);
+    };
+    let moved = sqlx::query_scalar!(
+        r#"
+        WITH moved AS (
             UPDATE remote_read_positions
             SET message_id = $5, message_created_at = $6
             WHERE user_name = $1 AND user_host = $2
@@ -417,20 +524,26 @@ pub async fn upsert_remote(
                     message_id IS NULL
                     OR (message_created_at, message_id) < ($6, $5)
                 )
-            "#,
-            user_ref.name,
-            user_ref.host.as_str(),
-            read_position.text_channel_ref.host.as_str(),
-            read_position.text_channel_ref.id.as_uuid(),
-            message.id.as_uuid(),
-            message.created_at,
+            RETURNING 1
+        ), passed AS (
+            DELETE FROM remote_read_marks
+            WHERE EXISTS (SELECT FROM moved)
+                AND user_name = $1 AND user_host = $2
+                AND text_channel_host = $3 AND text_channel_id = $4
+                AND (message_created_at, message_id) <= ($6, $5)
         )
-        .execute(executor)
-        .await?
-    } else {
-        return Ok(None);
-    };
-    Ok((result.rows_affected() > 0).then(|| read_position.clone()))
+        SELECT EXISTS (SELECT FROM moved) AS "moved!"
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        read_position.text_channel_ref.host.as_str(),
+        read_position.text_channel_ref.id.as_uuid(),
+        message.id.as_uuid(),
+        message.created_at,
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(moved.then(|| read_position.clone()))
 }
 
 pub(super) fn message_parts(
@@ -520,49 +633,6 @@ pub async fn insert_mark(
         .exists
     };
     Ok(exists)
-}
-
-/// Drop a home user's marks that their position in a text channel, on this
-/// host or another, has moved past. Marks are compared with the position as
-/// it is now, so that a late call can't drop those of a position started
-/// again since.
-pub async fn delete_passed_marks(
-    executor: impl PgExecutor<'_>,
-    local_host: &Host,
-    user_ref: &UserRef,
-    text_channel_ref: &TextChannelRef,
-) -> ApiResult<()> {
-    let host = (text_channel_ref.host != *local_host)
-        .then_some(text_channel_ref.host.as_str());
-    sqlx::query!(
-        r#"
-        WITH local AS (
-            DELETE FROM read_marks k
-            USING read_positions p
-            WHERE $3::TEXT IS NULL AND k.user_name = $1 AND k.user_host = $2
-                AND k.text_channel_id = $4
-                AND p.user_name = $1 AND p.user_host = $2
-                AND p.text_channel_id = $4
-                AND (k.message_created_at, k.message_id)
-                    <= (p.message_created_at, p.message_id)
-        )
-        DELETE FROM remote_read_marks k
-        USING remote_read_positions p
-        WHERE k.user_name = $1 AND k.user_host = $2
-            AND k.text_channel_host = $3 AND k.text_channel_id = $4
-            AND p.user_name = $1 AND p.user_host = $2
-            AND p.text_channel_host = $3 AND p.text_channel_id = $4
-            AND (k.message_created_at, k.message_id)
-                <= (p.message_created_at, p.message_id)
-        "#,
-        user_ref.name,
-        user_ref.host.as_str(),
-        host,
-        text_channel_ref.id.as_uuid(),
-    )
-    .execute(executor)
-    .await?;
-    Ok(())
 }
 
 /// Positions need a membership of what owns their text channel, which may
@@ -1161,7 +1231,7 @@ mod tests {
         .unwrap();
         assert_eq!(summary[0].read_marks, vec![last_message]);
         assert_eq!(summary[0].unread_count, 0);
-        // Marks that a move passed are left out until they are dropped.
+        // Moving past a mark drops it.
         upsert_local(&pool, &reader, &last_position, PositionWrite::Advance)
             .await
             .unwrap();
@@ -1171,9 +1241,6 @@ mod tests {
             .unwrap();
         assert_eq!(passed.message, Some(last_message));
         assert!(passed.marks.is_empty());
-        delete_passed_marks(&pool, host, &reader, text_channel_ref)
-            .await
-            .unwrap();
         let (left,): (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM read_marks WHERE user_name = $1 AND user_host = $2",
         )
@@ -1241,9 +1308,6 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        delete_passed_marks(&pool, host, &reader, unread_ref)
-            .await
-            .unwrap();
         let partial = get(&pool, host, &reader, unread_ref)
             .await
             .unwrap()
@@ -1388,6 +1452,88 @@ mod tests {
             })
             .unwrap();
         assert_eq!(in_thread.unread_count, 1);
+
+        // Sending joins as well, and with `advance`, moves the position past
+        // any marks.
+        sqlx::query("SAVEPOINT sending")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let second_position = &at_second.read_position;
+        let thread_ref = &second_position.text_channel_ref;
+        let mark = second_position.message.unwrap();
+        assert!(
+            insert_mark(&pool, host, &reader, thread_ref, mark)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            upsert_sent(&pool, &reader, second_position, false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            upsert_sent(&pool, &reader, second_position, true)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(second_position)
+        );
+        assert_eq!(
+            upsert_sent(&pool, &reader, &at_first.read_position, true)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            get(&pool, host, &reader, thread_ref)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(second_position)
+        );
+        let marks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM read_marks WHERE user_name = $1",
+        )
+        .bind(&reader.name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marks, 0);
+        sqlx::query("DELETE FROM read_positions WHERE user_name = $1")
+            .bind(&reader.name)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            upsert_sent(&pool, &reader, second_position, false)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let at_starter = locate(&pool, host, starter).await.unwrap();
+        assert_eq!(
+            upsert_sent(&pool, &reader, &at_starter.read_position, false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            upsert_sent(&pool, &reader, &at_starter.read_position, true)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // Not if they aren't a member any more.
+        assert!(matches!(
+            upsert_sent(&pool, &other, second_position, true).await,
+            Err(ApiError::NotFound)
+        ));
+        sqlx::query("ROLLBACK TO SAVEPOINT sending")
+            .execute(&pool)
+            .await
+            .unwrap();
 
         // An archived thread counts nothing unread, nor does its starter if
         // it is a post.
