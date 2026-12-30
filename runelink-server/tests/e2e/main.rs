@@ -11,6 +11,8 @@ use runelink_client::ws::{Error, HostErrorKind, Status};
 use runelink_types::{
     ClientWsConnectionState, ClientWsReply, ClientWsRequest, server::ServerMove,
 };
+use sqlx::Connection;
+use tokio::time;
 
 use crate::{
     host::TestHost,
@@ -188,4 +190,46 @@ async fn servers_stay_in_the_order_a_user_moves_them_to() {
         matches!(&error, Error::Host(error) if error.kind == HostErrorKind::NotFound),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_hear_of_a_deleted_server_once_their_host_forgot_it() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let mut bob = TestUser::sign_up(&peer, "bob").await;
+    let server_ref = alice.create_channel().await.server_ref();
+    bob.join(server_ref.clone()).await;
+
+    // Holds up the deletion on bob's host
+    let mut database = peer.connect_database().await;
+    let mut lock = database.begin().await.unwrap();
+    sqlx::query("LOCK TABLE cached_remote_servers IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    alice.delete_server(server_ref.clone()).await;
+    time::timeout(TIMEOUT, async {
+        let is_held_up = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+            AND relation = 'cached_remote_servers'::regclass
+            AND database = (SELECT oid FROM pg_database
+                WHERE datname = current_database()))";
+        while !sqlx::query_scalar::<_, bool>(is_held_up)
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap()
+        {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the server wasn't deleted in time");
+    // An update sent before this reply has arrived by now
+    assert!(bob.servers().await.contains(&server_ref));
+    assert!(!bob.heard_server_deleted());
+
+    lock.commit().await.unwrap();
+    assert_eq!(bob.next_server_deleted().await, server_ref);
+    assert_eq!(bob.servers().await, []);
 }

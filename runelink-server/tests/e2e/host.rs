@@ -95,6 +95,13 @@ impl TestHost {
         .expect("the host didn't start in time");
     }
 
+    /// Connects to the host's database.
+    pub async fn connect_database(&self) -> PgConnection {
+        let mut url = postgres_url();
+        url.set_path(&self.database);
+        PgConnection::connect(url.as_str()).await.unwrap()
+    }
+
     /// Stops the process at once, as a crash would.
     pub fn kill(&mut self) {
         if let Some(mut process) = self.process.take() {
