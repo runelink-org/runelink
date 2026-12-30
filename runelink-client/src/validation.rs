@@ -20,6 +20,9 @@ pub enum ValidationError {
         what: &'static str,
         max_length: usize,
     },
+    NullCharacter {
+        what: &'static str,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -45,6 +48,9 @@ impl fmt::Display for ValidationError {
                     f,
                     "{what} cannot be longer than {max_length} characters."
                 )
+            }
+            Self::NullCharacter { what } => {
+                write!(f, "{what} cannot contain null characters.")
             }
         }
     }
@@ -104,24 +110,28 @@ pub fn validate_title(title: &str) -> Result<(), ValidationError> {
     if title.trim().is_empty() {
         return Err(ValidationError::TitleEmpty);
     }
-    check_length("Titles", title, MAX_TITLE_LENGTH)
+    check_text("Titles", title, MAX_TITLE_LENGTH)
 }
 
 pub fn validate_description(description: &str) -> Result<(), ValidationError> {
-    check_length("Descriptions", description, MAX_DESCRIPTION_LENGTH)
+    check_text("Descriptions", description, MAX_DESCRIPTION_LENGTH)
 }
 
 pub fn validate_message_body(body: &str) -> Result<(), ValidationError> {
-    check_length("Messages", body, MAX_MESSAGE_LENGTH)
+    check_text("Messages", body, MAX_MESSAGE_LENGTH)
 }
 
-fn check_length(
+fn check_text(
     what: &'static str,
     text: &str,
     max_length: usize,
 ) -> Result<(), ValidationError> {
     if text.chars().count() > max_length {
         return Err(ValidationError::TextTooLong { what, max_length });
+    }
+    // Which hosts can't store
+    if text.contains('\0') {
+        return Err(ValidationError::NullCharacter { what });
     }
     Ok(())
 }
@@ -200,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn text_has_a_length_limit_in_characters() {
+    fn text_has_a_length_limit_in_characters_and_no_null_characters() {
         for (validate, max_length) in [
             (validate_title as fn(&str) -> _, MAX_TITLE_LENGTH),
             (validate_description, MAX_DESCRIPTION_LENGTH),
@@ -208,6 +218,7 @@ mod tests {
         ] {
             assert_eq!(validate(&"é".repeat(max_length)), Ok(()));
             assert!(validate(&"é".repeat(max_length + 1)).is_err());
+            assert!(validate("a\0").is_err());
         }
     }
 

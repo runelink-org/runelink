@@ -12,13 +12,13 @@ mod state_sync;
 use std::time::Duration;
 
 use ::time::OffsetDateTime;
-use runelink_client::ws::{Error, HostErrorKind, Status};
+use runelink_client::ws::{Error, HostError, HostErrorKind, Status};
 use runelink_types::{
-    ClientWsConnectionState, ClientWsReply, ClientWsRequest, NewServer,
-    NewServerMembership, ServerId, ServerRef, ServerUpdate, ServerVisibility,
-    server::ServerMove,
+    ClientWsConnectionState, ClientWsReply, ClientWsRequest, MessageId,
+    NewDmChannel, NewServer, NewServerThread, ServerId, ServerRef,
+    ServerUpdate, ServerVisibility, server::ServerMove,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::Connection;
 use tokio::{net::TcpListener, time};
 
@@ -355,24 +355,7 @@ async fn errors_say_what_went_wrong_across_hosts() {
     let bob = TestUser::sign_up(&peer, "bob").await;
     let public = alice.create_channel().await.server_ref();
     bob.join(public.clone()).await;
-    let private = request!(
-        alice,
-        ClientWsRequest::ServersCreate {
-            new_server: NewServer {
-                title: "Private".into(),
-                description: None,
-                visibility: ServerVisibility::Private,
-                discoverable: None,
-                default_channels: false,
-            },
-            target_host: None,
-        },
-        ClientWsReply::ServersCreate(server) => server.to_ref()
-    );
-    let refused = async |request| match bob.request(request).await {
-        Err(Error::Host(error)) => error,
-        result => panic!("expected a host error: {result:?}"),
-    };
+    let refused = async |request| refusal(&bob, request).await;
     let rename =
         |server_ref: &ServerRef, title: &str| ClientWsRequest::ServersUpdate {
             server_ref: server_ref.clone(),
@@ -387,32 +370,6 @@ async fn errors_say_what_went_wrong_across_hosts() {
 
     let error = refused(rename(&public, "Bob's")).await;
     assert_eq!(error.kind, HostErrorKind::Forbidden);
-
-    // Nothing tells a private server from a missing one
-    let missing = ServerRef::new(host.host.clone(), ServerId::new());
-    let requests = |server_ref: &ServerRef| {
-        [
-            rename(server_ref, "Bob's"),
-            ClientWsRequest::ServersGetById {
-                server_ref: server_ref.clone(),
-            },
-            ClientWsRequest::MembershipsCreate {
-                new_membership: NewServerMembership {
-                    user_ref: bob.user_ref.clone(),
-                    server_ref: server_ref.clone(),
-                    invite_code: Some("guess".into()),
-                },
-            },
-        ]
-    };
-    for (hidden, unknown) in
-        requests(&private).into_iter().zip(requests(&missing))
-    {
-        let (hidden, unknown) = (refused(hidden).await, refused(unknown).await);
-        assert_eq!(hidden.kind, HostErrorKind::NotFound);
-        assert_eq!(unknown.kind, hidden.kind);
-        assert_eq!(unknown.message, hidden.message);
-    }
 
     let new_server = NewServer {
         title: "x".repeat(5_000),
@@ -435,4 +392,194 @@ async fn errors_say_what_went_wrong_across_hosts() {
         host: host.host.clone(),
     };
     assert_eq!(error.kind, unreachable);
+}
+
+/// The requests about a resource that not everyone may see.
+const RESOURCE_REQUESTS: [&str; 48] = [
+    "memberships_get_members_by_server",
+    "memberships_get_by_user_and_server",
+    "memberships_create",
+    "memberships_update",
+    "memberships_delete",
+    "servers_get_by_id",
+    "servers_get_with_channels",
+    "servers_get_preview",
+    "servers_update",
+    "servers_delete",
+    "servers_move",
+    "invites_create",
+    "invites_get_by_server",
+    "invites_update",
+    "invites_revoke",
+    "bans_create",
+    "bans_get_by_server",
+    "bans_delete",
+    "channels_create",
+    "channels_get_by_server",
+    "channels_get_by_id",
+    "channels_get_document",
+    "channels_update",
+    "channels_update_document",
+    "channels_delete",
+    "channels_move",
+    "messages_create",
+    "messages_get_by_text_channel",
+    "messages_get_by_id",
+    "messages_update",
+    "messages_delete",
+    "read_positions_get_by_text_channel",
+    "read_positions_set",
+    "read_positions_mark",
+    "dm_channels_get_by_id",
+    "dm_channels_update",
+    "dm_memberships_get_members_by_dm_channel",
+    "dm_memberships_create",
+    "dm_memberships_update",
+    "dm_memberships_delete",
+    "threads_create",
+    "threads_get_by_server",
+    "threads_get_by_channel",
+    "threads_get_by_id",
+    "threads_update",
+    "threads_delete",
+    "threads_join",
+    "threads_leave",
+];
+
+/// Makes a request about whichever of the resources it takes.
+fn resource_request(
+    name: &str,
+    refs: &Value,
+    user: &TestUser,
+) -> ClientWsRequest {
+    let user_ref = &user.user_ref;
+    let update = json!({ "expected_updated_at": "2026-01-01T00:00:00Z" });
+    let mut data = json!({
+        "user_ref": user_ref,
+        "new_membership": {
+            "user_ref": user_ref,
+            "server_ref": refs["server_ref"],
+            "dm_channel_ref": refs["dm_channel_ref"],
+            "role": "member",
+        },
+        "membership_update": { "role": "member" },
+        "server_update": update,
+        "server_move": { "index": 0 },
+        "new_invite": {},
+        "invite_code": "guess",
+        "invite_update": { "expires_at": null },
+        "target": { "host": user_ref.host, "user_name": user_ref.name },
+        "new_channel": { "kind": "text", "title": "x" },
+        "channel_update": update,
+        "document_update": {
+            "expected_updated_at": update["expected_updated_at"],
+            "body": "x",
+        },
+        "channel_move": { "index": 0 },
+        "new_message": { "author": user_ref, "body": "x" },
+        "message_update": update,
+        "dm_channel_update": update,
+        "new_thread": { "title": "x" },
+        "thread_update": update,
+    });
+    data.as_object_mut()
+        .unwrap()
+        .extend(refs.as_object().unwrap().clone());
+    // The only one that refuses fields it doesn't know
+    if name == "messages_get_by_text_channel" {
+        data = json!({ "text_channel_ref": refs["text_channel_ref"] });
+    }
+    serde_json::from_value(json!({ "type": name, "data": data })).unwrap()
+}
+
+async fn refusal(user: &TestUser, request: ClientWsRequest) -> HostError {
+    match user.request(request).await {
+        Err(Error::Host(error)) => error,
+        result => panic!("expected a host error: {result:?}"),
+    }
+}
+
+/// Whoever may not see a resource gets the same answer as for a missing one.
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn hidden_resources_look_like_missing_ones() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+
+    let channel = alice.create_channel_in(ServerVisibility::Private).await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let message = alice.send(&text_channel, "Hello").await;
+    let new_thread = NewServerThread {
+        starter_message_id: Some(message.id),
+        starter_message: None,
+        title: None,
+        metadata: None,
+        first_message: None,
+    };
+    let thread = request!(
+        alice,
+        ClientWsRequest::ThreadsCreate {
+            channel_ref: channel.to_ref(),
+            new_thread: Box::new(new_thread),
+        },
+        ClientWsReply::ThreadsCreate(created) => created.thread
+    );
+    let dm_channel = request!(
+        alice,
+        ClientWsRequest::DmChannelsCreate {
+            new_dm_channel: NewDmChannel::Group {
+                title: None,
+                user_refs: vec![],
+            },
+            target_host: None,
+        },
+        ClientWsReply::DmChannelsCreate(dm_channel) => dm_channel
+    );
+    let dm_text_channel = dm_channel.text_channel_ref();
+    let dm_message = alice.send(&dm_text_channel, "Hello").await;
+
+    let missing = json!({ "host": host.host, "id": MessageId::new() });
+    let missing = json!({
+        "server_ref": missing,
+        "channel_ref": missing,
+        "thread_ref": missing,
+        "dm_channel_ref": missing,
+        "text_channel_ref": missing,
+        "message_ref": missing,
+    });
+    let hidden = [(text_channel, message), (dm_text_channel, dm_message)].map(
+        |(text_channel_ref, message)| {
+            json!({
+                "server_ref": channel.server_ref(),
+                "channel_ref": channel.to_ref(),
+                "thread_ref": thread.to_ref(),
+                "dm_channel_ref": dm_channel.to_ref(),
+                "text_channel_ref": text_channel_ref,
+                "message_ref": message.to_ref(),
+            })
+        },
+    );
+
+    let visitor = TestUser::connect(&host, "visitor");
+    let bob = TestUser::sign_up(&host, "bob").await;
+    let carol = TestUser::sign_up(&peer, "carol").await;
+    let mut wrong = Vec::new();
+    for (user, expected) in [
+        (&visitor, HostErrorKind::Unauthenticated),
+        (&bob, HostErrorKind::NotFound),
+        (&carol, HostErrorKind::NotFound),
+    ] {
+        for hidden in &hidden {
+            for name in RESOURCE_REQUESTS {
+                let request = |refs| resource_request(name, refs, user);
+                let hidden = refusal(user, request(hidden)).await;
+                let unknown = refusal(user, request(&missing)).await;
+                if hidden.kind != expected || hidden != unknown {
+                    wrong.push((name, &user.user_ref, hidden, unknown));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

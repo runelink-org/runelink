@@ -285,6 +285,7 @@ impl FederationWsManager {
         self.pool
             .host_supports_capability(host, &capability.with_version(version))
             .await
+            .unwrap_or(false)
     }
 
     pub async fn authenticated_host(&self, conn_id: ConnId) -> Option<Host> {
@@ -360,11 +361,22 @@ impl FederationWsManager {
                     capability: capability.to_string(),
                 });
             };
-            if !self.pool.host_supports_capability(host, &capability).await {
-                return Err(FederationRequestError::UnsupportedCapability {
-                    host: host.clone(),
-                    capability: capability.capability.to_string(),
-                });
+            match self.pool.host_supports_capability(host, &capability).await {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(
+                        FederationRequestError::UnsupportedCapability {
+                            host: host.clone(),
+                            capability: capability.capability.to_string(),
+                        },
+                    );
+                }
+                // It may have closed since connecting
+                None => {
+                    return Err(FederationRequestError::HostUnavailable {
+                        host: host.clone(),
+                    });
+                }
             }
         }
 
@@ -838,16 +850,35 @@ impl FederationWsManager {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, time::Duration};
 
     use runelink_types::{
         host::Host,
         ids::EventId,
-        ws::{FederationWsEnvelope, WsError},
+        ws::{FederationWsEnvelope, FederationWsRequest, WsError},
     };
     use tokio::sync::mpsc;
 
-    use super::{FederationWsManager, Lines};
+    use super::{FederationRequestError, FederationWsManager, Lines};
+
+    #[tokio::test]
+    async fn requests_say_that_a_host_is_no_longer_connected() {
+        let result = FederationWsManager::new()
+            .send_request_if_connected(
+                &Host::parse("example.com").unwrap(),
+                None,
+                FederationWsRequest::ConnectionState,
+                Duration::ZERO,
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(FederationRequestError::HostUnavailable { .. })
+            ),
+            "{result:?}"
+        );
+    }
 
     fn error(code: &str) -> WsError {
         WsError {

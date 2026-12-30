@@ -12,7 +12,7 @@ use runelink_types::{
     },
 };
 
-use super::shared::authorize_client;
+use super::shared::{authorize_client, require_login};
 use crate::{
     auth::Requirement,
     auth_service,
@@ -23,6 +23,25 @@ use crate::{
     state::AppState,
 };
 
+/// Whether anyone may make a request, without logging in.
+fn is_public(request: &ClientWsRequest) -> bool {
+    matches!(
+        request,
+        ClientWsRequest::Ping
+            | ClientWsRequest::OidcDiscovery
+            | ClientWsRequest::OidcJwks
+            | ClientWsRequest::ConnectionState
+            | ClientWsRequest::AuthSignup(_)
+            | ClientWsRequest::AuthTokenPassword(_)
+            | ClientWsRequest::AuthTokenRefresh(_)
+            | ClientWsRequest::AuthTokenAccess(_)
+            | ClientWsRequest::AuthUserinfo
+            | ClientWsRequest::AuthRegisterClient
+            | ClientWsRequest::UsersGetByRef { .. }
+            | ClientWsRequest::ServersGetAll { .. }
+    )
+}
+
 /// Handle a client websocket request.
 pub(super) async fn handle_client_request(
     state: &AppState,
@@ -30,6 +49,10 @@ pub(super) async fn handle_client_request(
     request: ClientWsRequest,
 ) -> ApiResult<ClientWsReply> {
     debug!("WS client: request={:#?}", request);
+    // Before looking up what a request is about, as over HTTP
+    if !is_public(&request) {
+        require_login(state, conn_id).await?;
+    }
     match request {
         ClientWsRequest::Ping => Ok(ClientWsReply::Pong),
 

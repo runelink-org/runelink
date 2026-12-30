@@ -143,13 +143,13 @@ pub async fn get_preview(
             FederationWsReply::ServersGetPreview(server) => server
         );
     }
+    let user_ref = session.require_user_ref()?;
     let server = queries::servers::get_by_id(
         &*state.db_pool,
         &state.config,
         server_ref.id,
     )
     .await?;
-    let user_ref = session.require_user_ref()?;
     let invited = server.visibility == ServerVisibility::Private
         && is_invited(state, server_ref.id, invite_code, user_ref).await?;
     let is_visible = server.is_listed()

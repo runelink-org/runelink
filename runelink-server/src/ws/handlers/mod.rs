@@ -18,6 +18,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     admission,
+    bearer_auth::FederationAuth,
     capabilities::{client_websocket, federation_websocket},
     ids::ConnId,
     ops,
@@ -335,10 +336,12 @@ async fn handle_federation_request(
         return;
     }
     let result = async {
-        // Peers acting for another host's user are refused when authorized
-        if let Some(account) = &delegated_user
-            && account.user_ref.host == *sender
-        {
+        if let Some(account) = &delegated_user {
+            // Before looking up what the request is about
+            FederationAuth::new(
+                sender.clone(),
+                Some(account.user_ref.clone()),
+            )?;
             ops::users::forget_other_account(state, account).await?;
         }
         federation::handle_federation_request(

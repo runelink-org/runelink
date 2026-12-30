@@ -75,7 +75,7 @@ pub enum Error {
 }
 
 /// An error reply from the host, the same over HTTP and websockets.
-#[derive(Clone, Debug, Error)]
+#[derive(Clone, Debug, Error, PartialEq)]
 #[error("{message}")]
 pub struct HostError {
     pub kind: HostErrorKind,

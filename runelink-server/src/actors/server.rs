@@ -597,7 +597,10 @@ async fn apply(
                     .await?
                     .is_post
             {
-                return Err(bad_request("Posts need a title"));
+                return Err(ApiError::invalid_field(
+                    "title",
+                    "Posts need a title",
+                ));
             }
             let thread = queries::threads::update(
                 conn, host, server_id, thread_id, &update,
@@ -855,7 +858,7 @@ async fn create_post(
         return Err(bad_request("Posts start with a new message only"));
     }
     if new_thread.title.is_none() {
-        return Err(bad_request("Posts need a title"));
+        return Err(ApiError::invalid_field("title", "Posts need a title"));
     }
     check_sent_with_thread(starter, &creator)?;
     // A retry gets the post it already started
