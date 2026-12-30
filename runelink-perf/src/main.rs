@@ -89,10 +89,10 @@ async fn run(
 /// Prints a Markdown table, to quote in pull requests.
 fn print(args: &Args, runs: &[Vec<Measurement>]) {
     println!(
-        "| Operation | p50 ms | p95 ms | Round trips | Statements | \
+        "| Operation | p50 ms | p95 ms | CPU ms | Round trips | Statements | \
          Connections | Per second |"
     );
-    println!("|{}", " --- |".repeat(7));
+    println!("|{}", " --- |".repeat(8));
     for (index, last) in runs[runs.len() - 1].iter().enumerate() {
         let cell = |value: fn(&Measurement) -> f64| {
             let values: Vec<_> = runs
@@ -102,10 +102,11 @@ fn print(args: &Args, runs: &[Vec<Measurement>]) {
             values.join(" → ")
         };
         println!(
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
             last.name,
             cell(|m| m.percentile(50)),
             cell(|m| m.percentile(95)),
+            cell(|m| m.cpu.as_secs_f64() * 1000.0 / m.times.len() as f64),
             cell(|m| m.per_operation(m.counts.round_trips)),
             cell(|m| m.per_operation(m.counts.statements.values().sum())),
             cell(|m| m.per_operation(m.counts.connections)),

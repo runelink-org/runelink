@@ -74,6 +74,14 @@ impl Client {
         Ok((client, token))
     }
 
+    /// Connects as a seeded user, with their API token.
+    pub async fn connect_seeded(
+        host: &Host,
+        name: &str,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::connect(host, name, &format!("rune_{name}")).await
+    }
+
     /// Connects as a client that logged in before does.
     pub async fn connect(
         host: &Host,

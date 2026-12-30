@@ -15,6 +15,12 @@ SELECT gen_random_uuid(), u.name, u.host, 'password', a.password_hash
 FROM logins a, users u
 WHERE a.user_name = 'alice' AND u.name <> 'alice';
 
+-- Everyone has an API token too, which logs in faster
+INSERT INTO logins (id, user_name, user_host, kind, name, token_hash)
+SELECT gen_random_uuid(), name, host, 'api_token', 'perf',
+    sha256(convert_to('rune_' || name, 'UTF8'))
+FROM users;
+
 INSERT INTO servers (id, title, visibility, discoverable)
 SELECT pg_temp.server_id(n), 'Server ' || n, 'public', TRUE
 FROM generate_series(1, current_setting('perf.servers')::INT) n;
@@ -33,9 +39,9 @@ FROM generate_series(2, current_setting('perf.servers')::INT) s,
     generate_series(1, 200) n;
 
 INSERT INTO server_users (user_name, user_host, server_id, role)
-SELECT user_name, user_host, pg_temp.server_id(n), 'member'
-FROM logins, generate_series(1, 50) n
-WHERE user_name = 'alice';
+SELECT name, host, pg_temp.server_id(n), 'member'
+FROM users, generate_series(1, 50) n
+WHERE name = 'alice';
 
 -- Each server has 20 text channels
 CREATE TEMP TABLE seeded AS
@@ -71,9 +77,9 @@ FROM seeded_threads;
 -- Alice has 50 group DMs
 CREATE TEMP TABLE seeded_dms AS
 SELECT gen_random_uuid() AS id, gen_random_uuid() AS text_channel_id, n,
-    user_host
-FROM logins, generate_series(1, 50) n
-WHERE user_name = 'alice';
+    host AS user_host
+FROM users, generate_series(1, 50) n
+WHERE name = 'alice';
 
 INSERT INTO text_channels SELECT text_channel_id FROM seeded_dms;
 
