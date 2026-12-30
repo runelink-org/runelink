@@ -2,6 +2,7 @@
 //! with `make test-e2e`.
 
 mod host;
+mod peer;
 #[macro_use]
 mod user;
 mod assets;
@@ -19,17 +20,20 @@ use runelink_client::{
     ws::{Error, HostError, HostErrorKind, Status},
 };
 use runelink_types::{
-    ClientWsConnectionState, ClientWsReply, ClientWsRequest, MessageId,
-    MessageRef, NewDmChannel, NewServer, NewServerMembership, NewServerThread,
-    ServerId, ServerRef, ServerUpdate, ServerVisibility, server::ServerMove,
+    ClientWsConnectionState, ClientWsReply, ClientWsRequest,
+    FederationWsRequest, FederationWsUpdate, MessageId, MessageRef,
+    NewDmChannel, NewServer, NewServerMembership, NewServerMembershipFull,
+    NewServerThread, ServerId, ServerRef, ServerUpdate, ServerVisibility, User,
+    UserRole, server::ServerMove,
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::Connection;
 use tokio::{net::TcpListener, time};
 
 use crate::{
     host::TestHost,
+    peer::TestPeer,
     user::{PASSWORD, TestUser},
 };
 
@@ -677,4 +681,133 @@ async fn hidden_resources_look_like_missing_ones() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Not even with a join that no real host sends.
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn peers_cannot_tell_hidden_servers_from_missing_ones() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let hidden = alice.create_channel_in(ServerVisibility::Private).await;
+    let mut connection = TestPeer::connect(&host, &peer).await;
+
+    let user = |name: String| User {
+        name,
+        host: peer.host.clone(),
+        display_name: None,
+        role: UserRole::User,
+        created_at: OffsetDateTime::UNIX_EPOCH,
+        updated_at: OffsetDateTime::UNIX_EPOCH,
+        synced_at: None,
+    };
+    let deleted = user("deleted".into());
+    let update = FederationWsUpdate::RemoteUserDeleted(deleted.clone().into());
+    connection.update(update).await;
+    // More than an index can hold, even compressed
+    let long_name = (0..300).map(|_| ServerId::new().to_string()).collect();
+
+    for (user, code) in
+        [(deleted, "not_found"), (user(long_name), "bad_request")]
+    {
+        let mut join = async |server_id| {
+            let new_membership = NewServerMembershipFull {
+                user: user.clone(),
+                server_id,
+                invite_code: Some("guess".into()),
+            };
+            let request =
+                FederationWsRequest::MembershipsCreate { new_membership };
+            connection
+                .request(user.clone().into(), request)
+                .await
+                .unwrap_err()
+        };
+        let refused = join(hidden.server_id).await;
+        assert_eq!(refused.code, code);
+        assert_eq!(refused, join(ServerId::new()).await);
+    }
+}
+
+/// A new request belongs in `RESOURCE_REQUESTS`, unless it isn't about a
+/// resource, or only sent between hosts for one that is in there, such as
+/// `read_positions_locate` for `read_positions_set`.
+#[test]
+fn every_request_about_a_resource_is_checked() {
+    let others = |names: Vec<String>| -> Vec<String> {
+        names
+            .into_iter()
+            .filter(|name| !RESOURCE_REQUESTS.contains(&name.as_str()))
+            .collect()
+    };
+    assert_eq!(
+        others(request_names::<ClientWsRequest>()),
+        [
+            "ping",
+            "oidc_discovery",
+            "oidc_jwks",
+            "connection_state",
+            "auth_signup",
+            "auth_token_password",
+            "auth_token_refresh",
+            "auth_token_access",
+            "auth_userinfo",
+            "auth_register_client",
+            "logins_get_all",
+            "logins_create_api_token",
+            "logins_create_password",
+            "logins_delete",
+            "login_sessions_get_all",
+            "login_sessions_delete",
+            "linked_accounts_get_all",
+            "linked_accounts_create",
+            "linked_accounts_log_in",
+            "apps_preview_authorization",
+            "apps_authorize",
+            "users_create",
+            "users_get_all",
+            "users_get_by_ref",
+            "users_update",
+            "users_delete",
+            "memberships_get_by_user",
+            "servers_create",
+            "servers_get_all",
+            "servers_get_joined",
+            "channels_get_all",
+            "dm_channels_create",
+            "dm_memberships_get_by_user",
+            "read_positions_get_all",
+            "presence_status_update",
+            "presence_typing_update",
+        ]
+    );
+    assert_eq!(
+        others(request_names::<FederationWsRequest>()),
+        [
+            "connection_state",
+            "users_get_by_ref",
+            "servers_create",
+            "servers_get_all",
+            "servers_get_joined",
+            "channels_get_all",
+            "dm_channels_create",
+            "dm_memberships_cache",
+            "read_positions_locate",
+            "read_positions_get_summaries",
+            "read_positions_get_latest",
+            "presence_statuses_get",
+            "presence_typing_get",
+        ]
+    );
+}
+
+/// The names of all requests of a kind, which the error for an unknown one
+/// lists.
+fn request_names<T: DeserializeOwned>() -> Vec<String> {
+    let error = serde_json::from_value::<T>(json!({ "type": "" })).err();
+    let error = error.unwrap().to_string();
+    let (_, names) = error.split_once("expected one of ").unwrap();
+    let names = names.split(", ");
+    names.map(|name| name.trim_matches('`').into()).collect()
 }

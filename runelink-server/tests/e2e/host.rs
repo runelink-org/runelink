@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use jsonwebtoken::EncodingKey;
 use reqwest::Url;
 use runelink_client::requests;
 use runelink_types::Host;
@@ -146,6 +147,12 @@ impl TestHost {
         let mut url = postgres_url();
         url.set_path(&self.database);
         PgConnection::connect(url.as_str()).await.unwrap()
+    }
+
+    /// The key that the host signs its tokens with.
+    pub fn signing_key(&self) -> EncodingKey {
+        let path = self.dir.join("keys").join("private_ed25519.der");
+        EncodingKey::from_ed_der(&fs::read(path).unwrap())
     }
 
     /// Stops the process at once, as a crash would.

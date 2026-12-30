@@ -385,6 +385,25 @@ async fn apply(
                     "{user_ref} is banned from the server"
                 )));
             }
+            let needs_invite = server.visibility == ServerVisibility::Private
+                && !by_host_admin;
+            let no_invite =
+                || refused("Joining this server takes a valid invite".into());
+            let code = new_membership.invite_code.as_deref();
+            // First, since other errors would tell that the server exists
+            if needs_invite {
+                let created_at = match &remote_user {
+                    Some(user) => user.created_at,
+                    None => {
+                        queries::users::get_by_ref(&mut *conn, user_ref.clone())
+                            .await?
+                            .created_at
+                    }
+                };
+                find_invite(&mut *conn, server_id, code, &user_ref, created_at)
+                    .await?
+                    .ok_or_else(no_invite)?;
+            }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(&mut *conn, remote_user).await?;
             }
@@ -395,26 +414,21 @@ async fn apply(
                 ServerRole::Member,
             )
             .await?;
-            // Last, since deleting a user locks them before their invites, so the
-            // other order could deadlock.
-            if server.visibility == ServerVisibility::Private && !by_host_admin
-            {
+            // Again last, since deleting a user locks them before their
+            // invites, so using one before the user is locked could deadlock.
+            if needs_invite {
                 let user =
                     queries::users::get_by_ref(&mut *conn, user_ref.clone())
                         .await?;
-                let invite = queries::invites::find_admitting(
+                let invite = find_invite(
                     &mut *conn,
                     server_id,
-                    new_membership.invite_code.as_deref(),
+                    code,
                     &user_ref,
+                    user.created_at,
                 )
                 .await?
-                .filter(|invite| {
-                    queries::invites::is_for_account(invite, user.created_at)
-                })
-                .ok_or_else(|| {
-                    refused("Joining this server takes a valid invite".into())
-                })?;
+                .ok_or_else(no_invite)?;
                 queries::invites::insert_use(
                     &mut *conn,
                     &invite.code,
@@ -996,6 +1010,22 @@ async fn get_invite(
         .await?
         .pop()
         .ok_or(ApiError::NotFound)
+}
+
+/// The invite that lets an account join a server, if any.
+async fn find_invite(
+    conn: &mut PgConnection,
+    server_id: ServerId,
+    code: Option<&str>,
+    user_ref: &UserRef,
+    account_created_at: OffsetDateTime,
+) -> ApiResult<Option<ServerInvite>> {
+    let invite =
+        queries::invites::find_admitting(conn, server_id, code, user_ref)
+            .await?;
+    Ok(invite.filter(|invite| {
+        queries::invites::is_for_account(invite, account_created_at)
+    }))
 }
 
 fn new_server_invite(
