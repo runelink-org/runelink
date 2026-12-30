@@ -65,6 +65,13 @@ pub fn router() -> Router<AppState> {
         // Mount websocket routers
         .route("/ws/client", get(ws::client_ws))
         .route("/ws/federation", get(ws::federation_ws))
+        .route(
+            "/prototype/call",
+            get(async || {
+                axum::response::Html(include_str!("../../prototype/call.html"))
+            }),
+        )
+        .route("/internal/sfu", get(crate::ops::calls::sfu_ws))
         // API routes
         .route("/ping", get(ping))
         .route("/logins", get(logins::get_all))

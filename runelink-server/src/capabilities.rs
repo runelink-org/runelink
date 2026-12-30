@@ -2,9 +2,9 @@ use runelink_types::capability::{
     Capability, CapabilityCatalog, CapabilityVersion, NegotiatedCapabilities,
     SupportedCapabilities,
     versions::{
-        auth, channels, dm_channels, dm_memberships, logins, memberships,
-        messages, presence, read_positions, server_bans, server_invites,
-        servers, system, threads, users,
+        auth, calls, channels, dm_channels, dm_memberships, logins,
+        memberships, messages, presence, read_positions, server_bans,
+        server_invites, servers, system, threads, users,
     },
 };
 
@@ -18,6 +18,7 @@ pub const fn client_websocket(
         Capability::AuthSignup => auth::SIGNUP_VERSIONS,
         Capability::AuthToken => auth::TOKEN_VERSIONS,
         Capability::AuthUserinfo => &[],
+        Capability::Calls => calls::VERSIONS,
         Capability::ChannelsUpdate => channels::UPDATE_VERSIONS,
         Capability::ChannelsCreate => channels::CREATE_VERSIONS,
         Capability::ChannelsDelete => channels::DELETE_VERSIONS,
@@ -85,6 +86,7 @@ pub const fn federation_websocket(
         Capability::AuthSignup => &[],
         Capability::AuthToken => &[],
         Capability::AuthUserinfo => &[],
+        Capability::Calls => calls::VERSIONS,
         Capability::ChannelsUpdate => channels::UPDATE_VERSIONS,
         Capability::ChannelsCreate => channels::CREATE_VERSIONS,
         Capability::ChannelsDelete => channels::DELETE_VERSIONS,
@@ -148,6 +150,7 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::AuthSignup => auth::SIGNUP_VERSIONS,
         Capability::AuthToken => auth::TOKEN_VERSIONS,
         Capability::AuthUserinfo => &[],
+        Capability::Calls => &[],
         Capability::ChannelsUpdate => channels::UPDATE_VERSIONS,
         Capability::ChannelsCreate => channels::CREATE_VERSIONS,
         Capability::ChannelsDelete => channels::DELETE_VERSIONS,

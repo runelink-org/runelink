@@ -1103,6 +1103,26 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ThreadsLeave)
         }
 
+        ClientWsRequest::Calls {
+            text_channel_ref,
+            call_request,
+        } => {
+            let requirement = ops::messages::auth::client::get_by_text_channel(
+                state,
+                &text_channel_ref,
+            )
+            .await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let reply = ops::calls::handle(
+                state,
+                &session,
+                &text_channel_ref,
+                call_request,
+            )
+            .await?;
+            Ok(ClientWsReply::Calls(reply))
+        }
+
         ClientWsRequest::PresenceStatusUpdate { status } => {
             let session =
                 authorize_client(state, conn_id, Requirement::Client).await?;

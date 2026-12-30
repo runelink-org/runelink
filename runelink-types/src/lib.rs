@@ -1,6 +1,7 @@
 pub mod app;
 pub mod auth;
 pub mod ban;
+pub mod call;
 pub mod capability;
 pub mod channel;
 pub mod dm_channel;
