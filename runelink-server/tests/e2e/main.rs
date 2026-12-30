@@ -11,11 +11,14 @@ mod state_sync;
 
 use std::time::Duration;
 
+use ::time::OffsetDateTime;
 use runelink_client::ws::{Error, HostErrorKind, Status};
 use runelink_types::{
-    ClientWsConnectionState, ClientWsReply, ClientWsRequest, ServerId,
+    ClientWsConnectionState, ClientWsReply, ClientWsRequest, NewServer,
+    NewServerMembership, ServerId, ServerRef, ServerUpdate, ServerVisibility,
     server::ServerMove,
 };
+use serde_json::json;
 use sqlx::Connection;
 use tokio::{net::TcpListener, time};
 
@@ -36,7 +39,7 @@ async fn users_sign_up_and_log_in() {
     let other_device = TestUser::connect(&host, "alice");
     let error = other_device.log_in("wrong password").await.unwrap_err();
     assert!(
-        matches!(&error, Error::Host(error) if error.kind == HostErrorKind::Auth),
+        matches!(&error, Error::Host(error) if error.kind == HostErrorKind::Unauthenticated),
         "{error:?}"
     );
     let state = request!(
@@ -341,4 +344,95 @@ async fn users_load_only_the_servers_they_are_in() {
             assert_eq!(joined.threads, threads);
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn errors_say_what_went_wrong_across_hosts() {
+    let mut host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let public = alice.create_channel().await.server_ref();
+    bob.join(public.clone()).await;
+    let private = request!(
+        alice,
+        ClientWsRequest::ServersCreate {
+            new_server: NewServer {
+                title: "Private".into(),
+                description: None,
+                visibility: ServerVisibility::Private,
+                discoverable: None,
+                default_channels: false,
+            },
+            target_host: None,
+        },
+        ClientWsReply::ServersCreate(server) => server.to_ref()
+    );
+    let refused = async |request| match bob.request(request).await {
+        Err(Error::Host(error)) => error,
+        result => panic!("expected a host error: {result:?}"),
+    };
+    let rename =
+        |server_ref: &ServerRef, title: &str| ClientWsRequest::ServersUpdate {
+            server_ref: server_ref.clone(),
+            server_update: ServerUpdate {
+                title: Some(title.into()),
+                description: None,
+                visibility: None,
+                discoverable: None,
+                expected_updated_at: OffsetDateTime::UNIX_EPOCH,
+            },
+        };
+
+    let error = refused(rename(&public, "Bob's")).await;
+    assert_eq!(error.kind, HostErrorKind::Forbidden);
+
+    // Nothing tells a private server from a missing one
+    let missing = ServerRef::new(host.host.clone(), ServerId::new());
+    let requests = |server_ref: &ServerRef| {
+        [
+            rename(server_ref, "Bob's"),
+            ClientWsRequest::ServersGetById {
+                server_ref: server_ref.clone(),
+            },
+            ClientWsRequest::MembershipsCreate {
+                new_membership: NewServerMembership {
+                    user_ref: bob.user_ref.clone(),
+                    server_ref: server_ref.clone(),
+                    invite_code: Some("guess".into()),
+                },
+            },
+        ]
+    };
+    for (hidden, unknown) in
+        requests(&private).into_iter().zip(requests(&missing))
+    {
+        let (hidden, unknown) = (refused(hidden).await, refused(unknown).await);
+        assert_eq!(hidden.kind, HostErrorKind::NotFound);
+        assert_eq!(unknown.kind, hidden.kind);
+        assert_eq!(unknown.message, hidden.message);
+    }
+
+    let new_server = NewServer {
+        title: "x".repeat(5_000),
+        description: None,
+        visibility: ServerVisibility::Public,
+        discoverable: None,
+        default_channels: false,
+    };
+    let error = refused(ClientWsRequest::ServersCreate {
+        new_server,
+        target_host: Some(host.host.clone()),
+    })
+    .await;
+    assert_eq!(error.kind, HostErrorKind::BadRequest);
+    assert_eq!(error.details, Some(json!({ "field": "title" })));
+
+    host.kill();
+    let error = refused(rename(&public, "Bob's")).await;
+    let unreachable = HostErrorKind::PeerUnreachable {
+        host: host.host.clone(),
+    };
+    assert_eq!(error.kind, unreachable);
 }

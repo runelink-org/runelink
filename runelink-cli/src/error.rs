@@ -59,6 +59,10 @@ impl From<ClientError> for CliError {
     fn from(err: ClientError) -> CliError {
         match err {
             ClientError::Reqwest(e) => CliError::ReqwestError(e),
+            ClientError::Host { status, error } => CliError::ApiStatusError {
+                status,
+                message: error.message,
+            },
             ClientError::Status(status, message) => {
                 CliError::ApiStatusError { status, message }
             }
@@ -67,12 +71,6 @@ impl From<ClientError> for CliError {
                 CliError::NoActionPossible(format!(
                     "This client does not support the {capability} capability"
                 ))
-            }
-            error @ ClientError::DuplicateMessage(_) => {
-                CliError::ApiStatusError {
-                    status: StatusCode::CONFLICT,
-                    message: error.to_string(),
-                }
             }
         }
     }
@@ -103,21 +101,12 @@ impl CliError {
     }
 }
 
-/// Formats the message from a host's JSON error body as `: <message>`.
-/// Bodies that aren't short plain text (such as proxy HTML pages) are omitted.
-fn api_error_suffix(body: &str) -> String {
-    #[derive(serde::Deserialize)]
-    struct ErrorBody {
-        #[serde(alias = "message")]
-        error: String,
+/// Formats a host's error message as `: <message>`. Those that aren't short
+/// plain text (such as proxy HTML pages) are omitted.
+fn api_error_suffix(message: &str) -> String {
+    if message.len() > 300 || message.contains(['<', '\n']) {
+        return String::new();
     }
-    let message = match serde_json::from_str::<ErrorBody>(body) {
-        Ok(body) => body.error,
-        Err(_) if body.len() <= 200 && !body.contains(['<', '\n']) => {
-            body.to_string()
-        }
-        Err(_) => String::new(),
-    };
     let message: String =
         message.trim().chars().filter(|c| !c.is_control()).collect();
     if message.is_empty() {

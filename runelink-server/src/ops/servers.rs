@@ -72,7 +72,9 @@ pub async fn create(
             );
             if matches!(
                 created,
-                Err(ApiError::AuthError(_) | ApiError::BadRequest(_))
+                Err(ApiError::Forbidden(_)
+                    | ApiError::BadRequest(_)
+                    | ApiError::InvalidField { .. })
             ) {
                 queries::memberships::delete_pending_join(
                     &*state.db_pool,
@@ -150,8 +152,7 @@ pub async fn get_preview(
     let user_ref = session.require_user_ref()?;
     let invited = server.visibility == ServerVisibility::Private
         && is_invited(state, server_ref.id, invite_code, user_ref).await?;
-    let is_visible = server.visibility == ServerVisibility::Public
-        || server.discoverable
+    let is_visible = server.is_listed()
         || invited
         || queries::memberships::find_role(
             &*state.db_pool,
@@ -273,9 +274,7 @@ pub async fn get_joined(
     session: &Session,
     target_host: Option<&Host>,
 ) -> ApiResult<Vec<JoinedServer>> {
-    let user_ref = session.user_ref.as_ref().ok_or_else(|| {
-        ApiError::BadRequest("Only users are in servers".into())
-    })?;
+    let user_ref = session.require_user_ref()?;
     if let Locality::Remote(host) = state.config.target_locality(target_host) {
         return federation::request!(
             state,
@@ -352,7 +351,7 @@ pub async fn move_server(
     server_move: ServerMove,
 ) -> ApiResult<Vec<ServerRef>> {
     let user_ref = session.user_ref.clone().ok_or_else(|| {
-        ApiError::AuthError("The order of servers belongs to a user".into())
+        ApiError::Forbidden("The order of servers belongs to a user".into())
     })?;
     state
         .actors

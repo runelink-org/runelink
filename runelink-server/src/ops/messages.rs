@@ -249,7 +249,10 @@ pub mod auth {
             TextChannelOwner::Server(server_id) => {
                 Req::ServerAdmin(ServerRef::new(host.clone(), server_id))
             }
-            TextChannelOwner::DmChannel(_) => Req::Never,
+            // Which only members may know
+            TextChannelOwner::DmChannel(_) => {
+                crate::and!(owner_member(host, owner), Req::Never)
+            }
         }
     }
 
@@ -287,13 +290,11 @@ pub mod auth {
     }
 
     fn update_base(location: &MessageLocation) -> Req {
-        match &location.author {
-            Some(author) => crate::and!(
-                Req::User(author.clone()),
-                owner_member(&location.host, location.owner)
-            ),
+        let is_author = match &location.author {
+            Some(author) => Req::User(author.clone()),
             None => Req::Never,
-        }
+        };
+        crate::and!(is_author, owner_member(&location.host, location.owner))
     }
 
     pub fn update(target: &MessageTarget) -> Req {

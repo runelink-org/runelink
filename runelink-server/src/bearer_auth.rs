@@ -13,13 +13,15 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .ok_or_else(|| {
-            ApiError::AuthError("Missing Authorization header".into())
+            ApiError::Unauthenticated("Missing Authorization header".into())
         })?;
     let token = auth_header
         .split_once(' ')
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .ok_or_else(|| {
-            ApiError::AuthError("Invalid Authorization header format".into())
+            ApiError::Unauthenticated(
+                "Invalid Authorization header format".into(),
+            )
         })?
         .1
         .trim();
@@ -71,7 +73,7 @@ impl FederationAuth {
         if let Some(user_ref) = &user_ref
             && user_ref.host != host
         {
-            return Err(ApiError::AuthError(format!(
+            return Err(ApiError::Forbidden(format!(
                 "Federation delegation mismatch: {host} cannot act for {user_ref}"
             )));
         }
@@ -132,7 +134,7 @@ mod tests {
         let headers = make_headers(None);
         let err = extract_bearer_token(&headers).unwrap_err();
         match err {
-            ApiError::AuthError(msg) => {
+            ApiError::Unauthenticated(msg) => {
                 assert!(msg.contains("Missing Authorization"))
             }
             _ => panic!("unexpected error type"),
@@ -145,7 +147,7 @@ mod tests {
         let headers = make_headers(Some("Token abc.def.ghi"));
         let err = extract_bearer_token(&headers).unwrap_err();
         match err {
-            ApiError::AuthError(msg) => {
+            ApiError::Unauthenticated(msg) => {
                 assert!(msg.contains("Invalid Authorization"))
             }
             _ => panic!("unexpected error type"),
@@ -180,7 +182,7 @@ mod tests {
         headers.insert(header::AUTHORIZATION, value);
         let err = extract_bearer_token(&headers).unwrap_err();
         match err {
-            ApiError::AuthError(msg) => {
+            ApiError::Unauthenticated(msg) => {
                 assert!(msg.contains("Missing Authorization"));
             }
             _ => panic!("unexpected error type"),

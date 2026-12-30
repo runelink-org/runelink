@@ -170,10 +170,9 @@ pub async fn delete(
 
 /// A group's title, trimmed. Titles may be left out, but not empty.
 pub fn normalize_title(title: Option<&str>) -> ApiResult<Option<String>> {
-    match title.map(str::trim) {
-        Some("") => Err(ApiError::BadRequest("Title cannot be empty".into())),
-        title => Ok(title.map(String::from)),
-    }
+    let title = title.map(str::trim);
+    super::check_text(title, None)?;
+    Ok(title.map(String::from))
 }
 
 /// Change a group's title.

@@ -29,7 +29,7 @@ fn user(session: &Session) -> ApiResult<&UserRef> {
     session
         .user_ref
         .as_ref()
-        .ok_or_else(|| ApiError::AuthError("Threads need a user".into()))
+        .ok_or_else(|| ApiError::Forbidden("Threads need a user".into()))
 }
 
 /// A member's read position in a thread, at one of its messages, or at none.

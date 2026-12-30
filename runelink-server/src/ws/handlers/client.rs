@@ -1361,7 +1361,7 @@ pub(super) async fn handle_client_request(
             let session =
                 authorize_client(state, conn_id, Requirement::Client).await?;
             let user_ref = session.user_ref.ok_or_else(|| {
-                ApiError::AuthError("Only users have presence statuses".into())
+                ApiError::Forbidden("Only users have presence statuses".into())
             })?;
             state.presence.choose(user_ref, status);
             Ok(ClientWsReply::PresenceStatusUpdate)
@@ -1371,7 +1371,7 @@ pub(super) async fn handle_client_request(
             let session =
                 authorize_client(state, conn_id, Requirement::Client).await?;
             let user_ref = session.user_ref.ok_or_else(|| {
-                ApiError::AuthError("Only users can be typing".into())
+                ApiError::Forbidden("Only users can be typing".into())
             })?;
             let unique = text_channel_refs.iter().collect::<HashSet<_>>();
             if unique.len() > MAX_TYPING_CHANNELS {

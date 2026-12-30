@@ -57,7 +57,7 @@ pub async fn create_api_token(
 ) -> ApiResult<CreatedApiToken> {
     let auth = session.client_auth()?;
     let name = validate_login_name(&new_token.name)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("name", error))?;
     if new_token
         .expires_at
         .is_some_and(|expires_at| expires_at <= OffsetDateTime::now_utc())
@@ -132,7 +132,7 @@ pub async fn create_linked_account(
 ) -> ApiResult<User> {
     let manager = &session.client_auth()?.user_ref;
     let name = validate_username(&new_account.name)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("name", error))?;
     let new_user = NewUser {
         name,
         host: state.config.public_host().clone(),
@@ -160,7 +160,7 @@ pub async fn get_linked_account(
 ) -> ApiResult<(UserRef, LoginId)> {
     let manager = &session.client_auth()?.user_ref;
     let name = validate_username(name)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("name", error))?;
     let user_ref = UserRef::new(name, manager.host.clone());
     let login_id = queries::logins::get_manager_login(
         &state.db_pool,

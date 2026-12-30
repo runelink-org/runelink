@@ -1,3 +1,4 @@
+use runelink_client::validation::validate_message_body;
 use runelink_types::{
     asset::{Asset, AssetId, MAX_ATTACHMENTS},
     channel::{TextChannelId, TextChannelOwner},
@@ -199,6 +200,7 @@ pub async fn insert(
     new_message: &NewMessage,
     created_at: OffsetDateTime,
 ) -> ApiResult<Message> {
+    check_body(&new_message.body)?;
     if let Some(metadata) = &new_message.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
@@ -570,6 +572,11 @@ pub async fn delete(
     Ok(message)
 }
 
+fn check_body(body: &str) -> ApiResult<()> {
+    validate_message_body(body)
+        .map_err(|error| ApiError::invalid_field("body", error))
+}
+
 /// Edit a message, which has to be rolled back if this fails. `now` is the
 /// edit time, chosen by the caller.
 pub async fn update(
@@ -580,6 +587,9 @@ pub async fn update(
     update: &runelink_types::message::MessageUpdate,
     now: OffsetDateTime,
 ) -> ApiResult<Message> {
+    if let Some(body) = &update.body {
+        check_body(body)?;
+    }
     if let Some(Some(metadata)) = &update.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;

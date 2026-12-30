@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
-use reqwest::{Client, StatusCode};
-use runelink_client::{Error as ClientError, requests};
+use reqwest::Client;
+use runelink_client::{Error as ClientError, requests, ws::HostErrorKind};
 use runelink_types::{
     channel::{ServerChannel, TextChannelRef},
     message::NewMessage,
@@ -596,13 +596,13 @@ pub async fn leave(
 
 /// Hosts know of no read position in a thread the user isn't in.
 pub fn not_in_thread(error: ClientError) -> CliError {
-    match error {
-        ClientError::Status(StatusCode::NOT_FOUND, _) => CliError::NotFound(
+    if error.is_host_error(&HostErrorKind::NotFound) {
+        return CliError::NotFound(
             "You aren't in that thread. Join it with `rune channel join`."
                 .into(),
-        ),
-        error => error.into(),
+        );
     }
+    error.into()
 }
 
 pub fn print_thread(thread: &ServerThread, user_names: UserNames) {

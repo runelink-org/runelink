@@ -144,7 +144,8 @@ impl Error {
     /// own words must not reach models as if they were of the user's host.
     fn file(error: runelink_client::Error) -> Self {
         match error {
-            runelink_client::Error::Status(status, _) => {
+            runelink_client::Error::Host { status, .. }
+            | runelink_client::Error::Status(status, _) => {
                 Self::FileStatus(status)
             }
             _ => Self::FileUnreachable,
@@ -224,23 +225,13 @@ async fn run<T: Tool>(
     T::content(parse::<T>(arguments)?.run(session).await?)
 }
 
-/// Hosts explain errors in JSON, which only needs its message here.
 fn client_error_message(error: &runelink_client::Error) -> String {
-    let (status, body) = match error {
-        runelink_client::Error::Status(status, body) => (status, body),
+    match error {
         // These name the URL of the API
         runelink_client::Error::Reqwest(_) => {
-            return "Got no valid answer from the host".into();
+            "Got no valid answer from the host".into()
         }
-        _ => return error.to_string(),
-    };
-    let message = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|body| Some(body.get("error")?.as_str()?.to_string()));
-    match message {
-        Some(message) => message,
-        None if *status == StatusCode::NOT_FOUND => "Not found".into(),
-        None => error.to_string(),
+        _ => error.to_string(),
     }
 }
 

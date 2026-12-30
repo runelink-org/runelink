@@ -167,7 +167,7 @@ async fn server_profiles_reach_members_on_other_hosts() {
                 profile_update: ProfileUpdate::default(),
             })
             .await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
 
     // Without its last field, nothing is left of it.
@@ -210,19 +210,19 @@ async fn only_admins_send_messages_with_profiles() {
 
     assert_kind(
         bob.create_profile(&server_ref.host, owner, "Eve").await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
     assert_kind(
         bob.update_profile(&dana_ref, "Eve").await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
     assert_kind(
         bob.send_as(&text_channel, Some(dana_id), None).await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
     assert_kind(
         bob.send_as(&text_channel, None, Some(sent_at)).await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
 
     // Nor along with a thread.
@@ -239,7 +239,7 @@ async fn only_admins_send_messages_with_profiles() {
             new_thread: Box::new(new_thread),
         })
         .await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
 
     // Neither another server's profiles nor members' own can be linked to.
@@ -341,7 +341,7 @@ async fn group_dm_admins_send_messages_with_profiles() {
         .unwrap();
     assert_kind(
         bob.create_profile(&group.host, owner, "Eve").await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
     let message = alice
         .send_as(&group.text_channel_ref(), Some(dana.profile.id), None)
@@ -364,13 +364,13 @@ async fn group_dm_admins_send_messages_with_profiles() {
     let owner = TextChannelOwner::DmChannel(direct.id);
     assert_kind(
         alice.create_profile(&direct.host, owner, "Dana").await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
     let sent_at = OffsetDateTime::UNIX_EPOCH;
     assert_kind(
         alice
             .send_as(&direct.text_channel_ref(), None, Some(sent_at))
             .await,
-        HostErrorKind::Auth,
+        HostErrorKind::Forbidden,
     );
 }

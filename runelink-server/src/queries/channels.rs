@@ -81,6 +81,10 @@ pub async fn insert(
     server_id: ServerId,
     new_channel: &NewServerChannel,
 ) -> ApiResult<ServerChannel> {
+    super::check_text(
+        Some(&new_channel.title),
+        new_channel.description.as_deref(),
+    )?;
     if let Some(metadata) = &new_channel.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
@@ -465,13 +469,10 @@ pub async fn update(
     channel_id: ServerChannelId,
     update: &runelink_types::channel::ServerChannelUpdate,
 ) -> ApiResult<ServerChannel> {
-    if update
-        .title
-        .as_ref()
-        .is_some_and(|title| title.trim().is_empty())
-    {
-        return Err(ApiError::BadRequest("Title cannot be empty".into()));
-    }
+    super::check_text(
+        update.title.as_deref(),
+        update.description.as_ref().and_then(Option::as_deref),
+    )?;
     if let Some(Some(metadata)) = &update.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;

@@ -1,5 +1,4 @@
-use reqwest::StatusCode;
-use runelink_client::requests;
+use runelink_client::{requests, ws::HostErrorKind};
 use runelink_types::{SignupRequest, UserRef};
 use serde::Serialize;
 use std::time::Duration;
@@ -380,12 +379,14 @@ pub async fn handle_account_commands(
                     )
                     .await
                     .map_err(|error| match error {
-                        runelink_client::Error::Status(
-                            StatusCode::NOT_FOUND,
-                            _,
-                        ) => CliError::NotFound(format!(
-                            "User not found: {user_ref}"
-                        )),
+                        error
+                            if error
+                                .is_host_error(&HostErrorKind::NotFound) =>
+                        {
+                            CliError::NotFound(format!(
+                                "User not found: {user_ref}"
+                            ))
+                        }
                         error => error.into(),
                     })?;
                     ctx.config.update(|config| {

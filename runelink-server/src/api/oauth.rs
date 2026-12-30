@@ -97,7 +97,7 @@ impl From<ApiError> for TokenError {
     fn from(error: ApiError) -> Self {
         match error {
             // The user may have been deleted
-            ApiError::AuthError(_) | ApiError::ForeignKeyViolation => {
+            ApiError::Unauthenticated(_) | ApiError::ForeignKeyViolation => {
                 Self::InvalidGrant
             }
             error => Self::Server(error),

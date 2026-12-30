@@ -365,18 +365,24 @@ async fn apply(
                 ))
                 .with_user_update(user_ref, membership_upserted(membership)));
             }
+            let server =
+                queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
+                    .await?;
+            // Host admins see every server
+            let is_known = server.is_listed() || by_host_admin;
             if queries::bans::get_by_server(&mut *conn, server_id)
                 .await?
                 .iter()
                 .any(|ban| ban.target.covers(&user_ref))
             {
-                return Err(ApiError::AuthError(format!(
-                    "{user_ref} is banned from the server"
-                )));
+                return Err(if is_known {
+                    ApiError::Forbidden(format!(
+                        "{user_ref} is banned from the server"
+                    ))
+                } else {
+                    ApiError::NotFound
+                });
             }
-            let server =
-                queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
-                    .await?;
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(&mut *conn, remote_user).await?;
             }
@@ -401,7 +407,11 @@ async fn apply(
                     &user_ref,
                     user.created_at,
                 )
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    ApiError::Forbidden(_) if !is_known => ApiError::NotFound,
+                    error => error,
+                })?;
             }
             membership_outcome(ctx, conn, server_id, &user_ref)
                 .await?
@@ -980,7 +990,7 @@ async fn use_invite(
                 queries::invites::is_for_account(invite, account_created_at)
             })
             .ok_or_else(|| {
-                ApiError::AuthError(
+                ApiError::Forbidden(
                     "Joining this server takes a valid invite".into(),
                 )
             })?;

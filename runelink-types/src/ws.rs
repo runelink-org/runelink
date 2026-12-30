@@ -82,6 +82,17 @@ pub struct WsError {
     pub details: Option<Value>,
 }
 
+/// The `details` of the error for a request that needs a peer host which can't
+/// be reached or doesn't answer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnreachablePeer {
+    pub host: Host,
+}
+
+impl UnreachablePeer {
+    pub const CODE: &str = "peer_unreachable";
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuthTokenAccessRequest {
     pub access_token: String,

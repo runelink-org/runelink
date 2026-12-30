@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, time::Duration};
 use runelink_types::{
     channel::TextChannelOwner,
     host::Host,
-    server::{ServerMove, ServerRef},
+    server::{ServerId, ServerMove, ServerRef},
     user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -133,6 +133,10 @@ impl Facts for UserFacts<'_> {
         _user_ref: &UserRef,
     ) -> ApiResult<Option<Role>> {
         Ok(None)
+    }
+
+    async fn is_listed(&mut self, _server_id: ServerId) -> ApiResult<bool> {
+        Ok(false)
     }
 }
 

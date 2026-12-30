@@ -83,7 +83,9 @@ pub async fn authenticate_access_token(
         let session_id = decode_access_token(state, access_token)?.session_id;
         queries::logins::find_session(&state.db_pool, session_id).await?
     };
-    auth.ok_or_else(|| ApiError::AuthError("Expired or revoked token".into()))
+    auth.ok_or_else(|| {
+        ApiError::Unauthenticated("The login expired or was revoked".into())
+    })
 }
 
 fn decode_access_token(
@@ -100,7 +102,11 @@ fn decode_access_token(
         &state.key_manager.decoding_key,
         &validation,
     )
-    .map_err(|_| ApiError::AuthError("Invalid or expired token".into()))?;
+    .map_err(|_| {
+        ApiError::Unauthenticated(
+            "The access token is invalid or expired".into(),
+        )
+    })?;
     Ok(data.claims)
 }
 
@@ -133,7 +139,7 @@ pub async fn authenticate_connection(
     .await
     {
         Ok(inactive) if inactive.is_empty() => return Ok(()),
-        Ok(_) => ApiError::AuthError("No longer logged in".into()),
+        Ok(_) => ApiError::Unauthenticated("No longer logged in".into()),
         Err(error) => error,
     };
     state
@@ -210,7 +216,7 @@ pub async fn signup(
     request: SignupRequest,
 ) -> ApiResult<User> {
     let name = validate_username(&request.name)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("name", error))?;
     let new_user = NewUser {
         name,
         host: state.config.public_host().clone(),
@@ -234,16 +240,20 @@ pub async fn issue_password_token(
     request: AuthTokenPasswordRequest,
 ) -> ApiResult<IssuedClientToken> {
     let username = validate_username(&request.username)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("username", error))?;
     let user_ref = UserRef::new(username, state.config.public_host().clone());
     let login =
         queries::logins::get_password(&state.db_pool, &user_ref).await?;
     run_password_work(move || {
-        let parsed_hash = PasswordHash::new(&login.password_hash)
-            .map_err(|_| ApiError::AuthError("invalid password hash".into()))?;
+        let parsed_hash =
+            PasswordHash::new(&login.password_hash).map_err(|_| {
+                ApiError::Unauthenticated("The password is incorrect".into())
+            })?;
         Argon2::default()
             .verify_password(request.password.as_bytes(), &parsed_hash)
-            .map_err(|_| ApiError::AuthError("invalid credentials".into()))
+            .map_err(|_| {
+                ApiError::Unauthenticated("The password is incorrect".into())
+            })
     })
     .await??;
     start_session(
@@ -271,7 +281,7 @@ pub async fn start_session(
     let session_name = session_name
         .map(|name| validate_login_name(&name))
         .transpose()
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("session_name", error))?;
     let now = OffsetDateTime::now_utc();
     let mut tx = state.db_pool.begin().await?;
     queries::logins::touch(&mut *tx, login_id).await?;
@@ -301,7 +311,9 @@ pub async fn issue_app_token(
     let inactive =
         queries::logins::find_inactive(&state.db_pool, &approved_by).await?;
     if !inactive.is_empty() {
-        return Err(ApiError::AuthError("The approval was revoked".into()));
+        return Err(ApiError::Unauthenticated(
+            "The approval was revoked".into(),
+        ));
     }
     let login_id = queries::logins::upsert_app(
         &state.db_pool,
@@ -339,7 +351,7 @@ pub async fn issue_refresh_token(
     )
     .await?
     .ok_or_else(|| {
-        ApiError::AuthError("Expired or revoked refresh token".into())
+        ApiError::Unauthenticated("The login expired or was revoked".into())
     })?;
     queries::logins::expire_refresh_token_by(
         &mut *tx,

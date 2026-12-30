@@ -2,8 +2,9 @@ use std::{error::Error as StdError, sync::Arc};
 
 use runelink_types::{
     capability::Capability,
+    host::Host,
     message::{DuplicateMessage, MessageRef},
-    ws::WsError,
+    ws::{UnreachablePeer, WsError},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -73,25 +74,30 @@ pub enum Error {
     },
 }
 
-/// An error reply from the host.
+/// An error reply from the host, the same over HTTP and websockets.
 #[derive(Clone, Debug, Error)]
 #[error("{message}")]
 pub struct HostError {
     pub kind: HostErrorKind,
     /// Written by the host for people to read
     pub message: String,
+    /// More about the error, such as the `field` of a request that is invalid
     pub details: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HostErrorKind {
-    /// The host did not authenticate the connection, or did not allow the
-    /// request, such as an action that needs a server admin (`auth_error`).
-    Auth,
+    /// The request needs a login, or its credentials are wrong, expired, or
+    /// revoked (`unauthenticated`).
+    Unauthenticated,
+    /// The user isn't allowed to do this, such as an action that needs a server
+    /// admin (`forbidden`).
+    Forbidden,
     /// The host rejected the request as invalid (`bad_request`).
     BadRequest,
-    /// A resource the request names does not exist (`not_found`).
+    /// A resource the request names does not exist, or the user may not know
+    /// that it does (`not_found`).
     NotFound,
     /// The request conflicts with the resource's current state, such as an
     /// edit of an outdated version or a duplicate (`conflict`).
@@ -99,9 +105,14 @@ pub enum HostErrorKind {
     /// The author already sent a message with the new message's idempotency
     /// key, so it wasn't sent again (`duplicate_message`).
     DuplicateMessage { message_ref: MessageRef },
-    /// The host could not complete the request, such as when a peer host is
-    /// unavailable (`internal_error`), or replied with an error code this
-    /// client does not know.
+    /// The host could not reach a peer host that the request needs, or got no
+    /// answer from it in time, so that it may still have carried out the
+    /// request (`peer_unreachable`).
+    PeerUnreachable { host: Host },
+    /// The host can't do this right now, so try again (`unavailable`).
+    Unavailable,
+    /// The host failed to complete the request (`internal_error`), or replied
+    /// with an error code this client does not know.
     Internal { code: String },
 }
 
@@ -127,33 +138,57 @@ impl Error {
         host: &str,
         capability: Capability,
     ) -> Self {
+        if error.code == "unsupported_capability" {
+            return Self::UnsupportedCapability {
+                host: host.into(),
+                capability,
+                issue: Some(error.message),
+            };
+        }
+        match HostError::try_from(error) {
+            Ok(error) => Self::Host(error),
+            Err(InvalidDetails(code)) => {
+                Self::protocol(format!("Invalid details in a {code} error"))
+            }
+        }
+    }
+}
+
+/// An error reply lacks the details that its code comes with.
+#[derive(Clone, Debug, Error)]
+#[error("invalid details in a {0} error")]
+pub struct InvalidDetails(String);
+
+impl TryFrom<WsError> for HostError {
+    type Error = InvalidDetails;
+
+    /// The error by its code.
+    fn try_from(error: WsError) -> Result<Self, InvalidDetails> {
+        fn details<'a, T: Deserialize<'a>>(
+            error: &'a WsError,
+        ) -> Result<T, InvalidDetails> {
+            error
+                .details
+                .as_ref()
+                .and_then(|details| T::deserialize(details).ok())
+                .ok_or_else(|| InvalidDetails(error.code.clone()))
+        }
         let kind = match error.code.as_str() {
-            "auth_error" => HostErrorKind::Auth,
+            "unauthenticated" => HostErrorKind::Unauthenticated,
+            "forbidden" => HostErrorKind::Forbidden,
             "bad_request" => HostErrorKind::BadRequest,
             "not_found" => HostErrorKind::NotFound,
             "conflict" => HostErrorKind::Conflict,
-            DuplicateMessage::CODE => {
-                let Some(Ok(duplicate)) =
-                    error.details.as_ref().map(DuplicateMessage::deserialize)
-                else {
-                    return Self::protocol(
-                        "Invalid details in a duplicate_message error",
-                    );
-                };
-                HostErrorKind::DuplicateMessage {
-                    message_ref: duplicate.message_ref,
-                }
-            }
-            "unsupported_capability" => {
-                return Self::UnsupportedCapability {
-                    host: host.into(),
-                    capability,
-                    issue: Some(error.message),
-                };
-            }
-            _ => HostErrorKind::Internal { code: error.code },
+            DuplicateMessage::CODE => HostErrorKind::DuplicateMessage {
+                message_ref: details::<DuplicateMessage>(&error)?.message_ref,
+            },
+            UnreachablePeer::CODE => HostErrorKind::PeerUnreachable {
+                host: details::<UnreachablePeer>(&error)?.host,
+            },
+            "unavailable" => HostErrorKind::Unavailable,
+            code => HostErrorKind::Internal { code: code.into() },
         };
-        Self::Host(HostError {
+        Ok(Self {
             kind,
             message: error.message,
             details: error.details,

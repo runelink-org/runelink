@@ -4,6 +4,10 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const MAX_USERNAME_LENGTH: usize = 32;
 pub const MAX_LOGIN_NAME_LENGTH: usize = 100;
+/// In characters, like the limits below, for every kind of resource.
+pub const MAX_TITLE_LENGTH: usize = 200;
+pub const MAX_DESCRIPTION_LENGTH: usize = 4_000;
+pub const MAX_MESSAGE_LENGTH: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValidationError {
@@ -11,6 +15,10 @@ pub enum ValidationError {
     UsernameTooLong,
     InvalidLoginName,
     InvalidHost,
+    TitleEmpty,
+    TitleTooLong,
+    DescriptionTooLong,
+    MessageTooLong,
 }
 
 impl fmt::Display for ValidationError {
@@ -29,6 +37,19 @@ impl fmt::Display for ValidationError {
             Self::InvalidHost => write!(
                 f,
                 "Expected a host name or IP address, with an optional port."
+            ),
+            Self::TitleEmpty => write!(f, "Titles cannot be empty."),
+            Self::TitleTooLong => write!(
+                f,
+                "Titles cannot be longer than {MAX_TITLE_LENGTH} characters."
+            ),
+            Self::DescriptionTooLong => write!(
+                f,
+                "Descriptions cannot be longer than {MAX_DESCRIPTION_LENGTH} characters."
+            ),
+            Self::MessageTooLong => write!(
+                f,
+                "Messages cannot be longer than {MAX_MESSAGE_LENGTH} characters."
             ),
         }
     }
@@ -82,6 +103,30 @@ pub fn validate_login_name(input: &str) -> Result<String, ValidationError> {
         return Err(ValidationError::InvalidLoginName);
     }
     Ok(name.to_owned())
+}
+
+pub fn validate_title(title: &str) -> Result<(), ValidationError> {
+    if title.trim().is_empty() {
+        return Err(ValidationError::TitleEmpty);
+    }
+    if title.chars().count() > MAX_TITLE_LENGTH {
+        return Err(ValidationError::TitleTooLong);
+    }
+    Ok(())
+}
+
+pub fn validate_description(description: &str) -> Result<(), ValidationError> {
+    if description.chars().count() > MAX_DESCRIPTION_LENGTH {
+        return Err(ValidationError::DescriptionTooLong);
+    }
+    Ok(())
+}
+
+pub fn validate_message_body(body: &str) -> Result<(), ValidationError> {
+    if body.chars().count() > MAX_MESSAGE_LENGTH {
+        return Err(ValidationError::MessageTooLong);
+    }
+    Ok(())
 }
 
 /// Parses a host that a person entered, which may also have a URL scheme or

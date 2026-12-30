@@ -19,9 +19,7 @@ pub(super) async fn authorize_client(
         .authenticated(conn_id)
         .await
         .ok_or_else(|| {
-            ApiError::AuthError(
-                "Client websocket connection is not authenticated".into(),
-            )
+            ApiError::Unauthenticated("This connection isn't logged in".into())
         })?;
     // Only now, since a later request may log in as another user
     if super::IS_READ.try_get().unwrap_or(false) {
@@ -42,8 +40,8 @@ pub(super) async fn authorize_federation(
         .authenticated_host(conn_id)
         .await
         .ok_or_else(|| {
-            ApiError::AuthError(
-                "Federation websocket connection is not authenticated".into(),
+            ApiError::Unauthenticated(
+                "This connection isn't authenticated".into(),
             )
         })?;
     let auth = FederationAuth::new(host, delegated_user_ref)?;

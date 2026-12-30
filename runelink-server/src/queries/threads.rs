@@ -148,14 +148,6 @@ macro_rules! query_threads {
     };
 }
 
-/// A title must have text, if it is given.
-fn check_title(title: Option<&String>) -> ApiResult<()> {
-    if title.is_some_and(|title| title.trim().is_empty()) {
-        return Err(ApiError::BadRequest("Title cannot be empty".into()));
-    }
-    Ok(())
-}
-
 /// Insert a thread, along with the text channel it owns, returning both
 /// IDs. A starter message that already started a thread is a conflict.
 pub async fn insert(
@@ -165,7 +157,7 @@ pub async fn insert(
     new_thread: &NewServerThread,
     creator: &UserRef,
 ) -> ApiResult<(ServerThreadId, TextChannelId)> {
-    check_title(new_thread.title.as_ref())?;
+    super::check_text(new_thread.title.as_deref(), None)?;
     if let Some(metadata) = &new_thread.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
@@ -497,7 +489,7 @@ pub async fn update(
     thread_id: ServerThreadId,
     update: &ServerThreadUpdate,
 ) -> ApiResult<ServerThread> {
-    check_title(update.title.as_ref().and_then(Option::as_ref))?;
+    super::check_text(update.title.as_ref().and_then(Option::as_deref), None)?;
     if let Some(Some(metadata)) = &update.metadata {
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;

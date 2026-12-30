@@ -28,7 +28,7 @@ pub async fn create(
         ));
     }
     let name = validate_username(&new_user.name)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("name", error))?;
     let new_user = NewUser {
         name,
         // This host's own name, however the request spelled it

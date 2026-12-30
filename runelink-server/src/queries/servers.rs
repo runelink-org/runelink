@@ -48,6 +48,10 @@ pub async fn insert(
     server_id: ServerId,
     new_server: &NewServer,
 ) -> ApiResult<Server> {
+    super::check_text(
+        Some(&new_server.title),
+        new_server.description.as_deref(),
+    )?;
     let row = sqlx::query_as!(
         LocalServerRow,
         r#"
@@ -67,6 +71,25 @@ pub async fn insert(
     .fetch_one(executor)
     .await?;
     Ok(row.into_server(config))
+}
+
+/// Whether anyone may know that a server exists, as [`Server::is_listed`] says,
+/// if it does.
+pub async fn is_listed(
+    executor: impl PgExecutor<'_>,
+    server_id: ServerId,
+) -> ApiResult<bool> {
+    let is_listed = sqlx::query_scalar!(
+        r#"
+        SELECT visibility = 'public' OR discoverable AS "is_listed!"
+        FROM servers
+        WHERE id = $1
+        "#,
+        server_id.as_uuid(),
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(is_listed.unwrap_or(false))
 }
 
 /// Cache a remote server, unless a newer version is cached.
@@ -285,13 +308,10 @@ pub async fn update(
     server_id: ServerId,
     update: &ServerUpdate,
 ) -> ApiResult<Server> {
-    if update
-        .title
-        .as_ref()
-        .is_some_and(|title| title.trim().is_empty())
-    {
-        return Err(ApiError::BadRequest("Title cannot be empty".into()));
-    }
+    super::check_text(
+        update.title.as_deref(),
+        update.description.as_ref().and_then(Option::as_deref),
+    )?;
     let mut row = sqlx::query_as::<_, LocalServerRow>(
         "SELECT * FROM servers WHERE id = $1",
     )

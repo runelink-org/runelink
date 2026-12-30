@@ -115,6 +115,6 @@ impl HostUrls {
             &validation,
         )
         .map(|token| (token.claims.sub, token.claims.user))
-        .map_err(|_| ApiError::AuthError("Invalid or expired URL".into()))
+        .map_err(|_| ApiError::Forbidden("Invalid or expired URL".into()))
     }
 }

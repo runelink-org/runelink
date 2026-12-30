@@ -202,7 +202,7 @@ pub(super) fn normalize_display_name(
     } else {
         return Ok(name.into());
     };
-    Err(ApiError::BadRequest(error))
+    Err(ApiError::invalid_field("display_name", error))
 }
 
 /// The most characters a bio can have.

@@ -483,7 +483,7 @@ async fn host_admins_set_the_limits_of_users() {
     };
 
     let refused = admin.update_user_limits(&bob.user_ref, set_daily(Some(1)));
-    assert_refused(refused.await, HostErrorKind::Auth);
+    assert_refused(refused.await, HostErrorKind::Forbidden);
     host.execute("UPDATE users SET role = 'admin' WHERE name = 'admin'")
         .await;
 
@@ -544,7 +544,7 @@ async fn asset_stores_can_have_a_total_limit() {
     let other_channel = admin.create_channel().await;
     alice.join(channel.server_ref()).await;
     let refused = alice.update_store_limit(&text_channel, None).await;
-    assert_refused(refused, HostErrorKind::Auth);
+    assert_refused(refused, HostErrorKind::Forbidden);
     host.execute("UPDATE users SET role = 'admin' WHERE name = 'admin'")
         .await;
 

@@ -402,11 +402,9 @@ impl FederationWsManager {
         let result = tokio::time::timeout(timeout, rx).await;
         match result {
             Ok(Ok(Ok(reply))) => Ok(reply),
-            Ok(Ok(Err(remote_error))) => Err(FederationRequestError::Remote {
-                code: remote_error.code.clone(),
-                message: remote_error.message.clone(),
-                error: Box::new(remote_error),
-            }),
+            Ok(Ok(Err(remote_error))) => {
+                Err(FederationRequestError::Remote(Box::new(remote_error)))
+            }
             Ok(Err(_)) => {
                 Err(FederationRequestError::ChannelClosed { request_id })
             }

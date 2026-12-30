@@ -91,14 +91,14 @@ pub(super) async fn handle_federation_update(
 ) -> ApiResult<()> {
     debug!("WS federation: update from {sender}: {update:#?}");
     if state.config.locality(sender).is_local() {
-        return Err(ApiError::AuthError(
+        return Err(ApiError::Forbidden(
             "Federation updates cannot come from the local host".into(),
         ));
     }
     if let Some(owner) = update.owner()
         && owner != sender
     {
-        return Err(ApiError::AuthError(format!(
+        return Err(ApiError::Forbidden(format!(
             "{sender} cannot send updates about resources on {owner}"
         )));
     }
@@ -593,7 +593,7 @@ pub(super) async fn handle_federation_request(
                 .authenticated_host(conn_id)
                 .await;
             if sender.as_ref() != Some(&user.host) {
-                return Err(ApiError::AuthError(
+                return Err(ApiError::Forbidden(
                     "Peers may only add memberships for their own users".into(),
                 ));
             }
@@ -1667,7 +1667,7 @@ pub(super) async fn handle_federation_request(
                 .authenticated_host(conn_id)
                 .await
                 .ok_or_else(|| {
-                    ApiError::AuthError("Only peers add DM channels".into())
+                    ApiError::Forbidden("Only peers add DM channels".into())
                 })?;
             ops::dm_channels::cache(state, &sender, &memberships).await?;
             Ok(FederationWsReply::DmMembershipsCache)
@@ -1918,7 +1918,7 @@ pub(super) async fn handle_federation_request(
                 .authenticated_host(conn_id)
                 .await
                 .ok_or_else(|| {
-                    ApiError::AuthError("Typing is only sent to peers".into())
+                    ApiError::Forbidden("Typing is only sent to peers".into())
                 })?;
             let snapshot = state.presence.typing_snapshot(host).await?;
             Ok(FederationWsReply::PresenceTypingGet(snapshot))

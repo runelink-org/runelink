@@ -83,7 +83,7 @@ pub async fn check_request(
         return Err(invalid("The app doesn't list this redirect URI"));
     }
     let app_name = validate_login_name(&metadata.client_name)
-        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        .map_err(|error| ApiError::invalid_field("client_name", error))?;
     Ok(CheckedRequest {
         problem: find_problem(&state.config.public_url, &request),
         request,

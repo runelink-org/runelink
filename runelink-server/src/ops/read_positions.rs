@@ -32,7 +32,7 @@ use crate::{
 /// The session's user, whose read positions it reads and moves.
 fn reader(session: &Session) -> ApiResult<&UserRef> {
     session.user_ref.as_ref().ok_or_else(|| {
-        ApiError::AuthError("Read positions belong to a user".into())
+        ApiError::Forbidden("Read positions belong to a user".into())
     })
 }
 

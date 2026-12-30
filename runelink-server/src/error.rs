@@ -3,12 +3,13 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use runelink_client::Error as ClientError;
 use runelink_types::{
+    Host,
     message::{DuplicateMessage, MessageRef},
-    ws::WsError,
+    ws::{UnreachablePeer, WsError},
 };
 use serde::Serialize;
+use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -16,9 +17,6 @@ pub type ApiResult<T> = std::result::Result<T, ApiError>;
 
 #[derive(Error, Debug)]
 pub enum ApiError {
-    #[error("Database connection error: {0}")]
-    DbConnectionError(String),
-
     #[error("Unique constraint violation")]
     UniqueViolation,
 
@@ -39,27 +37,42 @@ pub enum ApiError {
     #[error("Database error: {0}")]
     DatabaseError(String),
 
-    #[error("Unauthorized: {0}")]
-    AuthError(String),
+    /// The request needs a login, or its credentials don't work. Clients log
+    /// in again when they get this, so it is never for a failed permission
+    /// check, nor for what a peer says of this host.
+    #[error("Unauthenticated: {0}")]
+    Unauthenticated(String),
+
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
 
     #[error("Bad request: {0}")]
     BadRequest(String),
+
+    /// A field of the request is invalid, by its name in the protocol.
+    #[error("Bad request: {message}")]
+    InvalidField { field: String, message: String },
+
+    /// A peer host can't be reached or doesn't answer. The message says which.
+    #[error("{message}")]
+    PeerUnreachable { host: Host, message: String },
+
+    /// The host can't do this right now, but may if asked again.
+    #[error("Unavailable: {0}")]
+    Unavailable(String),
 
     #[error("Unknown error: {0}")]
     Unknown(String),
 
     #[error("Internal error: {0}")]
     Internal(String),
-
-    #[error("Upstream error: {0}")]
-    Client(#[from] ClientError),
 }
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
         match e {
             sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => {
-                ApiError::DbConnectionError(e.to_string())
+                ApiError::Unavailable(e.to_string())
             }
 
             sqlx::Error::Database(db_err) => match db_err.code().as_deref() {
@@ -80,14 +93,93 @@ impl From<sqlx::Error> for ApiError {
 }
 
 impl ApiError {
-    /// Details for clients, the same over HTTP and WebSockets.
-    fn duplicate_details(&self) -> Option<DuplicateMessage> {
-        match self {
-            ApiError::DuplicateMessage(message_ref) => Some(DuplicateMessage {
-                message_ref: message_ref.clone(),
-            }),
-            _ => None,
+    pub fn invalid_field(field: &str, error: impl ToString) -> Self {
+        Self::InvalidField {
+            field: field.into(),
+            message: error.to_string(),
         }
+    }
+
+    /// The HTTP status, and the error for clients and peers, which is the same
+    /// over HTTP and WebSockets.
+    fn into_reply(self) -> (StatusCode, WsError) {
+        let log_message = self.to_string();
+        let (status, code, message, details) = match self {
+            Self::Unauthenticated(message) => {
+                (StatusCode::UNAUTHORIZED, "unauthenticated", message, None)
+            }
+            Self::Forbidden(message) => {
+                (StatusCode::FORBIDDEN, "forbidden", message, None)
+            }
+            Self::BadRequest(message) => {
+                (StatusCode::BAD_REQUEST, "bad_request", message, None)
+            }
+            Self::InvalidField { field, message } => (
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                message,
+                Some(json!({ "field": field })),
+            ),
+            // The same whether it is missing or the user may not know of it
+            Self::NotFound => (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "This doesn't exist, or you don't have access to it".into(),
+                None,
+            ),
+            Self::Conflict(message) => {
+                (StatusCode::CONFLICT, "conflict", message, None)
+            }
+            Self::UniqueViolation => (
+                StatusCode::CONFLICT,
+                "conflict",
+                "This already exists".into(),
+                None,
+            ),
+            Self::ForeignKeyViolation => (
+                StatusCode::CONFLICT,
+                "conflict",
+                "Something this needs no longer exists".into(),
+                None,
+            ),
+            Self::DuplicateMessage(message_ref) => (
+                StatusCode::CONFLICT,
+                DuplicateMessage::CODE,
+                log_message,
+                Some(json!(DuplicateMessage { message_ref })),
+            ),
+            Self::PeerUnreachable { host, message } => (
+                StatusCode::BAD_GATEWAY,
+                UnreachablePeer::CODE,
+                message,
+                Some(json!(UnreachablePeer { host })),
+            ),
+            Self::Unavailable(_) => {
+                log::warn!("A request failed for now: {log_message}");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    "The host can't do this right now. Try again.".into(),
+                    None,
+                )
+            }
+            // The cause may hold what isn't for others, so it is only logged
+            Self::DatabaseError(_) | Self::Internal(_) | Self::Unknown(_) => {
+                log::error!("A request failed: {log_message}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "Something went wrong on the host".into(),
+                    None,
+                )
+            }
+        };
+        let error = WsError {
+            code: code.into(),
+            message,
+            details,
+        };
+        (status, error)
     }
 }
 
@@ -100,38 +192,18 @@ impl From<JoinError> for ApiError {
 #[derive(Serialize)]
 struct ErrorResponse {
     error: String,
-    /// Only for errors that clients handle by code, like their WebSocket
-    /// replies, with the same details.
+    code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<DuplicateMessage>,
+    details: Option<Value>,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = match self {
-            ApiError::DbConnectionError(_)
-            | ApiError::DatabaseError(_)
-            | ApiError::Internal(_)
-            | ApiError::Unknown(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            ApiError::Conflict(_)
-            | ApiError::DuplicateMessage(_)
-            | ApiError::UniqueViolation
-            | ApiError::ForeignKeyViolation => StatusCode::CONFLICT,
-            ApiError::NotFound => StatusCode::NOT_FOUND,
-            ApiError::AuthError(_) => StatusCode::UNAUTHORIZED,
-            ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            ApiError::Client(ref client_err) => match client_err {
-                ClientError::Status(code, _) => *code,
-                _ => StatusCode::BAD_GATEWAY,
-            },
-        };
-        let details = self.duplicate_details();
+        let (status, error) = self.into_reply();
         let body = Json(ErrorResponse {
-            error: self.to_string(),
-            code: details.is_some().then_some(DuplicateMessage::CODE),
-            details,
+            error: error.message,
+            code: error.code,
+            details: error.details,
         });
         (status, body).into_response()
     }
@@ -139,36 +211,7 @@ impl IntoResponse for ApiError {
 
 impl From<ApiError> for WsError {
     fn from(error: ApiError) -> Self {
-        let code = match error {
-            ApiError::AuthError(_) => "auth_error",
-            ApiError::BadRequest(_) => "bad_request",
-            ApiError::NotFound => "not_found",
-            ApiError::Conflict(_)
-            | ApiError::UniqueViolation
-            | ApiError::ForeignKeyViolation => "conflict",
-            ApiError::DuplicateMessage(_) => DuplicateMessage::CODE,
-            ApiError::DbConnectionError(_)
-            | ApiError::DatabaseError(_)
-            | ApiError::Internal(_)
-            | ApiError::Unknown(_)
-            | ApiError::Client(_) => "internal_error",
-        };
-        let details = error
-            .duplicate_details()
-            .and_then(|details| serde_json::to_value(details).ok());
-        // The code already names the kind of error, which a peer adds back
-        // when it passes the error on.
-        let message = match error {
-            ApiError::AuthError(message)
-            | ApiError::BadRequest(message)
-            | ApiError::Conflict(message) => message,
-            error => error.to_string(),
-        };
-        WsError {
-            code: code.to_string(),
-            message,
-            details,
-        }
+        error.into_reply().1
     }
 }
 
@@ -184,27 +227,51 @@ mod tests {
     use super::ApiError;
     use crate::ws::error::FederationRequestError;
 
+    fn pass_on(sent: WsError, peer: &Host) -> ApiError {
+        FederationRequestError::Remote(Box::new(sent)).into_api_error(peer)
+    }
+
     #[test]
-    fn errors_passed_between_hosts_keep_their_message_and_details() {
+    fn errors_passed_between_hosts_stay_the_same() {
         let host = Host::parse("peer.example").unwrap();
         for error in [
-            ApiError::AuthError("x".into()),
+            ApiError::Forbidden("x".into()),
             ApiError::BadRequest("x".into()),
+            ApiError::InvalidField {
+                field: "title".into(),
+                message: "x".into(),
+            },
+            ApiError::NotFound,
             ApiError::Conflict("x".into()),
             ApiError::DuplicateMessage(MessageRef::new(
                 host.clone(),
                 MessageId::new(),
             )),
+            ApiError::PeerUnreachable {
+                host: Host::parse("other.example").unwrap(),
+                message: "x".into(),
+            },
+            ApiError::Unavailable("x".into()),
         ] {
             let sent = WsError::from(error);
-            let received = FederationRequestError::Remote {
-                code: sent.code.clone(),
-                message: sent.message.clone(),
-                error: Box::new(sent.clone()),
-            }
-            .into_api_error(&host);
+            let received = pass_on(sent.clone(), &host);
             assert_eq!(WsError::from(received), sent);
         }
+    }
+
+    /// Clients would drop their logins.
+    #[test]
+    fn peers_cannot_say_that_a_user_is_logged_out() {
+        let host = Host::parse("peer.example").unwrap();
+        let sent = WsError::from(ApiError::Unauthenticated("x".into()));
+        let received = WsError::from(pass_on(sent, &host));
+        assert_eq!(received.code, "internal_error");
+    }
+
+    #[test]
+    fn causes_of_internal_errors_are_not_sent() {
+        let sent = WsError::from(ApiError::DatabaseError("secret".into()));
+        assert!(!sent.message.contains("secret"));
     }
 
     #[test]
@@ -215,12 +282,7 @@ mod tests {
             other,
             MessageId::new(),
         )));
-        let received = FederationRequestError::Remote {
-            code: sent.code.clone(),
-            message: sent.message.clone(),
-            error: Box::new(sent),
-        }
-        .into_api_error(&peer);
+        let received = pass_on(sent, &peer);
         assert!(matches!(received, ApiError::Internal(_)), "{received:?}");
     }
 
