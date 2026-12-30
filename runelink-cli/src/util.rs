@@ -1,9 +1,8 @@
 use runelink_client::validation::{validate_host, validate_username};
 use runelink_types::{
-    Host, Server, ServerMembership, User, UserRef, channel::ServerChannel,
-    server::ServerPreview,
+    Host, Server, User, UserRef, channel::ServerChannel, server::ServerPreview,
 };
-use std::{collections::HashMap, fmt::Display};
+use std::fmt::Display;
 use time::OffsetDateTime;
 
 use crate::error::CliError;
@@ -21,17 +20,6 @@ pub fn get_prefix<T: PartialEq>(
         return "";
     };
     if val == active { "* " } else { "  " }
-}
-
-pub fn group_memberships_by_host<'a>(
-    memberships: &'a Vec<ServerMembership>,
-) -> HashMap<&'a str, Vec<&'a ServerMembership>> {
-    let mut map = HashMap::<&'a str, Vec<&'a ServerMembership>>::new();
-    for membership in memberships {
-        let host = membership.server.host.as_str();
-        map.entry(host).or_default().push(membership);
-    }
-    map
 }
 
 pub fn parse_username_input(

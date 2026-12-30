@@ -6,7 +6,7 @@ use axum::{
 use log::debug;
 use runelink_types::{
     host::Host,
-    server::{NewServer, ServerRef},
+    server::{NewServer, ServerMove, ServerRef},
 };
 use serde::Deserialize;
 
@@ -154,6 +154,29 @@ pub async fn delete(
     .await?;
     ops::servers::delete(&state, &session, &server_ref).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// POST /servers/{host}/{id}/move
+pub async fn move_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(server_ref): Path<ServerRef>,
+    Json(server_move): Json<ServerMove>,
+) -> ApiResult<impl IntoResponse> {
+    debug!(
+        "POST /servers/{}/{}/move\nserver_move = {:#?}",
+        server_ref.host, server_ref.id, server_move
+    );
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::servers::auth::move_server(),
+    )
+    .await?;
+    let server_refs =
+        ops::servers::move_server(&state, &session, server_ref, server_move)
+            .await?;
+    Ok((StatusCode::OK, Json(server_refs)))
 }
 
 /// PATCH /servers/{host}/{id}

@@ -151,6 +151,14 @@ pub struct ServerMembershipUpdate {
     pub role: ServerRole,
 }
 
+/// Moves a server to an index among the servers a user is in, which only
+/// changes the order they see. Indices past the end place it last.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerMove {
+    pub index: u32,
+}
+
 /// A new membership sent to the server's own host, with the user's profile.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NewServerMembershipFull {

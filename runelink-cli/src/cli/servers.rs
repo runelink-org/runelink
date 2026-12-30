@@ -1,16 +1,17 @@
 use runelink_client::requests;
 use runelink_types::server::{
-    NewServer, NewServerMembership, ServerId, ServerRef, ServerRole,
-    ServerUpdate, ServerVisibility,
+    NewServer, NewServerMembership, ServerId, ServerMove, ServerRef,
+    ServerRole, ServerUpdate, ServerVisibility,
 };
 
+use crate::error::CliError;
 use crate::util::{
     format_timestamp, parse_optional_host_input, preview_label, server_label,
 };
-use crate::{error::CliError, util::group_memberships_by_host};
 
 use super::{
     bans::{BanArgs, handle_ban_commands},
+    channels::parse_index,
     context::CliContext,
     input::{read_input, unwrap_or_prompt},
     invites::{InviteArgs, handle_invite_commands},
@@ -38,6 +39,8 @@ pub enum ServerCommands {
     Join(ServerJoinArgs),
     /// Leave a server
     Leave(ServerLeaveArgs),
+    /// Move a server in your list, which only changes the order you see
+    Move(ServerMoveArgs),
     /// Delete a server
     Delete(ServerDeleteArgs),
     /// Manage a server's members
@@ -113,6 +116,19 @@ pub struct ServerLeaveArgs {
     /// The ID of the server to leave
     #[clap(long)]
     pub server_id: Option<ServerId>,
+    /// The host of the server
+    #[clap(long)]
+    pub host: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct ServerMoveArgs {
+    /// The ID of the server to move
+    #[clap(long)]
+    pub server_id: Option<ServerId>,
+    /// The new index among your servers, starting from 0, or -1 for last
+    #[clap(long, allow_negative_numbers = true, value_parser = parse_index)]
+    pub index: Option<u32>,
     /// The host of the server
     #[clap(long)]
     pub host: Option<String>,
@@ -210,7 +226,7 @@ pub async fn handle_server_commands(
                     }
                 })?;
             } else {
-                // List servers the user is a member of (current behavior)
+                // List the servers the user is in, in the order they keep them
                 let access_token = ctx.get_access_token().await?;
                 let account = ctx.account.ok_or(CliError::MissingAccount)?;
                 let memberships = requests::memberships::fetch_by_user(
@@ -227,31 +243,16 @@ pub async fn handle_server_commands(
                             For more information, try `rune server --help`."
                         )
                     }
-                    let mut is_first = true;
-                    for (host, memberships) in
-                        group_memberships_by_host(&memberships)
-                    {
-                        if is_first {
-                            is_first = false
+                    for membership in &memberships {
+                        let label = server_label(
+                            &membership.server,
+                            ctx.show_ids,
+                            ctx.show_hosts,
+                        );
+                        if membership.role == ServerRole::Admin {
+                            println!("{label} - admin");
                         } else {
-                            println!(); // separation between host groups
-                        }
-                        println!("{host}");
-                        for membership in memberships {
-                            let server = &membership.server;
-                            print!(
-                                "    {}",
-                                server_label(
-                                    server,
-                                    ctx.show_ids,
-                                    ctx.show_hosts
-                                )
-                            );
-                            if membership.role == ServerRole::Admin {
-                                println!(" - admin");
-                            } else {
-                                println!();
-                            }
+                            println!("{label}");
                         }
                     }
                 })?;
@@ -433,6 +434,44 @@ pub async fn handle_server_commands(
             )
             .await?;
             ctx.message(format!("Left server: {label}"));
+        }
+
+        ServerCommands::Move(move_args) => {
+            ctx.account.ok_or(CliError::MissingAccount)?;
+            let (server_ref, label) =
+                if let Some(server_id) = move_args.server_id {
+                    let host = ctx.resource_host(move_args.host.as_deref())?;
+                    (ServerRef::new(host, server_id), server_id.to_string())
+                } else {
+                    let server = get_server_selection(
+                        ctx,
+                        ServerSelectionType::MemberOnly,
+                        "--server-id",
+                    )
+                    .await?;
+                    let label =
+                        preview_label(&server, ctx.show_ids, ctx.show_hosts);
+                    (server.to_ref(), label)
+                };
+            let index = match move_args.index {
+                Some(index) => index,
+                None => {
+                    read_input("Index among your servers (defaults to last): ")?
+                        .map_or(Ok(u32::MAX), |input| parse_index(&input))
+                        .map_err(CliError::InvalidArgument)?
+                }
+            };
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let server_refs = requests::servers::move_server(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &server_ref,
+                &ServerMove { index },
+            )
+            .await?;
+            ctx.output(&server_refs, || println!("Moved server: {label}"))?;
         }
 
         ServerCommands::Delete(delete_args) => {

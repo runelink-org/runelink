@@ -55,6 +55,7 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::ServersCreate => servers::CREATE_VERSIONS,
         Capability::ServersDelete => servers::DELETE_VERSIONS,
         Capability::ServersEvents => &[],
+        Capability::ServersMove => servers::MOVE_VERSIONS,
         Capability::ServersRead => servers::READ_VERSIONS,
         Capability::ThreadMembershipsWrite => {
             threads::MEMBERSHIPS_WRITE_VERSIONS
@@ -122,6 +123,7 @@ pub const fn client_websocket(
         Capability::ServersCreate => servers::CREATE_VERSIONS,
         Capability::ServersDelete => servers::DELETE_VERSIONS,
         Capability::ServersEvents => servers::EVENTS_VERSIONS,
+        Capability::ServersMove => servers::MOVE_VERSIONS,
         Capability::ServersRead => servers::READ_VERSIONS,
         Capability::ThreadMembershipsWrite => {
             threads::MEMBERSHIPS_WRITE_VERSIONS

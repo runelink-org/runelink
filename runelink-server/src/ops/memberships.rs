@@ -225,13 +225,17 @@ pub async fn get_member_by_user_and_server(
     }
 }
 
-/// Get all server memberships for a user, on every host.
+/// Get all server memberships for a user, on every host, in the user's order.
 pub async fn get_by_user(
     state: &AppState,
     user_ref: UserRef,
 ) -> ApiResult<Vec<ServerMembership>> {
-    let memberships =
-        queries::memberships::get_by_user(state, user_ref).await?;
+    let memberships = queries::memberships::get_by_user(
+        &state.db_pool,
+        &state.config,
+        user_ref,
+    )
+    .await?;
     Ok(memberships)
 }
 

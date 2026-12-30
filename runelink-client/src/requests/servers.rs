@@ -3,7 +3,10 @@ use reqwest::Client;
 use runelink_types::{
     capability::Capability,
     host::Host,
-    server::{NewServer, Server, ServerPreview, ServerRef, ServerWithChannels},
+    server::{
+        NewServer, Server, ServerMove, ServerPreview, ServerRef,
+        ServerWithChannels,
+    },
     user::UserRef,
 };
 
@@ -141,6 +144,29 @@ pub async fn delete(
         format!("{api_url}/servers/{}/{}", server_ref.host, server_ref.id);
     info!("deleting server: {url}");
     delete_authed(client, &url, access_token, Capability::ServersDelete).await
+}
+
+/// Move a server among those the user is in. Returns them in their new order.
+pub async fn move_server(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    server_ref: &ServerRef,
+    server_move: &ServerMove,
+) -> Result<Vec<ServerRef>> {
+    let url = format!(
+        "{api_url}/servers/{}/{}/move",
+        server_ref.host, server_ref.id
+    );
+    info!("moving server: {url}");
+    post_json_authed::<ServerMove, Vec<ServerRef>>(
+        client,
+        &url,
+        access_token,
+        server_move,
+        Capability::ServersMove,
+    )
+    .await
 }
 
 pub async fn update(

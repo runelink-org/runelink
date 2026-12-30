@@ -190,6 +190,9 @@ fn required_capability(
         (&Method::DELETE, "/servers/{host}/{id}") => {
             required(Capability::ServersDelete, servers::DELETE_VERSIONS)
         }
+        (&Method::POST, "/servers/{host}/{id}/move") => {
+            required(Capability::ServersMove, servers::MOVE_VERSIONS)
+        }
         (&Method::GET, "/servers/{host}/{id}/invites") => required(
             Capability::ServerInvitesRead,
             server_invites::READ_VERSIONS,

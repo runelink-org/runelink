@@ -41,9 +41,9 @@ fn label(kind: ServerChannelKind) -> &'static str {
     }
 }
 
-// A sibling index, with -1 for last. The host places indices past the end
-// last.
-fn parse_index(input: &str) -> Result<u32, String> {
+/// An index to move something to, with -1 for last. The host places indices
+/// past the end last.
+pub fn parse_index(input: &str) -> Result<u32, String> {
     match input {
         "-1" => Ok(u32::MAX),
         _ => input.parse().map_err(|_| {

@@ -1,7 +1,7 @@
 use runelink_types::{
     host::Host,
     server::{
-        NewServer, Server, ServerId, ServerPreview, ServerRef,
+        NewServer, Server, ServerId, ServerMove, ServerPreview, ServerRef,
         ServerVisibility, ServerWithChannels,
     },
     user::UserRef,
@@ -289,6 +289,23 @@ pub async fn delete(
     }
 }
 
+/// Move a server among those the session's user is in, which their home host
+/// keeps in order. Returns them in their new order.
+pub async fn move_server(
+    state: &AppState,
+    session: &Session,
+    server_ref: ServerRef,
+    server_move: ServerMove,
+) -> ApiResult<Vec<ServerRef>> {
+    let user_ref = session.user_ref.clone().ok_or_else(|| {
+        ApiError::AuthError("The order of servers belongs to a user".into())
+    })?;
+    state
+        .actors
+        .move_server(user_ref, server_ref, server_move, session.authorization())
+        .await
+}
+
 /// Auth requirements for server operations.
 pub mod auth {
     use super::*;
@@ -328,6 +345,11 @@ pub mod auth {
             .await?
             .or_admin()
             .client_only())
+    }
+
+    /// Users order the servers they are in, which the move checks.
+    pub fn move_server() -> Req {
+        Req::Client
     }
 
     pub fn get_preview() -> Req {

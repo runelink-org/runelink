@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH placed AS (\n            SELECT host, id, (ordinality - 1)::INTEGER AS position\n            FROM UNNEST($3::TEXT[], $4::UUID[])\n                WITH ORDINALITY AS p (host, id, ordinality)\n        ), placed_local AS (\n            UPDATE server_users su SET position = p.position\n            FROM placed p\n            WHERE su.user_name = $1 AND su.user_host = $2\n                AND p.host = $2 AND su.server_id = p.id\n        )\n        UPDATE user_remote_server_memberships m SET position = p.position\n        FROM placed p\n        WHERE m.user_name = $1 AND m.user_host = $2\n            AND m.remote_server_host = p.host AND m.remote_server_id = p.id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "TextArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "787f6cd419a4517f9b4a7bda50e170e516cceba6a6436d9562e7fde2f8a6d0fa"
+}

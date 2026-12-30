@@ -95,6 +95,7 @@ tools![
     servers::UpdateServer,
     servers::DeleteServer,
     servers::JoinServer,
+    servers::MoveServer,
     members::ListServerMembers,
     members::AddServerMember,
     members::SetServerMemberRole,

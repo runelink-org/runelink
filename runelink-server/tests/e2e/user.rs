@@ -8,6 +8,7 @@ use runelink_types::{
     Message, MessagePageQuery, NewMessage, NewServer, NewServerChannel,
     NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
     ServerRef, ServerVisibility, SignupRequest, TextChannelRef, UserRef,
+    server::ServerMove,
 };
 use tokio::{sync::mpsc::UnboundedReceiver, time};
 
@@ -139,6 +140,50 @@ impl TestUser {
             ClientWsRequest::MembershipsCreate { new_membership },
             ClientWsReply::MembershipsCreate(_) => ()
         )
+    }
+
+    /// The servers the user is in, in order.
+    pub async fn servers(&self) -> Vec<ServerRef> {
+        let memberships = request!(
+            self,
+            ClientWsRequest::MembershipsGetByUser {
+                user_ref: self.user_ref.clone(),
+            },
+            ClientWsReply::MembershipsGetByUser(memberships) => memberships
+        );
+        memberships
+            .into_iter()
+            .map(|membership| membership.server.to_ref())
+            .collect()
+    }
+
+    pub async fn move_server(
+        &self,
+        server_ref: &ServerRef,
+        index: u32,
+    ) -> Vec<ServerRef> {
+        request!(
+            self,
+            ClientWsRequest::ServersMove {
+                server_ref: server_ref.clone(),
+                server_move: ServerMove { index },
+            },
+            ClientWsReply::ServersMove(server_refs) => server_refs
+        )
+    }
+
+    /// Waits until the user's servers are moved.
+    pub async fn next_server_order(&mut self) -> Vec<ServerRef> {
+        time::timeout(TIMEOUT, async {
+            loop {
+                let update = self.updates.recv().await.unwrap();
+                if let ClientWsUpdate::ServersMoved { server_refs } = update {
+                    return server_refs;
+                }
+            }
+        })
+        .await
+        .expect("no servers were moved in time")
     }
 
     pub async fn send(&self, channel: &TextChannelRef, body: &str) -> Message {

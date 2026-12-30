@@ -186,6 +186,7 @@ pub fn router() -> Router<AppState> {
                 .patch(memberships::update)
                 .delete(memberships::delete),
         )
+        .route("/servers/{host}/{id}/move", post(servers::move_server))
         .route("/servers/{host}/{id}/preview", get(servers::get_preview))
         .route(
             "/servers/{host}/{id}/invites",

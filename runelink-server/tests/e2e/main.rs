@@ -8,7 +8,9 @@ mod user;
 use std::time::Duration;
 
 use runelink_client::ws::{Error, HostErrorKind, Status};
-use runelink_types::{ClientWsConnectionState, ClientWsReply, ClientWsRequest};
+use runelink_types::{
+    ClientWsConnectionState, ClientWsReply, ClientWsRequest, server::ServerMove,
+};
 
 use crate::{
     host::TestHost,
@@ -138,4 +140,52 @@ async fn members_get_read_positions_once_an_unreachable_host_is_back() {
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].text_channel_ref, text_channel);
     assert_eq!(summaries[0].unread_count, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn servers_stay_in_the_order_a_user_moves_them_to() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let mut other_device = TestUser::connect(&host, "alice");
+    other_device.log_in(PASSWORD).await.unwrap();
+    let bob = TestUser::sign_up(&peer, "bob").await;
+
+    let first = alice.create_channel().await.server_ref();
+    let second = alice.create_channel().await.server_ref();
+    let remote = bob.create_channel().await.server_ref();
+    alice.join(remote.clone()).await;
+    let carol = TestUser::sign_up(&host, "carol").await;
+    carol.join(first.clone()).await;
+    carol.join(second.clone()).await;
+    let joined = [first.clone(), second.clone(), remote.clone()];
+    assert_eq!(alice.servers().await, joined);
+
+    let moved = [remote.clone(), first.clone(), second.clone()];
+    assert_eq!(alice.move_server(&remote, 0).await, moved);
+    assert_eq!(other_device.next_server_order().await, moved);
+    assert_eq!(alice.servers().await, moved);
+
+    // Servers joined later come last, and can be moved like the others.
+    let third = alice.create_channel().await.server_ref();
+    let order = [remote.clone(), first.clone(), second.clone(), third.clone()];
+    assert_eq!(alice.servers().await, order);
+    let order = [remote, second.clone(), third, first.clone()];
+    assert_eq!(alice.move_server(&first, u32::MAX).await, order);
+    assert_eq!(alice.servers().await, order);
+
+    // The order is only the user's own.
+    assert_eq!(carol.servers().await, [first.clone(), second]);
+    let error = bob
+        .request(ClientWsRequest::ServersMove {
+            server_ref: first,
+            server_move: ServerMove { index: 0 },
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Host(error) if error.kind == HostErrorKind::NotFound),
+        "{error:?}"
+    );
 }
