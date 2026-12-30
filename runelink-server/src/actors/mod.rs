@@ -1712,6 +1712,87 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
+    async fn messages_sent_together_are_only_refused_on_their_own() {
+        let mut f = fixture().await;
+        let server = f
+            .actors
+            .create_server(
+                new_server(ServerVisibility::Public, false),
+                f.user_ref.clone(),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        let (_, text_channel_id) = f.text_channel(server.id, "test").await;
+        let mut stranger = f.user_ref.clone();
+        stranger.name.push_str("-stranger");
+        // Starts the channel's actor, since messages that start it together may
+        // reach it in any order.
+        f.actors
+            .create_message(
+                text_channel_id,
+                f.message("first".into()),
+                Authorization::host(),
+            )
+            .await
+            .unwrap();
+        f.received();
+
+        // The database refuses all of the messages along with one from an
+        // unknown author, so they are then sent one at a time.
+        for author in [f.user_ref.clone(), stranger] {
+            let is_known = author == f.user_ref;
+            let mut new_messages = Vec::from_iter(
+                (0..20).map(|index| f.message(format!("message {index}"))),
+            );
+            new_messages[2].author = author;
+            new_messages[4].reply_to = Some(MessageId::new());
+            new_messages[6].metadata = Some(serde_json::Map::from_iter([(
+                "large".into(),
+                "x".repeat(100_000).into(),
+            )]));
+            let key = Some(MessageIdempotencyKey::new());
+            new_messages[8].idempotency_key = key;
+            new_messages[10].idempotency_key = key;
+            let results =
+                join_all(new_messages.into_iter().map(|new_message| {
+                    f.actors.create_message(
+                        text_channel_id,
+                        new_message,
+                        Authorization::host(),
+                    )
+                }))
+                .await;
+
+            assert_eq!(results[2].is_ok(), is_known);
+            for index in [4, 6] {
+                assert!(matches!(results[index], Err(ApiError::BadRequest(_))));
+            }
+            let original = results[8].as_ref().unwrap().to_ref();
+            assert!(matches!(
+                &results[10],
+                Err(ApiError::DuplicateMessage(message)) if *message == original
+            ));
+            let sent = Vec::from_iter(results.into_iter().flatten());
+            assert_eq!(sent.len(), if is_known { 17 } else { 16 });
+            assert!(sent.is_sorted_by(|a, b| a.created_at < b.created_at));
+            let received =
+                f.received().into_iter().map(|update| match update {
+                    ClientWsUpdate::MessageUpserted(message) => message,
+                    update => panic!("unexpected {update:?}"),
+                });
+            assert!(received.eq(sent));
+        }
+
+        f.actors
+            .delete_server(server.id, Authorization::host())
+            .await
+            .unwrap();
+        f.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL pointing to a migrated PostgreSQL database"]
     async fn documents_are_saved_unless_they_changed() {
         let mut f = fixture().await;
         let server = f
