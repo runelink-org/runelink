@@ -1,7 +1,7 @@
 use reqwest::StatusCode;
 use runelink_client::requests;
 use runelink_types::{
-    Host, NewServer, NewServerMembership, Server, ServerMembership,
+    Host, NewServer, NewServerMembership, Server, ServerMembership, ServerMove,
     ServerPreview, ServerRef, ServerRole, ServerUpdate, ServerVisibility,
 };
 use schemars::JsonSchema;
@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use super::{Done, text_patch};
 use crate::{Effect, Result, Session, Tool, text::Text};
 
-/// List the servers you are in.
+/// List the servers you are in, in the order you keep them.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListServers {}
@@ -296,5 +296,35 @@ impl Tool for JoinServer {
         )
         .await?;
         Ok(ServerMembership::from(membership).into())
+    }
+}
+
+/// Move a server among those you are in, which only changes the order you see
+/// them in. Returns all of them in their new order.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveServer {
+    server_ref: Text<ServerRef>,
+    /// Its place among your servers, from 0. Last by default.
+    index: Option<u32>,
+}
+
+impl Tool for MoveServer {
+    const NAME: &'static str = "move_server";
+    const EFFECT: Effect = Effect::Update;
+    type Output = Vec<Text<ServerRef>>;
+
+    async fn run(self, session: &Session) -> Result<Vec<Text<ServerRef>>> {
+        let server_refs = requests::servers::move_server(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.server_ref.0,
+            &ServerMove {
+                index: self.index.unwrap_or(u32::MAX),
+            },
+        )
+        .await?;
+        Ok(server_refs.into_iter().map(Text).collect())
     }
 }

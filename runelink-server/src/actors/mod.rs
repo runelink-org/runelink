@@ -56,7 +56,7 @@ use runelink_types::{
     message::{Message, MessageId, MessageUpdate, NewMessage},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
-        ServerMembershipUpdate, ServerUpdate,
+        ServerMembershipUpdate, ServerMove, ServerRef, ServerUpdate,
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
@@ -1101,6 +1101,25 @@ impl Actors {
         let op = UserOp::UpdateHome(update);
         match self.user_op(user_ref, op, auth).await? {
             UserOutput::User(user) => Ok(user),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Move a server among those a home user is in. Returns them in their new
+    /// order.
+    pub async fn move_server(
+        &self,
+        user_ref: UserRef,
+        server_ref: ServerRef,
+        server_move: ServerMove,
+        auth: Authorization,
+    ) -> ApiResult<Vec<ServerRef>> {
+        let op = UserOp::MoveServer {
+            server_ref,
+            server_move,
+        };
+        match self.user_op(user_ref, op, auth).await? {
+            UserOutput::ServerOrder(server_refs) => Ok(server_refs),
             output => Err(unexpected(output)),
         }
     }

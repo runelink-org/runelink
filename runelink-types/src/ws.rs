@@ -45,8 +45,8 @@ use crate::{
     server::{
         FullServerMembership, NewServer, NewServerMembership,
         NewServerMembershipFull, Server, ServerId, ServerMember,
-        ServerMembership, ServerMembershipUpdate, ServerPreview, ServerRef,
-        ServerWithChannels,
+        ServerMembership, ServerMembershipUpdate, ServerMove, ServerPreview,
+        ServerRef, ServerWithChannels,
     },
     thread::{
         CreatedServerThread, NewServerThread, ServerThread, ServerThreadId,
@@ -188,6 +188,11 @@ pub enum ClientWsRequest {
     },
     ServersDelete {
         server_ref: ServerRef,
+    },
+    /// Moves a server among those the authenticated user is in.
+    ServersMove {
+        server_ref: ServerRef,
+        server_move: ServerMove,
     },
     /// What the user may see of a server that they aren't in.
     ServersGetPreview {
@@ -432,6 +437,7 @@ impl ClientWsRequest {
             | Self::ServersGetById { .. }
             | Self::ServersGetWithChannels { .. } => Capability::ServersRead,
             Self::ServersDelete { .. } => Capability::ServersDelete,
+            Self::ServersMove { .. } => Capability::ServersMove,
             Self::ServersGetPreview { .. } => Capability::ServersRead,
             Self::InvitesGetByServer { .. } => Capability::ServerInvitesRead,
             Self::InvitesCreate { .. }
@@ -573,6 +579,7 @@ impl ClientWsRequest {
                 matches!(reply, Reply::ServersGetWithChannels(_))
             }
             Self::ServersDelete { .. } => matches!(reply, Reply::ServersDelete),
+            Self::ServersMove { .. } => matches!(reply, Reply::ServersMove(_)),
             Self::ServersGetPreview { .. } => {
                 matches!(reply, Reply::ServersGetPreview(_))
             }
@@ -740,6 +747,8 @@ pub enum ClientWsReply {
     ServersGetById(Server),
     ServersGetWithChannels(ServerWithChannels),
     ServersDelete,
+    /// The servers the user is in, in their new order.
+    ServersMove(Vec<ServerRef>),
     ServersGetPreview(ServerPreview),
     InvitesCreate(ServerInvite),
     InvitesGetByServer(Vec<ServerInvite>),
@@ -1267,6 +1276,11 @@ pub enum ClientWsUpdate {
     ServerDeleted {
         server_ref: ServerRef,
     },
+    /// The servers the authenticated user is in, in the order they moved them
+    /// to. Any others come after these, in the order they joined them.
+    ServersMoved {
+        server_refs: Vec<ServerRef>,
+    },
     ChannelUpserted(ServerChannel),
     /// The channel's threads and the read positions in them were deleted
     /// too.
@@ -1340,6 +1354,7 @@ impl ClientWsUpdate {
             Self::ServerUpserted(_) | Self::ServerDeleted { .. } => {
                 Capability::ServersEvents
             }
+            Self::ServersMoved { .. } => Capability::ServersMove,
             Self::ChannelUpserted(_) | Self::ChannelDeleted { .. } => {
                 Capability::ChannelsEvents
             }

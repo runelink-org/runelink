@@ -22,7 +22,6 @@ use crate::{
     config::HostConfig,
     db::DbPool,
     error::{ApiError, ApiResult},
-    state::AppState,
 };
 
 /// An intermediate type needed because of sqlx limitations
@@ -66,6 +65,8 @@ struct ServerMembershipRow {
     created_at: Option<OffsetDateTime>,
     updated_at: Option<OffsetDateTime>,
     synced_at: Option<OffsetDateTime>,
+    /// Only to sort by
+    position: Option<i32>,
 }
 
 impl ServerMembershipRow {
@@ -534,8 +535,10 @@ pub async fn get_local_by_user_and_server(
     })
 }
 
+/// A home user's memberships, in the order they keep their servers in.
 pub async fn get_by_user(
-    state: &AppState,
+    pool: &DbPool,
+    config: &HostConfig,
     user_ref: UserRef,
 ) -> ApiResult<Vec<ServerMembership>> {
     let rows = sqlx::query_as!(
@@ -556,7 +559,8 @@ pub async fn get_by_user(
             su.role AS "role!: Option<ServerRole>",
             su.created_at,
             su.updated_at,
-            NULL::TIMESTAMPTZ AS synced_at
+            NULL::TIMESTAMPTZ AS synced_at,
+            su.position
         FROM servers s
         JOIN server_users su ON s.id = su.server_id
         WHERE su.user_name = $1 AND su.user_host = $2
@@ -578,24 +582,67 @@ pub async fn get_by_user(
             ursm.role AS "role!: Option<ServerRole>",
             ursm.remote_created_at AS created_at,
             ursm.remote_updated_at AS updated_at,
-            ursm.synced_at AS synced_at
+            ursm.synced_at AS synced_at,
+            ursm.position
         FROM cached_remote_servers crs
         JOIN user_remote_server_memberships ursm
             ON crs.host = ursm.remote_server_host
                 AND crs.id = ursm.remote_server_id
         WHERE ursm.user_name = $1 AND ursm.user_host = $2
 
-        ORDER BY server_title ASC
+        ORDER BY position NULLS LAST, created_at, "server_id: ServerId"
         "#,
         user_ref.name,
         user_ref.host.as_str(),
     )
-    .fetch_all(state.db_pool.as_ref())
+    .fetch_all(pool)
     .await?;
 
     rows.into_iter()
-        .map(|row| row.try_into_server_membership(&state.config))
+        .map(|row| row.try_into_server_membership(config))
         .collect()
+}
+
+/// Store the order that a home user keeps the servers they are in.
+pub async fn update_positions(
+    executor: impl PgExecutor<'_>,
+    user_ref: &UserRef,
+    server_refs: &[ServerRef],
+) -> ApiResult<()> {
+    let hosts: Vec<_> = server_refs
+        .iter()
+        .map(|server_ref| server_ref.host.to_string())
+        .collect();
+    let ids: Vec<_> = server_refs
+        .iter()
+        .map(|server_ref| server_ref.id.as_uuid())
+        .collect();
+    // The user's host is this one, which owns the local servers.
+    sqlx::query!(
+        r#"
+        WITH placed AS (
+            SELECT host, id, (ordinality - 1)::INTEGER AS position
+            FROM UNNEST($3::TEXT[], $4::UUID[])
+                WITH ORDINALITY AS p (host, id, ordinality)
+        ), placed_local AS (
+            UPDATE server_users su SET position = p.position
+            FROM placed p
+            WHERE su.user_name = $1 AND su.user_host = $2
+                AND p.host = $2 AND su.server_id = p.id
+        )
+        UPDATE user_remote_server_memberships m SET position = p.position
+        FROM placed p
+        WHERE m.user_name = $1 AND m.user_host = $2
+            AND m.remote_server_host = p.host AND m.remote_server_id = p.id
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+        &hosts,
+        &ids,
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// Delete a local server membership, along with the user's unused invites.

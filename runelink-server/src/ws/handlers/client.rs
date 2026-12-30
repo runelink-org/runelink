@@ -733,6 +733,26 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ServersDelete)
         }
 
+        ClientWsRequest::ServersMove {
+            server_ref,
+            server_move,
+        } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::move_server(),
+            )
+            .await?;
+            let server_refs = ops::servers::move_server(
+                state,
+                &session,
+                server_ref,
+                server_move,
+            )
+            .await?;
+            Ok(ClientWsReply::ServersMove(server_refs))
+        }
+
         ClientWsRequest::ChannelsCreate {
             server_ref,
             new_channel,

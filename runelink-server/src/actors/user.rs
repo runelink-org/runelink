@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, time::Duration};
 use runelink_types::{
     channel::TextChannelOwner,
     host::Host,
+    server::{ServerMove, ServerRef},
     user::{NewUser, User, UserAccount, UserRef, UserUpdate},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -52,6 +53,11 @@ pub(super) enum UserOp {
     UpdateHome(UserUpdate),
     /// Store a remote user as their home host changed them.
     UpsertRemote(User),
+    /// Move a server among those a home user is in, telling their clients.
+    MoveServer {
+        server_ref: ServerRef,
+        server_move: ServerMove,
+    },
     /// Delete a home user, telling every host that knows them.
     DeleteHome,
     /// Delete the record of a remote user's account, unless another one has the
@@ -62,6 +68,7 @@ pub(super) enum UserOp {
 #[derive(Debug)]
 pub(super) enum UserOutput {
     User(User),
+    ServerOrder(Vec<ServerRef>),
     Done,
 }
 
@@ -209,6 +216,44 @@ async fn execute(
                     .await;
             }
             Ok(UserOutput::Done)
+        }
+
+        UserOp::MoveServer {
+            server_ref,
+            server_move,
+        } => {
+            let mut server_refs: Vec<_> = queries::memberships::get_by_user(
+                &ctx.db_pool,
+                &ctx.config,
+                user_ref.clone(),
+            )
+            .await?
+            .into_iter()
+            .map(|membership| membership.server.to_ref())
+            .collect();
+            let from = server_refs
+                .iter()
+                .position(|other| *other == server_ref)
+                .ok_or(ApiError::NotFound)?;
+            server_refs.remove(from);
+            let to = (server_move.index as usize).min(server_refs.len());
+            server_refs.insert(to, server_ref);
+            queries::memberships::update_positions(
+                &*ctx.db_pool,
+                user_ref,
+                &server_refs,
+            )
+            .await?;
+            let _ = ctx
+                .client_ws_manager
+                .send_update_to_users(
+                    [user_ref],
+                    ClientWsUpdate::ServersMoved {
+                        server_refs: server_refs.clone(),
+                    },
+                )
+                .await;
+            Ok(UserOutput::ServerOrder(server_refs))
         }
 
         UserOp::DeleteHome => {

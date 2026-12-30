@@ -346,9 +346,9 @@ struct ListEntry {
     label: String,
 }
 
-/// The account's DM channels as they're listed, then each of its servers by
-/// title with its text channels in order. Those that can't be fetched are
-/// left out, and their channels are listed by reference instead.
+/// The account's DM channels as they're listed, then each of its servers in
+/// the user's order with its text channels in order. Those that can't be
+/// fetched are left out, and their channels are listed by reference instead.
 async fn list_groups(
     ctx: &mut CliContext<'_>,
 ) -> Result<Vec<ListGroup>, CliError> {
@@ -432,7 +432,6 @@ async fn list_groups(
             entries,
         });
     }
-    servers.sort_by(|a, b| a.heading.cmp(&b.heading));
     Ok([dms].into_iter().chain(servers).collect())
 }
 
