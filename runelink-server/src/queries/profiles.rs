@@ -105,8 +105,9 @@ pub async fn update(
             MAX_MESSAGE_DISPLAY_NAME_CHARS,
         )?),
         Some(None) => {
-            return Err(ApiError::BadRequest(
-                "Message profiles need a display name".into(),
+            return Err(ApiError::invalid_field(
+                "display_name",
+                "Message profiles need a display name",
             ));
         }
         None => None,

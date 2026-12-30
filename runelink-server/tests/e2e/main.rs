@@ -20,11 +20,11 @@ use runelink_client::{
     ws::{Error, HostError, HostErrorKind, Status},
 };
 use runelink_types::{
-    ClientWsConnectionState, ClientWsReply, ClientWsRequest,
-    FederationWsRequest, FederationWsUpdate, MessageId, MessageRef,
+    AssetRef, ClientWsConnectionState, ClientWsReply, ClientWsRequest,
+    FederationWsRequest, FederationWsUpdate, MessageId, MessageRef, NewAsset,
     NewDmChannel, NewServer, NewServerMembership, NewServerMembershipFull,
-    NewServerThread, ServerId, ServerRef, ServerUpdate, ServerVisibility, User,
-    UserRole, server::ServerMove,
+    NewServerThread, ProfileRef, ServerId, ServerRef, ServerUpdate,
+    ServerVisibility, TextChannelRef, User, UserRole, server::ServerMove,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -416,11 +416,12 @@ async fn errors_say_what_went_wrong_across_hosts() {
 }
 
 /// The requests about a resource that not everyone may see.
-const RESOURCE_REQUESTS: [&str; 48] = [
+const RESOURCE_REQUESTS: [&str; 55] = [
     "memberships_get_members_by_server",
     "memberships_get_by_user_and_server",
     "memberships_create",
     "memberships_update",
+    "memberships_update_profile",
     "memberships_delete",
     "servers_get_by_id",
     "servers_get_with_channels",
@@ -443,6 +444,12 @@ const RESOURCE_REQUESTS: [&str; 48] = [
     "channels_update_document",
     "channels_delete",
     "channels_move",
+    "profiles_create",
+    "profiles_get_by_ref",
+    "profiles_update",
+    "assets_create",
+    "assets_complete",
+    "assets_delete",
     "messages_create",
     "messages_get_by_text_channel",
     "messages_get_by_id",
@@ -498,6 +505,9 @@ fn resource_request(
             "body": "x",
         },
         "channel_move": { "index": 0 },
+        "new_profile": { "display_name": "x" },
+        "profile_update": { "display_name": "x" },
+        "new_asset": { "name": "x", "content_type": "text/plain", "size": 1 },
         "new_message": { "author": user_ref, "body": "x" },
         "message_update": update,
         "dm_channel_update": update,
@@ -526,11 +536,20 @@ async fn http_refusals(
     user: &TestUser,
     access_token: &str,
     refs: &Value,
-) -> [(StatusCode, HostError); 3] {
+) -> [(StatusCode, HostError); 6] {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let url = user.user_ref.host.api_url(false);
     let server_ref = ServerRef::deserialize(&refs["server_ref"]).unwrap();
     let message_ref = MessageRef::deserialize(&refs["message_ref"]).unwrap();
+    let profile_ref = ProfileRef::deserialize(&refs["profile_ref"]).unwrap();
+    let asset_ref = AssetRef::deserialize(&refs["asset_ref"]).unwrap();
+    let text_channel_ref =
+        TextChannelRef::deserialize(&refs["text_channel_ref"]).unwrap();
+    let new_asset = NewAsset {
+        name: "x".into(),
+        content_type: "text/plain".into(),
+        size: 1,
+    };
     let new_membership = NewServerMembership {
         user_ref: user.user_ref.clone(),
         server_ref: server_ref.clone(),
@@ -561,6 +580,26 @@ async fn http_refusals(
         )
         .await
         .map(drop),
+        requests::profiles::fetch_by_ref(
+            &client,
+            &url,
+            access_token,
+            &profile_ref,
+        )
+        .await
+        .map(drop),
+        requests::assets::create(
+            &client,
+            &url,
+            access_token,
+            &text_channel_ref,
+            &new_asset,
+        )
+        .await
+        .map(drop),
+        requests::assets::complete(&client, &url, access_token, &asset_ref)
+            .await
+            .map(drop),
     ]
     .map(http_refusal)
 }
@@ -620,19 +659,49 @@ async fn hidden_resources_look_like_missing_ones() {
         "dm_channel_ref": missing,
         "text_channel_ref": missing,
         "message_ref": missing,
+        "profile_ref": missing,
+        "asset_ref": missing,
+        "host": host.host,
+        "server_id": missing["id"],
     });
-    let hidden = [(text_channel, message), (dm_text_channel, dm_message)].map(
-        |(text_channel_ref, message)| {
-            json!({
-                "server_ref": channel.server_ref(),
-                "channel_ref": channel.to_ref(),
-                "thread_ref": thread.to_ref(),
-                "dm_channel_ref": dm_channel.to_ref(),
-                "text_channel_ref": text_channel_ref,
-                "message_ref": message.to_ref(),
-            })
-        },
-    );
+    let mut hidden = Vec::new();
+    for (owner, text_channel_ref, message) in [
+        (
+            json!({ "server_id": channel.server_id }),
+            text_channel,
+            message,
+        ),
+        (
+            json!({ "dm_channel_id": dm_channel.id }),
+            dm_text_channel,
+            dm_message,
+        ),
+    ] {
+        let profile = alice
+            .create_profile(
+                &host.host,
+                serde_json::from_value(owner.clone()).unwrap(),
+                "Dana",
+            )
+            .await
+            .unwrap();
+        let asset = alice.upload(&text_channel_ref, "file").await;
+        let mut refs = json!({
+            "server_ref": channel.server_ref(),
+            "channel_ref": channel.to_ref(),
+            "thread_ref": thread.to_ref(),
+            "dm_channel_ref": dm_channel.to_ref(),
+            "text_channel_ref": text_channel_ref,
+            "message_ref": message.to_ref(),
+            "profile_ref": { "host": host.host, "id": profile.profile.id },
+            "asset_ref": { "host": host.host, "id": asset.id },
+            "host": host.host,
+        });
+        refs.as_object_mut()
+            .unwrap()
+            .extend(owner.as_object().unwrap().clone());
+        hidden.push(refs);
+    }
 
     let visitor = TestUser::connect(&host, "visitor");
     let bob = TestUser::sign_up(&host, "bob").await;
@@ -731,7 +800,8 @@ async fn peers_cannot_tell_hidden_servers_from_missing_ones() {
 }
 
 /// A new request belongs in `RESOURCE_REQUESTS`, unless it isn't about a
-/// resource, or only sent between hosts for one that is in there, such as
+/// resource, is only for host admins, leaves out what the user can't see, such
+/// as `assets_get_urls`, or is only sent between hosts for one that is in there, such as
 /// `read_positions_locate` for `read_positions_set`.
 #[test]
 fn every_request_about_a_resource_is_checked() {
@@ -775,6 +845,11 @@ fn every_request_about_a_resource_is_checked() {
             "servers_get_all",
             "servers_get_joined",
             "channels_get_all",
+            "assets_get_urls",
+            "assets_get_user_limits",
+            "assets_update_user_limits",
+            "assets_get_store_limits",
+            "assets_update_store_limits",
             "dm_channels_create",
             "dm_memberships_get_by_user",
             "read_positions_get_all",
@@ -791,6 +866,8 @@ fn every_request_about_a_resource_is_checked() {
             "servers_get_all",
             "servers_get_joined",
             "channels_get_all",
+            "profiles_get_by_id",
+            "assets_get_urls",
             "dm_channels_create",
             "dm_memberships_cache",
             "read_positions_locate",

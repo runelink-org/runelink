@@ -20,7 +20,7 @@ fn assert_kind<T: std::fmt::Debug>(
 }
 
 impl TestUser {
-    async fn create_profile(
+    pub async fn create_profile(
         &self,
         host: &Host,
         owner: TextChannelOwner,

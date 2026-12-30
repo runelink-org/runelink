@@ -295,7 +295,7 @@ async fn empty_files_count_towards_the_limit() {
         alice.start_upload(&text_channel, 0).await.unwrap();
     }
     let too_much = alice.start_upload(&text_channel, 0).await;
-    assert_refused(too_much, HostErrorKind::BadRequest);
+    assert_refused(too_much, HostErrorKind::Conflict);
 }
 
 #[tokio::test]
@@ -357,7 +357,7 @@ async fn uploads_have_to_fit_and_finish_before_use() {
     // The first upload counts already
     let rest = MAX_DAILY_UPLOAD_BYTES - MAX_ASSET_BYTES;
     let too_much = alice.start_upload(&text_channel, rest + 1).await;
-    assert_refused(too_much, HostErrorKind::BadRequest);
+    assert_refused(too_much, HostErrorKind::Conflict);
 
     let file = "a".repeat(MAX_ASSET_BYTES as usize);
     for wrong_size in [&file[1..], &format!("{file}a")] {
@@ -500,7 +500,7 @@ async fn host_admins_set_the_limits_of_users() {
         ClientWsReply::AssetsDelete => ()
     );
     let over_default = bob.start_upload(&text_channel, MAX_ASSET_BYTES).await;
-    assert_refused(over_default, HostErrorKind::BadRequest);
+    assert_refused(over_default, HostErrorKind::Conflict);
     let higher = MAX_DAILY_UPLOAD_BYTES * 2;
     let limits = admin
         .update_user_limits(&bob.user_ref, set_daily(Some(higher)))

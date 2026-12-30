@@ -242,7 +242,10 @@ async fn check_displayed(
         && !queries::profiles::is_message_profile(conn, owner, profile_id)
             .await?
     {
-        return Err(ApiError::BadRequest("Message profile not found".into()));
+        return Err(ApiError::invalid_field(
+            "profile_id",
+            "Message profile not found",
+        ));
     }
     Ok(())
 }

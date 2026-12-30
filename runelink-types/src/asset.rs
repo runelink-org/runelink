@@ -41,20 +41,20 @@ pub struct NewAsset {
 }
 
 impl NewAsset {
-    pub fn validate(&self) -> Result<(), String> {
+    /// Fails with the name of the field that is invalid, and why it is.
+    pub fn validate(&self) -> Result<(), (&'static str, String)> {
         if !is_file_name(&self.name) {
-            return Err(format!(
+            let error = format!(
                 "File names must be 1 to {MAX_ASSET_NAME_BYTES} bytes, \
                  without slashes, control characters, or text direction \
                  changes"
-            ));
+            );
+            return Err(("name", error));
         }
         if !is_content_type(&self.content_type) {
-            return Err(
-                "Content types must be like \"image/png\", with optional \
-                 parameters"
-                    .into(),
-            );
+            let error = "Content types must be like \"image/png\", with \
+                         optional parameters";
+            return Err(("content_type", error.into()));
         }
         Ok(())
     }

@@ -124,7 +124,9 @@ impl Uploads {
                 .into(),
             size: metadata.len(),
         };
-        new_asset.validate().map_err(|error| file_error(&error))?;
+        new_asset
+            .validate()
+            .map_err(|(_, error)| file_error(&error))?;
         let api_url = ctx.home_api_url().await?;
         let access_token = ctx.get_access_token().await?;
         let upload = requests::assets::create(

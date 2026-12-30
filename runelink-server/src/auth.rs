@@ -68,6 +68,8 @@ pub enum Requirement {
     FederatedUser(UserRef),
     /// Must be a user with the referenced identity.
     User(UserRef),
+    /// Must be this user, as others may not know that the resource exists.
+    KnownTo(UserRef),
     /// Must be a host admin.
     HostAdmin,
     /// Must be a member of the referenced server.
@@ -140,6 +142,12 @@ impl Requirement {
                 if !user.is_some_and(|user| user.as_ref() == *expected) {
                     return Ok(Some(Refusal::only(ITS_USER)));
                 }
+            }
+
+            Requirement::KnownTo(expected) => {
+                let user = Requirement::User(expected.clone());
+                let refusal = Box::pin(user.check(auth, config, facts)).await?;
+                return Ok(refusal.map(|_| Refusal::NotFound));
             }
 
             Requirement::HostAdmin => {

@@ -43,7 +43,9 @@ pub async fn create(
 ) -> ApiResult<AssetUpload> {
     match state.config.locality(&text_channel_ref.host) {
         Locality::Local => {
-            new_asset.validate().map_err(ApiError::BadRequest)?;
+            new_asset.validate().map_err(|(field, error)| {
+                ApiError::invalid_field(field, error)
+            })?;
             let uploader = session.require_user_ref()?;
             let mut tx = state.db_pool.begin().await?;
             let asset = queries::assets::insert(
@@ -108,13 +110,16 @@ async fn count_and_check_limits(
     let user =
         queries::assets::get_user_limits(&mut *conn, config, uploader).await?;
     if asset.size > user.file_size.bytes {
-        return Err(ApiError::BadRequest(format!(
-            "Your files on {host} can be at most {}",
-            format_size(user.file_size.bytes)
-        )));
+        return Err(ApiError::invalid_field(
+            "size",
+            format!(
+                "Your files on {host} can be at most {}",
+                format_size(user.file_size.bytes)
+            ),
+        ));
     }
     if user.uploaded_today_bytes > user.daily_upload.bytes {
-        return Err(ApiError::BadRequest(format!(
+        return Err(ApiError::Conflict(format!(
             "You can upload at most {} to {host} per day, which starts at \
              midnight UTC",
             format_size(user.daily_upload.bytes)
@@ -126,7 +131,7 @@ async fn count_and_check_limits(
         let store =
             queries::assets::get_store_limits(conn, text_channel_id).await?;
         if store.used_bytes > total_size {
-            return Err(ApiError::BadRequest(format!(
+            return Err(ApiError::Conflict(format!(
                 "This channel's files can take up at most {}",
                 format_size(total_size)
             )));
@@ -303,9 +308,12 @@ pub async fn get_urls(
     download: bool,
 ) -> ApiResult<Vec<AssetUrl>> {
     if asset_ids.len() > MAX_ASSET_URLS {
-        return Err(ApiError::BadRequest(format!(
-            "At most {MAX_ASSET_URLS} file URLs can be fetched at once"
-        )));
+        return Err(ApiError::invalid_field(
+            "asset_ids",
+            format!(
+                "At most {MAX_ASSET_URLS} file URLs can be fetched at once"
+            ),
+        ));
     }
     match state.config.locality(host) {
         Locality::Local => {
@@ -442,10 +450,13 @@ pub mod auth {
     async fn uploader(state: &AppState, asset_id: AssetId) -> ApiResult<Req> {
         let stored =
             queries::assets::get_by_id(&*state.db_pool, asset_id).await?;
-        Ok(stored.uploader.map_or(Req::Never, Req::User))
+        // None once their account was deleted
+        let uploader = stored.uploader.ok_or(ApiError::NotFound)?;
+        Ok(Req::KnownTo(uploader))
     }
 
-    /// Only the uploader completes and deletes an upload.
+    /// Only the uploader completes and deletes an upload. Others can't tell it
+    /// from a missing one.
     pub async fn manage(
         state: &AppState,
         asset_ref: &AssetRef,
