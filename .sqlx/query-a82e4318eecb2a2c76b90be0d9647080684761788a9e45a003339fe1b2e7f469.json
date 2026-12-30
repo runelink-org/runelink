@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT id AS \"id!: ServerId\"\n        FROM servers\n        JOIN jsonb_to_recordset($2) AS cached(\n            id UUID, updated_at TIMESTAMPTZ\n        ) USING (id)\n        WHERE servers.updated_at > cached.updated_at AND EXISTS (\n            SELECT FROM server_users\n            WHERE server_id = servers.id AND user_host = $1\n        )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!: ServerId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "servers",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a82e4318eecb2a2c76b90be0d9647080684761788a9e45a003339fe1b2e7f469"
+}

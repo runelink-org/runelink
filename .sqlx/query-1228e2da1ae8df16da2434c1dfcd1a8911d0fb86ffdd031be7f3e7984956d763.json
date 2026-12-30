@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT name, created_at FROM users WHERE host = $1",
+  "query": "SELECT name, created_at, updated_at FROM users WHERE host = $1",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "updated_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "37e96530db03f6a8ceeb0a706a940e786360211c53c2dff556829e99231dcef9"
+  "hash": "1228e2da1ae8df16da2434c1dfcd1a8911d0fb86ffdd031be7f3e7984956d763"
 }

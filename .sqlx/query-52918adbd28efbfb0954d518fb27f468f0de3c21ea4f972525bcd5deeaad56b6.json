@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT m.server_id AS \"server_id!: ServerId\",\n            m.user_name AS \"user_name!\"\n        FROM server_users m\n        LEFT JOIN jsonb_to_recordset($2) AS cached(\n            owner_id UUID, name TEXT, updated_at TIMESTAMPTZ\n        ) ON cached.owner_id = m.server_id AND cached.name = m.user_name\n        WHERE m.user_host = $1 AND m.updated_at\n            > COALESCE(cached.updated_at, NOW() - INTERVAL '1 day')\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id!: ServerId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_users",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_users",
+            "name": "user_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "52918adbd28efbfb0954d518fb27f468f0de3c21ea4f972525bcd5deeaad56b6"
+}

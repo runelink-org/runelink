@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, remote_updated_at AS updated_at, latest_message_created_at\n        FROM cached_remote_dm_channels\n        WHERE host = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cached_remote_dm_channels",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "cached_remote_dm_channels",
+            "name": "remote_updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "latest_message_created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "cached_remote_dm_channels",
+            "name": "latest_message_created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "446698c8c89fbc03493395d3ce4732db68d955d82b9717c0c9a83677776f0c99"
+}

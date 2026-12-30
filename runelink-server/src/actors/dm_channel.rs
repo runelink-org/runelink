@@ -20,7 +20,7 @@ use super::{
 use crate::{
     auth::Authorization,
     error::{ApiError, ApiResult},
-    queries,
+    queries::{self, dm_channels::get_full_membership},
 };
 
 #[derive(Debug)]
@@ -217,7 +217,13 @@ async fn apply(
                 )
                 .await?;
                 membership_upserted(
-                    get_membership(ctx, conn, dm_channel_id, &user_ref).await?,
+                    get_full_membership(
+                        conn,
+                        &ctx.config,
+                        dm_channel_id,
+                        &user_ref,
+                    )
+                    .await?,
                 )
             } else {
                 membership_deleted(
@@ -301,8 +307,13 @@ async fn apply(
                     DmChannelRole::Admin,
                 )
                 .await?;
-                let membership =
-                    get_membership(ctx, conn, dm_channel_id, &promoted).await?;
+                let membership = get_full_membership(
+                    conn,
+                    &ctx.config,
+                    dm_channel_id,
+                    &promoted,
+                )
+                .await?;
                 outcome.updates.push(membership_upserted(membership));
                 outcome
                     .changes
@@ -320,38 +331,14 @@ async fn membership_outcome(
     dm_channel_id: DmChannelId,
     user_ref: &UserRef,
 ) -> ApiResult<Outcome<DmChannelOutput>> {
-    let membership = get_membership(ctx, conn, dm_channel_id, user_ref).await?;
+    let membership =
+        get_full_membership(conn, &ctx.config, dm_channel_id, user_ref).await?;
     let change = Change::AddMember(user_ref.clone(), membership.role.into());
     Ok(Outcome::new(
         DmChannelOutput::Membership(Box::new(membership.clone())),
         membership_upserted(membership),
     )
     .with_change(change))
-}
-
-async fn get_membership(
-    ctx: &ActorCtx,
-    conn: &mut PgConnection,
-    dm_channel_id: DmChannelId,
-    user_ref: &UserRef,
-) -> ApiResult<FullDmChannelMembership> {
-    let member =
-        queries::dm_channels::get_member(&mut *conn, dm_channel_id, user_ref)
-            .await?;
-    let dm_channel = queries::dm_channels::get_by_id(
-        &mut *conn,
-        ctx.config.public_host(),
-        dm_channel_id,
-    )
-    .await?;
-    Ok(FullDmChannelMembership {
-        dm_channel,
-        user: member.user,
-        role: member.role,
-        joined_at: member.joined_at,
-        updated_at: member.updated_at,
-        synced_at: None,
-    })
 }
 
 fn dm_channel_upserted(dm_channel: DmChannel) -> Update {

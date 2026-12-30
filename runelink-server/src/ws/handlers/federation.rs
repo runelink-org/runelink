@@ -129,14 +129,11 @@ pub(super) async fn handle_federation_update(
             // cached. Other users may not even have a user record here, but
             // members still hear about them.
             if state.config.locality(&membership.user.host).is_local() {
+                let cached = membership.clone().into();
                 // Together, so a membership that fails leaves no server
                 let mut tx = state.db_pool.begin().await?;
-                if !queries::memberships::accepts_remote(
-                    &mut tx,
-                    &membership.user.as_ref(),
-                    &membership.server.to_ref(),
-                )
-                .await?
+                if !queries::memberships::accepts_remote(&mut tx, &cached)
+                    .await?
                 {
                     log::warn!(
                         "Ignored {}'s membership in {}, which they didn't ask for",
@@ -147,11 +144,9 @@ pub(super) async fn handle_federation_update(
                 }
                 queries::servers::upsert_remote(&mut *tx, &membership.server)
                     .await?;
-                let inserted = queries::memberships::insert_remote(
-                    &mut *tx,
-                    &membership.clone().into(),
-                )
-                .await?;
+                let inserted =
+                    queries::memberships::insert_remote(&mut *tx, &cached)
+                        .await?;
                 tx.commit().await?;
                 // The server's own updates reach only members cached here, so
                 // a new member, such as its creator, may not have heard of it.
@@ -442,8 +437,21 @@ pub(super) async fn handle_federation_update(
             ops::dm_channels::forget_unlisted(state, sender, &members).await?;
         }
 
-        FederationWsUpdate::RemoteUsersListed(accounts) => {
-            ops::users::correct_accounts(state, sender, accounts).await?;
+        FederationWsUpdate::CachedUsersListed(cached) => {
+            ops::users::correct_accounts(state, sender, &cached).await?;
+            ops::federation::send_newer_users(state, sender, &cached).await?;
+        }
+
+        FederationWsUpdate::CachedStateListed(cached) => {
+            ops::federation::send_newer(state, sender, &cached).await?;
+        }
+
+        FederationWsUpdate::LatestDmMessagesListed(latest) => {
+            let latest = latest.into_iter().map(|(id, time)| (id, time.0));
+            ops::read_positions::note_remote_latest_messages(
+                state, sender, latest,
+            )
+            .await;
         }
 
         FederationWsUpdate::RemoteUserUpserted(user) => {

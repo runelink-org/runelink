@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT host AS \"host!: Host\" FROM users WHERE host <> $1\n        UNION\n        SELECT host FROM cached_remote_servers\n        ",
+  "query": "\n        SELECT host AS \"host!: Host\" FROM users WHERE host <> $1\n        UNION\n        SELECT host FROM cached_remote_servers\n        UNION\n        SELECT host FROM cached_remote_dm_channels\n        ",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "f7fdb2940669b53a00f1026b9083f4b1275f70f037b48e7aa0bb87db90e7795f"
+  "hash": "645a1d951dc04d58dd30e2e779bb6a389133bebd7a02b00a9522de2b82d4bc4f"
 }

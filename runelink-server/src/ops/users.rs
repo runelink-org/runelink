@@ -1,9 +1,8 @@
 use runelink_client::validation::validate_username;
-use std::collections::HashMap;
 
 use runelink_types::{
+    cached_state::CachedUser,
     host::Host,
-    invite::Timestamp,
     user::{NewUser, User, UserAccount, UserProfile, UserRef, UserUpdate},
     ws::{FederationWsReply, FederationWsRequest, FederationWsUpdate},
 };
@@ -115,7 +114,7 @@ pub async fn forget_other_account(
 pub async fn correct_accounts(
     state: &AppState,
     peer: &Host,
-    accounts: HashMap<String, Timestamp>,
+    accounts: &[CachedUser],
 ) -> ApiResult<()> {
     let host = state.config.public_host();
     let deleted =
