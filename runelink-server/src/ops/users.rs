@@ -34,6 +34,7 @@ pub async fn create(
         name,
         // This host's own name, however the request spelled it
         host: state.config.public_host().clone(),
+        display_name: new_user.display_name.clone(),
         role: new_user.role,
     };
     state

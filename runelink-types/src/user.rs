@@ -64,6 +64,8 @@ impl From<User> for UserAccount {
 pub struct NewUser {
     pub name: String,
     pub host: Host,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub role: UserRole,
 }
 

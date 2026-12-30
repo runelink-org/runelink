@@ -214,6 +214,7 @@ pub async fn signup(
     let new_user = NewUser {
         name,
         host: state.config.public_host().clone(),
+        display_name: None,
         role: UserRole::User,
     };
     let hash = hash_password(request.password).await?;

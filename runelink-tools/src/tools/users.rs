@@ -104,6 +104,7 @@ impl Tool for SetDisplayName {
 pub struct CreateUser {
     /// Without a host.
     name: String,
+    display_name: Option<String>,
     #[serde(default)]
     is_host_admin: bool,
 }
@@ -121,6 +122,7 @@ impl Tool for CreateUser {
             &NewUser {
                 name: self.name,
                 host: session.user_ref.host.clone(),
+                display_name: self.display_name,
                 role: match self.is_host_admin {
                     true => UserRole::Admin,
                     false => UserRole::User,
