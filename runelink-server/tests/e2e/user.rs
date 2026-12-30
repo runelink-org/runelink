@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{iter, time::Duration};
 
 use runelink_client::ws::{
     Connection, ConnectionOptions, Error, Status, TransportSecurity,
@@ -155,6 +155,36 @@ impl TestUser {
             .into_iter()
             .map(|membership| membership.server.to_ref())
             .collect()
+    }
+
+    pub async fn delete_server(&self, server_ref: ServerRef) {
+        request!(
+            self,
+            ClientWsRequest::ServersDelete { server_ref },
+            ClientWsReply::ServersDelete => ()
+        )
+    }
+
+    /// Whether the user has been told that a server was deleted, going by the
+    /// updates received so far.
+    pub fn heard_server_deleted(&mut self) -> bool {
+        iter::from_fn(|| self.updates.try_recv().ok()).any(|update| {
+            matches!(update, ClientWsUpdate::ServerDeleted { .. })
+        })
+    }
+
+    /// Waits until a server is deleted.
+    pub async fn next_server_deleted(&mut self) -> ServerRef {
+        time::timeout(TIMEOUT, async {
+            loop {
+                let update = self.updates.recv().await.unwrap();
+                if let ClientWsUpdate::ServerDeleted { server_ref } = update {
+                    return server_ref;
+                }
+            }
+        })
+        .await
+        .expect("no server was deleted in time")
     }
 
     pub async fn move_server(

@@ -212,17 +212,26 @@ pub(super) async fn handle_federation_update(
         }
 
         FederationWsUpdate::ServerDeleted { server_ref } => {
-            fanout_remote_server_update(
-                state,
-                &server_ref,
-                ClientWsUpdate::ServerDeleted {
-                    server_ref: server_ref.clone(),
-                },
-            )
-            .await?;
-            // Cached memberships go with it.
+            // Collected first, since cached memberships go with it, but told
+            // last, so that a refetch doesn't find it
+            let Some(targets) =
+                queries::memberships::get_remote_server_members(
+                    &state.db_pool,
+                    &server_ref,
+                )
+                .await?
+            else {
+                return Ok(());
+            };
             queries::servers::delete_remote(&state.db_pool, &server_ref)
                 .await?;
+            let _ = state
+                .client_ws_manager
+                .send_update_to_users(
+                    targets,
+                    ClientWsUpdate::ServerDeleted { server_ref },
+                )
+                .await;
         }
 
         FederationWsUpdate::ChannelUpserted(channel) => {
@@ -238,6 +247,13 @@ pub(super) async fn handle_federation_update(
             server_ref,
             channel_id,
         } => {
+            // Before telling clients, so that a refetch doesn't find them
+            queries::read_positions::delete_remote_by_channel(
+                &*state.db_pool,
+                &server_ref,
+                channel_id,
+            )
+            .await?;
             fanout_remote_server_update(
                 state,
                 &server_ref,
@@ -245,12 +261,6 @@ pub(super) async fn handle_federation_update(
                     server_ref: server_ref.clone(),
                     channel_id,
                 },
-            )
-            .await?;
-            queries::read_positions::delete_remote_by_channel(
-                &*state.db_pool,
-                &server_ref,
-                channel_id,
             )
             .await?;
         }
@@ -353,21 +363,25 @@ pub(super) async fn handle_federation_update(
         }
 
         FederationWsUpdate::DmChannelDeleted { dm_channel_ref } => {
-            fanout_remote_dm_channel_update(
-                state,
+            // As for servers
+            let targets = queries::dm_channels::get_remote_members(
+                &state.db_pool,
                 &dm_channel_ref,
-                ClientWsUpdate::DmChannelDeleted {
-                    dm_channel_ref: dm_channel_ref.clone(),
-                },
             )
             .await?;
-            // Cached memberships go with it.
             queries::dm_channels::delete_remote(
                 &state.db_pool,
                 &dm_channel_ref,
             )
             .await?;
-            state.presence.left_remote(dm_channel_ref.into());
+            state.presence.left_remote(dm_channel_ref.clone().into());
+            let _ = state
+                .client_ws_manager
+                .send_update_to_users(
+                    targets,
+                    ClientWsUpdate::DmChannelDeleted { dm_channel_ref },
+                )
+                .await;
         }
 
         FederationWsUpdate::DmMembershipUpserted(membership) => {
