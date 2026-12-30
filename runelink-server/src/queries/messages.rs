@@ -280,6 +280,8 @@ pub async fn insert_all(
                 SELECT FROM messages target
                 WHERE target.id = n.reply_to AND target.text_channel_id = $1
             )
+            -- So that batches with the same keys never wait for each other
+            ORDER BY n.idempotency_key, n.created_at
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING *
         )
