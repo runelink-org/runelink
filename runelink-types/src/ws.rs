@@ -46,6 +46,10 @@ use crate::{
         ChannelTyping, ChosenPresenceStatus, OwnedChannelTyping,
         RelayedPresenceStatus, TypingSnapshot, UserPresenceStatus, UserTyping,
     },
+    profile::{
+        FullProfile, NewProfile, OwnedProfile, ProfileId, ProfileRef,
+        ProfileUpdate,
+    },
     read_position::{OwnedReadPosition, ReadPosition, ReadPositionSummary},
     server::{
         FullServerMembership, NewServer, NewServerMembership,
@@ -174,6 +178,13 @@ pub enum ClientWsRequest {
         user_ref: UserRef,
         membership_update: ServerMembershipUpdate,
     },
+    /// Changes the authenticated user's server profile, which they get with
+    /// the first change and lose once it is empty.
+    MembershipsUpdateProfile {
+        server_ref: ServerRef,
+        user_ref: UserRef,
+        profile_update: ProfileUpdate,
+    },
     MembershipsDelete {
         server_ref: ServerRef,
         user_ref: UserRef,
@@ -282,6 +293,23 @@ pub enum ClientWsRequest {
     },
     MessagesDelete {
         message_ref: MessageRef,
+    },
+    /// Creates a message profile, which only admins of its server or group DM
+    /// channel can.
+    ProfilesCreate {
+        host: Host,
+        #[serde(flatten)]
+        owner: TextChannelOwner,
+        new_profile: NewProfile,
+    },
+    /// Gets a server profile or message profile with its bio.
+    ProfilesGetByRef {
+        profile_ref: ProfileRef,
+    },
+    /// Changes a message profile, along with every message that shows it.
+    ProfilesUpdate {
+        profile_ref: ProfileRef,
+        profile_update: ProfileUpdate,
     },
     /// Start uploading a file to the asset store of the text channel's
     /// channel.
@@ -473,6 +501,7 @@ impl ClientWsRequest {
             }
             Self::MembershipsCreate { .. }
             | Self::MembershipsUpdate { .. }
+            | Self::MembershipsUpdateProfile { .. }
             | Self::MembershipsDelete { .. } => Capability::MembershipsWrite,
             Self::ServersUpdate { .. } => Capability::ServersUpdate,
             Self::ServersCreate { .. } => Capability::ServersCreate,
@@ -504,6 +533,10 @@ impl ClientWsRequest {
             Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
+            Self::ProfilesCreate { .. } | Self::ProfilesUpdate { .. } => {
+                Capability::ProfilesWrite
+            }
+            Self::ProfilesGetByRef { .. } => Capability::ProfilesRead,
             Self::AssetsCreate { .. }
             | Self::AssetsComplete { .. }
             | Self::AssetsDelete { .. }
@@ -611,6 +644,9 @@ impl ClientWsRequest {
             Self::MembershipsUpdate { .. } => {
                 matches!(reply, Reply::MembershipsUpdate(_))
             }
+            Self::MembershipsUpdateProfile { .. } => {
+                matches!(reply, Reply::MembershipsUpdateProfile(_))
+            }
             Self::MembershipsDelete { .. } => {
                 matches!(reply, Reply::MembershipsDelete)
             }
@@ -692,6 +728,15 @@ impl ClientWsRequest {
             }
             Self::MessagesDelete { .. } => {
                 matches!(reply, Reply::MessagesDelete(_))
+            }
+            Self::ProfilesCreate { .. } => {
+                matches!(reply, Reply::ProfilesCreate(_))
+            }
+            Self::ProfilesGetByRef { .. } => {
+                matches!(reply, Reply::ProfilesGetByRef(_))
+            }
+            Self::ProfilesUpdate { .. } => {
+                matches!(reply, Reply::ProfilesUpdate(_))
             }
             Self::AssetsCreate { .. } => {
                 matches!(reply, Reply::AssetsCreate(_))
@@ -816,6 +861,7 @@ pub enum ClientWsReply {
     MembershipsGetByUserAndServer(ServerMember),
     MembershipsCreate(FullServerMembership),
     MembershipsUpdate(FullServerMembership),
+    MembershipsUpdateProfile(FullServerMembership),
     MembershipsDelete,
     ServersCreate(Server),
     ServersGetAll(Vec<ServerPreview>),
@@ -844,6 +890,9 @@ pub enum ClientWsReply {
     MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
+    ProfilesCreate(FullProfile),
+    ProfilesGetByRef(FullProfile),
+    ProfilesUpdate(FullProfile),
     AssetsCreate(AssetUpload),
     AssetsComplete(Asset),
     AssetsDelete,
@@ -903,6 +952,11 @@ pub enum FederationWsRequest {
         server_id: ServerId,
         user_ref: UserRef,
         membership_update: ServerMembershipUpdate,
+    },
+    MembershipsUpdateProfile {
+        server_id: ServerId,
+        user_ref: UserRef,
+        profile_update: ProfileUpdate,
     },
     MembershipsDelete {
         server_id: ServerId,
@@ -1003,6 +1057,18 @@ pub enum FederationWsRequest {
     },
     MessagesDelete {
         message_id: MessageId,
+    },
+    ProfilesCreate {
+        #[serde(flatten)]
+        owner: TextChannelOwner,
+        new_profile: NewProfile,
+    },
+    ProfilesGetById {
+        profile_id: ProfileId,
+    },
+    ProfilesUpdate {
+        profile_id: ProfileId,
+        profile_update: ProfileUpdate,
     },
     AssetsCreate {
         text_channel_id: TextChannelId,
@@ -1126,6 +1192,7 @@ impl FederationWsRequest {
             }
             Self::MembershipsCreate { .. }
             | Self::MembershipsUpdate { .. }
+            | Self::MembershipsUpdateProfile { .. }
             | Self::MembershipsDelete { .. } => Capability::MembershipsWrite,
             Self::ServersUpdate { .. } => Capability::ServersUpdate,
             Self::ServersCreate(_) => Capability::ServersCreate,
@@ -1156,6 +1223,10 @@ impl FederationWsRequest {
             Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
+            Self::ProfilesCreate { .. } | Self::ProfilesUpdate { .. } => {
+                Capability::ProfilesWrite
+            }
+            Self::ProfilesGetById { .. } => Capability::ProfilesRead,
             Self::AssetsCreate { .. }
             | Self::AssetsComplete { .. }
             | Self::AssetsDelete { .. } => Capability::AssetsWrite,
@@ -1198,6 +1269,7 @@ pub enum FederationWsReply {
     UsersGetByRef(UserProfile),
     MembershipsCreate(FullServerMembership),
     MembershipsUpdate(FullServerMembership),
+    MembershipsUpdateProfile(FullServerMembership),
     MembershipsDelete,
     MembershipsGetMembersByServer(Vec<ServerMember>),
     MembershipsGetByUserAndServer(ServerMember),
@@ -1226,6 +1298,9 @@ pub enum FederationWsReply {
     MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
+    ProfilesCreate(FullProfile),
+    ProfilesGetById(FullProfile),
+    ProfilesUpdate(FullProfile),
     AssetsCreate(AssetUpload),
     AssetsComplete(Asset),
     AssetsDelete,
@@ -1276,7 +1351,8 @@ impl FederationWsReply {
                 channels: list,
             }) => server.host == *host && channels(list),
             Self::MembershipsCreate(membership)
-            | Self::MembershipsUpdate(membership) => {
+            | Self::MembershipsUpdate(membership)
+            | Self::MembershipsUpdateProfile(membership) => {
                 membership.server.host == *host
             }
             Self::ChannelsCreate(channel)
@@ -1341,6 +1417,9 @@ impl FederationWsReply {
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
+            | Self::ProfilesCreate(_)
+            | Self::ProfilesGetById(_)
+            | Self::ProfilesUpdate(_)
             | Self::AssetsCreate(_)
             | Self::AssetsComplete(_)
             | Self::AssetsDelete
@@ -1397,6 +1476,9 @@ pub enum ClientWsUpdate {
         channel_id: ServerChannelId,
     },
     MessageUpserted(Message),
+    /// A message profile that messages link to was changed. Server profiles
+    /// change with `MembershipUpserted` instead.
+    ProfileUpserted(OwnedProfile),
     DmChannelUpserted(DmChannel),
     DmChannelDeleted {
         dm_channel_ref: DmChannelRef,
@@ -1467,6 +1549,7 @@ impl ClientWsUpdate {
                 Capability::ChannelsEvents
             }
             Self::MessageUpserted(_) => Capability::MessagesEvents,
+            Self::ProfileUpserted(_) => Capability::ProfilesEvents,
             Self::DmChannelUpserted(_) | Self::DmChannelDeleted { .. } => {
                 Capability::DmChannelsEvents
             }
@@ -1517,6 +1600,7 @@ pub enum FederationWsUpdate {
         owner: TextChannelOwner,
         message: Message,
     },
+    ProfileUpserted(OwnedProfile),
     DmChannelUpserted(DmChannel),
     DmChannelDeleted {
         dm_channel_ref: DmChannelRef,
@@ -1583,6 +1667,7 @@ impl FederationWsUpdate {
             Self::ThreadUpserted(thread) => &thread.host,
             Self::ChannelUpserted(channel) => &channel.host,
             Self::MessageUpserted { message, .. } => &message.host,
+            Self::ProfileUpserted(profile) => &profile.host,
             Self::DmChannelUpserted(dm_channel) => &dm_channel.host,
             Self::DmChannelDeleted { dm_channel_ref }
             | Self::DmMembershipDeleted { dm_channel_ref, .. } => {
@@ -1628,6 +1713,7 @@ impl FederationWsUpdate {
                 Capability::ChannelsEvents
             }
             Self::MessageUpserted { .. } => Capability::MessagesEvents,
+            Self::ProfileUpserted(_) => Capability::ProfilesEvents,
             Self::DmChannelUpserted(_) | Self::DmChannelDeleted { .. } => {
                 Capability::DmChannelsEvents
             }
@@ -1762,6 +1848,7 @@ mod tests {
             host: host.clone(),
             text_channel_id: TextChannelId::new(),
             author: None,
+            profile: None,
             reply_to: None,
             reply_preview: None,
             thread_id: None,
@@ -1772,6 +1859,7 @@ mod tests {
                 deleted_at: (),
             },
             created_at: OffsetDateTime::UNIX_EPOCH,
+            displayed_created_at: None,
             updated_at: OffsetDateTime::UNIX_EPOCH,
             edited_at: None,
         }
@@ -1822,6 +1910,7 @@ mod tests {
         FullServerMembership {
             server: server(server_host),
             user: user(user_host),
+            profile: None,
             role: crate::server::ServerRole::Member,
             joined_at: OffsetDateTime::UNIX_EPOCH,
             updated_at: OffsetDateTime::UNIX_EPOCH,
@@ -1991,6 +2080,8 @@ mod tests {
             metadata: None,
             attachments: Vec::new(),
             idempotency_key: None,
+            profile_id: None,
+            displayed_created_at: None,
         };
         let create = |mark_read| ClientWsRequest::MessagesCreate {
             text_channel_ref: text_channel_ref.clone(),

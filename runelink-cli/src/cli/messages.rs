@@ -14,6 +14,7 @@ use runelink_types::{
         MessagePageCursor, MessagePagePosition, MessagePageQuery, MessageRef,
         MessageReplyPreview, MessageUpdate, NewMessage,
     },
+    profile::{Profile, ProfileId},
     server::ServerId,
     thread::{ServerThreadId, ServerThreadRef},
     user::User,
@@ -60,6 +61,8 @@ pub enum MessageCommands {
     Delete(MessageDeleteArgs),
     /// Mark a message and everything before it read (also `read-state set`)
     MarkRead(MarkReadArgs),
+    /// Manage the profiles that admins can show messages as sent by
+    Profile(super::profiles::ProfileArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -122,7 +125,7 @@ impl MessageListArgs {
     }
 }
 
-fn parse_time(value: &str) -> Result<OffsetDateTime, String> {
+pub(super) fn parse_time(value: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
         "expected an RFC 3339 time, such as 2026-12-01T09:00:00Z".into()
     })
@@ -157,6 +160,14 @@ pub struct MessageSendArgs {
     /// A UUID that keeps retries from sending the message twice
     #[clap(long)]
     pub idempotency_key: Option<MessageIdempotencyKey>,
+    /// Show the message as sent by the message profile with this ID (admins
+    /// only)
+    #[clap(long)]
+    pub profile_id: Option<ProfileId>,
+    /// Show the message as sent at this time (RFC 3339, admins only). It
+    /// still comes after older messages.
+    #[clap(long, value_name = "TIME", value_parser = parse_time)]
+    pub displayed_time: Option<OffsetDateTime>,
     /// Mark the message and everything before it read (the default)
     #[clap(long, conflicts_with = "no_mark_read")]
     pub mark_read: bool,
@@ -401,6 +412,7 @@ pub async fn handle_message_commands(
                         "{}: {body}",
                         author_label(
                             message.author.as_ref(),
+                            message.profile.as_ref(),
                             message.id,
                             show_ids,
                             ctx.user_names()
@@ -438,12 +450,24 @@ pub async fn handle_message_commands(
                     }
                     None => println!("Author: {DELETED_USER}"),
                 }
+                if let Some(profile) = &message.profile {
+                    println!(
+                        "Shown as: {}",
+                        list_label(
+                            profile.display_name.as_deref().unwrap_or_default(),
+                            Some(profile.id.to_string()),
+                        )
+                    );
+                }
                 println!("ID: {}", message.id);
                 if let Some(reply_to) = message.reply_to {
                     println!("Reply to: {reply_to}");
                 }
                 println!("Text channel ID: {}", message.text_channel_id);
                 println!("Sent: {}", format_timestamp(message.created_at));
+                if let Some(displayed) = message.displayed_created_at {
+                    println!("Shown as sent: {}", format_timestamp(displayed));
+                }
                 if let Some(edited_at) = message.edited_at {
                     println!("Edited: {}", format_timestamp(edited_at));
                 }
@@ -503,6 +527,8 @@ pub async fn handle_message_commands(
                 metadata,
                 attachments: uploads.asset_ids.clone(),
                 idempotency_key: send_args.idempotency_key,
+                profile_id: send_args.profile_id,
+                displayed_created_at: send_args.displayed_time,
             };
             let result = requests::messages::create(
                 ctx.client,
@@ -584,6 +610,10 @@ pub async fn handle_message_commands(
 
         MessageCommands::MarkRead(mark_args) => {
             super::read_states::mark_read(ctx, mark_args).await?;
+        }
+
+        MessageCommands::Profile(profile_args) => {
+            super::profiles::handle_profile_commands(ctx, profile_args).await?;
         }
     };
     Ok(())
@@ -689,13 +719,20 @@ const DELETED_USER: &str = "[deleted user]";
 /// The author of a message, labeled with the message's ID.
 fn author_label(
     author: Option<&User>,
+    profile: Option<&Profile>,
     message_id: MessageId,
     show_ids: ShowIds,
     user_names: UserNames,
 ) -> String {
-    let name = match author {
-        Some(author) => user_names.name(author),
-        None => DELETED_USER.into(),
+    let name = match (author, profile) {
+        (Some(author), Some(profile)) => {
+            user_names.shown_as(profile, user_names.username(&author.as_ref()))
+        }
+        (Some(author), None) => user_names.name(author),
+        (None, Some(profile)) => {
+            user_names.shown_as(profile, DELETED_USER.into())
+        }
+        (None, None) => DELETED_USER.into(),
     };
     list_label(name, show_ids.own(message_id))
 }
@@ -727,6 +764,7 @@ fn reply_preview(
                     "  ┌─ {}: ",
                     author_label(
                         preview.author.as_ref(),
+                        preview.profile.as_ref(),
                         reply_to,
                         show_ids,
                         user_names
@@ -745,6 +783,7 @@ fn reply_preview(
                         "  ┌─ {}: ",
                         author_label(
                             preview.author.as_ref(),
+                            preview.profile.as_ref(),
                             reply_to,
                             show_ids,
                             user_names
@@ -853,6 +892,7 @@ mod tests {
                 updated_at: OffsetDateTime::UNIX_EPOCH,
                 synced_at: None,
             }),
+            profile: None,
             content: MessageContent::Active {
                 body: body.into(),
                 deleted_at: (),
@@ -922,6 +962,7 @@ mod tests {
         assert_eq!(
             author_label(
                 preview.author.as_ref(),
+                None,
                 message_id,
                 ShowIds::Ids,
                 UserNames::default()

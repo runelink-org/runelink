@@ -3,17 +3,20 @@ use std::collections::HashSet;
 use futures_util::try_join;
 use runelink_client::requests;
 use runelink_types::{
-    MessageRef, NewServerThread, ServerChannelRef, ServerRef, ServerThread,
-    ServerThreadPageCursor, ServerThreadPageQuery, ServerThreadRef,
-    ServerThreadSort, ServerThreadUpdate, SortDirection, TextChannelRef,
-    message::MessageIdempotencyKey, metadata::Metadata,
+    MessageRef, NewMessage, NewServerThread, ServerChannelRef, ServerRef,
+    ServerThread, ServerThreadPageCursor, ServerThreadPageQuery,
+    ServerThreadRef, ServerThreadSort, ServerThreadUpdate, SortDirection,
+    TextChannelRef, message::MessageIdempotencyKey, metadata::Metadata,
+    profile::ProfileRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
-use super::{Done, UserView, is_empty, metadata_patch, text_patch};
+use super::{
+    Done, UserView, is_empty, metadata_patch, profiles::ProfileView, text_patch,
+};
 use crate::{
     Effect, Error, Result, Session, Tool,
     text::{Text, id_on},
@@ -27,8 +30,9 @@ pub struct ListThreads {
     channel_ref: Text<ServerChannelRef>,
     /// Text in the title.
     title: Option<String>,
-    /// Text in the creator's name or display name, or in `name@host` if it has
-    /// an `@`.
+    /// Text in the creator's username or the name that others see for them,
+    /// which a server profile or a post's profile can change. Text with an `@`
+    /// always finds them by their `name@host`.
     creator: Option<String>,
     /// Only those you joined, or only those you didn't.
     joined: Option<bool>,
@@ -100,6 +104,9 @@ pub struct StarterMessage {
     message_ref: Option<Text<MessageRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     author: Option<UserView>,
+    /// Who it is shown as sent by, in place of the author.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<ProfileView>,
     /// Left out if it was deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
@@ -124,6 +131,9 @@ impl From<ServerThread> for ThreadView {
             updated_at: thread.updated_at,
             starter_message: thread.starter_preview.map(|preview| {
                 StarterMessage {
+                    profile: preview
+                        .profile
+                        .map(|profile| ProfileView::new(&thread.host, profile)),
                     message_ref: thread
                         .starter_message_id
                         .map(|id| Text(MessageRef::new(thread.host, id))),
@@ -262,6 +272,14 @@ pub struct CreateThread {
     message_metadata: Option<Metadata>,
     /// A UUID that keeps retries from sending `body` twice.
     idempotency_key: Option<Text<MessageIdempotencyKey>>,
+    /// Who to show `body` as sent by, from `create_message_profile`. Admins
+    /// only.
+    profile_ref: Option<Text<ProfileRef>>,
+    /// When to show `body` as sent, for a copy of something older. Admins
+    /// only.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    #[schemars(with = "Option<String>")]
+    displayed_created_at: Option<OffsetDateTime>,
 }
 
 impl Tool for CreateThread {
@@ -272,20 +290,30 @@ impl Tool for CreateThread {
     async fn run(self, session: &Session) -> Result<ThreadView> {
         if self.body.is_none()
             && (self.message_metadata.is_some()
-                || self.idempotency_key.is_some())
+                || self.idempotency_key.is_some()
+                || self.profile_ref.is_some()
+                || self.displayed_created_at.is_some())
         {
             return Err(Error::InvalidArguments(
-                "message_metadata and idempotency_key need a body".into(),
+                "message_metadata, idempotency_key, profile_ref, and \
+                 displayed_created_at need a body"
+                    .into(),
             ));
         }
-        let message = self.body.map(|body| {
-            session.new_message(
+        let host = &self.channel_ref.0.host;
+        let profile_id = self
+            .profile_ref
+            .map(|Text(profile_ref)| id_on(host, "profile_ref", profile_ref))
+            .transpose()?;
+        let message = self.body.map(|body| NewMessage {
+            profile_id,
+            displayed_created_at: self.displayed_created_at,
+            ..session.new_message(
                 body,
                 self.message_metadata,
                 self.idempotency_key,
             )
         });
-        let host = &self.channel_ref.0.host;
         let starter_message_id = self
             .starter_message_ref
             .map(|Text(message_ref)| {

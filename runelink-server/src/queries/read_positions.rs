@@ -25,7 +25,7 @@ use sqlx::PgExecutor;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::channels;
+use super::channels::{self, owner_ids};
 use crate::error::{ApiError, ApiResult};
 
 /// The read position at a message on this host, with what owns its text
@@ -563,17 +563,6 @@ pub async fn delete_passed_marks(
     .execute(executor)
     .await?;
     Ok(())
-}
-
-fn owner_ids(owner: TextChannelOwner) -> (Option<Uuid>, Option<Uuid>) {
-    match owner {
-        TextChannelOwner::Server(server_id) => {
-            (Some(server_id.as_uuid()), None)
-        }
-        TextChannelOwner::DmChannel(dm_channel_id) => {
-            (None, Some(dm_channel_id.as_uuid()))
-        }
-    }
 }
 
 /// Positions need a membership of what owns their text channel, which may

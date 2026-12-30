@@ -6,6 +6,7 @@ use axum::{
 use log::debug;
 use runelink_types::{
     host::Host,
+    profile::ProfileUpdate,
     server::{
         NewServerMembership, ServerId, ServerMembershipUpdate, ServerRef,
     },
@@ -129,6 +130,36 @@ pub async fn update(
         &server_ref,
         UserRef::new(name, user_host),
         membership_update,
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(membership)))
+}
+
+/// PATCH /servers/{host}/{id}/users/{user_host}/{name}/profile
+pub async fn update_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((host, id, user_host, name)): Path<(Host, ServerId, Host, String)>,
+    Json(profile_update): Json<ProfileUpdate>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("PATCH /servers/{host}/{id}/users/{user_host}/{name}/profile");
+    let server_ref = ServerRef::new(host, id);
+    let user_ref = UserRef::new(name, user_host);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::memberships::auth::update_profile(
+            server_ref.clone(),
+            user_ref.clone(),
+        ),
+    )
+    .await?;
+    let membership = ops::memberships::update_profile(
+        &state,
+        &session,
+        &server_ref,
+        user_ref,
+        profile_update,
     )
     .await?;
     Ok((StatusCode::OK, Json(membership)))

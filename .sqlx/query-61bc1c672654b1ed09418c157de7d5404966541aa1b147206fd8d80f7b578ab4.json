@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO profiles (server_id, dm_channel_id, display_name, bio)\n        VALUES ($1, $2, $3, $4)\n        RETURNING to_jsonb(profiles) AS \"profile!: Json<FullProfile>\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile!: Json<FullProfile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "61bc1c672654b1ed09418c157de7d5404966541aa1b147206fd8d80f7b578ab4"
+}

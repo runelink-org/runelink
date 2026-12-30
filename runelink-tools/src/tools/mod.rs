@@ -15,6 +15,7 @@ mod linked_accounts;
 mod logins;
 mod members;
 mod messages;
+mod profiles;
 mod servers;
 mod threads;
 mod unread;
@@ -85,7 +86,7 @@ macro_rules! tools {
 tools![
     users::GetUser,
     users::ListUsers,
-    users::UpdateProfile,
+    users::UpdateUser,
     users::CreateUser,
     users::DeleteUser,
     servers::ListServers,
@@ -100,6 +101,10 @@ tools![
     members::AddServerMember,
     members::SetServerMemberRole,
     members::RemoveServerMember,
+    profiles::UpdateServerProfile,
+    profiles::CreateMessageProfile,
+    profiles::GetProfile,
+    profiles::UpdateMessageProfile,
     invites::ListInvites,
     invites::CreateInvite,
     invites::UpdateInvite,

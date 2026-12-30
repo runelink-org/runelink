@@ -6,6 +6,7 @@ use runelink_types::{
         DmChannel, DmChannelId, DmChannelMembershipUpdate, DmChannelRef,
         DmChannelRole, DmChannelUpdate, FullDmChannelMembership,
     },
+    profile::{FullProfile, ProfileId, ProfileUpdate},
     user::{User, UserRef},
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -14,7 +15,7 @@ use time::OffsetDateTime;
 
 use super::{
     ActorCtx, Change, Outcome, OwnerActor, OwnerMailbox, OwnerSender,
-    OwnerState, Role, Update, begin_checked,
+    OwnerState, Role, Update, begin_checked, profile_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -45,6 +46,11 @@ pub(super) enum DmChannelOp {
         user_ref: UserRef,
         update: DmChannelMembershipUpdate,
     },
+    /// Change a message profile.
+    UpdateProfile {
+        profile_id: ProfileId,
+        update: ProfileUpdate,
+    },
     /// Remove a member. When the last admin leaves, the member who joined
     /// first becomes one, and when the last member leaves, the DM channel is
     /// deleted.
@@ -55,6 +61,7 @@ pub(super) enum DmChannelOp {
 pub(super) enum DmChannelOutput {
     DmChannel(DmChannel),
     Membership(Box<FullDmChannelMembership>),
+    Profile(FullProfile),
     Done,
 }
 
@@ -238,6 +245,16 @@ async fn apply(
             )
             .await?;
             membership_outcome(ctx, conn, dm_channel_id, &user_ref).await
+        }
+
+        DmChannelOp::UpdateProfile { profile_id, update } => {
+            let owner = TextChannelOwner::DmChannel(dm_channel_id);
+            let profile =
+                queries::profiles::update(conn, profile_id, &update).await?;
+            Ok(Outcome::new(
+                DmChannelOutput::Profile(profile.clone()),
+                profile_upserted(host, owner, profile.profile),
+            ))
         }
 
         DmChannelOp::DeleteMember(user_ref) => {

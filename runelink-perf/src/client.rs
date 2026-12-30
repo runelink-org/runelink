@@ -103,6 +103,8 @@ impl Client {
             metadata: None,
             attachments: Vec::new(),
             idempotency_key: None,
+            profile_id: None,
+            displayed_created_at: None,
         };
         let request = ClientWsRequest::MessagesCreate {
             text_channel_ref: text_channel_ref.clone(),

@@ -24,6 +24,7 @@ mod logins;
 mod memberships;
 mod messages;
 mod oauth;
+mod profiles;
 mod read_positions;
 mod servers;
 mod threads;
@@ -198,6 +199,22 @@ pub fn router() -> Router<AppState> {
             get(memberships::get_by_user_and_server)
                 .patch(memberships::update)
                 .delete(memberships::delete),
+        )
+        .route(
+            "/servers/{host}/{id}/users/{user_host}/{name}/profile",
+            axum::routing::patch(memberships::update_profile),
+        )
+        .route(
+            "/servers/{host}/{id}/profiles",
+            post(profiles::create_in_server),
+        )
+        .route(
+            "/dm_channels/{host}/{id}/profiles",
+            post(profiles::create_in_dm_channel),
+        )
+        .route(
+            "/profiles/{host}/{id}",
+            get(profiles::get_by_ref).patch(profiles::update),
         )
         .route("/servers/{host}/{id}/move", post(servers::move_server))
         .route("/servers/{host}/{id}/preview", get(servers::get_preview))

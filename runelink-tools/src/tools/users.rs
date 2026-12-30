@@ -20,23 +20,9 @@ pub struct HostUser {
     #[serde(flatten)]
     user: UserView,
     is_host_admin: bool,
-}
-
-#[derive(Serialize)]
-pub struct Profile {
-    #[serde(flatten)]
-    user: HostUser,
+    /// Only looked up for a user on their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     bio: Option<String>,
-}
-
-impl From<UserProfile> for Profile {
-    fn from(profile: UserProfile) -> Self {
-        Self {
-            user: profile.user.into(),
-            bio: profile.bio,
-        }
-    }
 }
 
 impl From<User> for HostUser {
@@ -44,6 +30,16 @@ impl From<User> for HostUser {
         Self {
             is_host_admin: user.is_admin(),
             user: user.into(),
+            bio: None,
+        }
+    }
+}
+
+impl From<UserProfile> for HostUser {
+    fn from(profile: UserProfile) -> Self {
+        Self {
+            bio: profile.bio,
+            ..profile.user.into()
         }
     }
 }
@@ -51,9 +47,9 @@ impl From<User> for HostUser {
 impl Tool for GetUser {
     const NAME: &'static str = "get_user";
     const EFFECT: Effect = Effect::Read;
-    type Output = Profile;
+    type Output = HostUser;
 
-    async fn run(self, session: &Session) -> Result<Profile> {
+    async fn run(self, session: &Session) -> Result<HostUser> {
         let user = requests::users::fetch_by_ref(
             &session.client,
             &session.api_url,
@@ -92,18 +88,18 @@ impl Tool for ListUsers {
 /// is, and empty text removes it.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct UpdateProfile {
+pub struct UpdateUser {
     display_name: Option<String>,
     /// Plain text about yourself, up to 500 characters.
     bio: Option<String>,
 }
 
-impl Tool for UpdateProfile {
-    const NAME: &'static str = "update_profile";
+impl Tool for UpdateUser {
+    const NAME: &'static str = "update_user";
     const EFFECT: Effect = Effect::Destroy;
-    type Output = Profile;
+    type Output = HostUser;
 
-    async fn run(self, session: &Session) -> Result<Profile> {
+    async fn run(self, session: &Session) -> Result<HostUser> {
         let user = requests::users::update(
             &session.client,
             &session.api_url,

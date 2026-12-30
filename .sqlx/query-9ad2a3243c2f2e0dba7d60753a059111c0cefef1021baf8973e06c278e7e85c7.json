@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM profiles p\n        WHERE user_name IS NULL AND updated_at < $1\n            AND NOT EXISTS (SELECT 1 FROM messages WHERE profile_id = p.id)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9ad2a3243c2f2e0dba7d60753a059111c0cefef1021baf8973e06c278e7e85c7"
+}

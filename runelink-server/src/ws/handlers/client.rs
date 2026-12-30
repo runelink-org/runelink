@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use log::debug;
 use runelink_types::{
     auth::{JwksResponse, OidcDiscoveryDocument},
+    channel::TextChannelOwnerRef,
     presence::MAX_TYPING_CHANNELS,
     ws::{
         AuthTokenAccessRequest, ClientWsConnectionState, ClientWsReply,
@@ -348,6 +349,27 @@ pub(super) async fn handle_client_request(
             )
             .await?;
             Ok(ClientWsReply::MembershipsUpdate(membership))
+        }
+
+        ClientWsRequest::MembershipsUpdateProfile {
+            server_ref,
+            user_ref,
+            profile_update,
+        } => {
+            let requirement = ops::memberships::auth::update_profile(
+                server_ref.clone(),
+                user_ref.clone(),
+            );
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let membership = ops::memberships::update_profile(
+                state,
+                &session,
+                &server_ref,
+                user_ref,
+                profile_update,
+            )
+            .await?;
+            Ok(ClientWsReply::MembershipsUpdateProfile(membership))
         }
 
         ClientWsRequest::MembershipsDelete {
@@ -875,6 +897,51 @@ pub(super) async fn handle_client_request(
             )
             .await?;
             Ok(ClientWsReply::ChannelsMove(channels))
+        }
+
+        ClientWsRequest::ProfilesCreate {
+            host,
+            owner,
+            new_profile,
+        } => {
+            let owner_ref = TextChannelOwnerRef::new(host, owner);
+            let requirement = ops::profiles::auth::create(state, &owner_ref);
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let profile = ops::profiles::create(
+                state,
+                &session,
+                &owner_ref,
+                &new_profile,
+            )
+            .await?;
+            Ok(ClientWsReply::ProfilesCreate(profile))
+        }
+
+        ClientWsRequest::ProfilesGetByRef { profile_ref } => {
+            let requirement =
+                ops::profiles::auth::get_by_ref(state, &profile_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let profile =
+                ops::profiles::get_by_ref(state, &session, &profile_ref)
+                    .await?;
+            Ok(ClientWsReply::ProfilesGetByRef(profile))
+        }
+
+        ClientWsRequest::ProfilesUpdate {
+            profile_ref,
+            profile_update,
+        } => {
+            let requirement =
+                ops::profiles::auth::update(state, &profile_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let profile = ops::profiles::update(
+                state,
+                &session,
+                &profile_ref,
+                profile_update,
+            )
+            .await?;
+            Ok(ClientWsReply::ProfilesUpdate(profile))
         }
 
         ClientWsRequest::AssetsCreate {

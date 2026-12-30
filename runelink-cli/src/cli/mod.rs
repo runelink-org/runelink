@@ -26,6 +26,7 @@ pub mod logins;
 pub mod members;
 pub mod messages;
 pub mod metadata;
+pub mod profiles;
 pub mod read_states;
 pub mod select;
 pub mod servers;

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE users\n        SET display_name = CASE WHEN $3 THEN $4 ELSE display_name END,\n            bio = CASE WHEN $5 THEN $6 ELSE bio END,\n            updated_at =\n                GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')\n        WHERE name = $1 AND host = $2\n        RETURNING to_jsonb(users) AS \"profile!: Json<UserProfile>\";\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile!: Json<UserProfile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2140f2f69c6876891fe3be5819920c5cfd3164cc76695d7c7ccdccf407fa3a7d"
+}

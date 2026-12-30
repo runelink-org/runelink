@@ -100,6 +100,22 @@ impl TestUser {
             .expect("the host didn't reply in time")
     }
 
+    /// Waits for the next update that has a value.
+    pub async fn next_update<T>(
+        &mut self,
+        pick: impl Fn(ClientWsUpdate) -> Option<T>,
+    ) -> T {
+        time::timeout(TIMEOUT, async {
+            loop {
+                if let Some(value) = pick(self.updates.recv().await.unwrap()) {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("the update didn't arrive in time")
+    }
+
     pub async fn wait_for_status(&self, status: Status) {
         let mut statuses = self.connection.status_changes();
         time::timeout(TIMEOUT, async {
@@ -218,16 +234,11 @@ impl TestUser {
 
     /// Waits until the user's servers are moved.
     pub async fn next_server_order(&mut self) -> Vec<ServerRef> {
-        time::timeout(TIMEOUT, async {
-            loop {
-                let update = self.updates.recv().await.unwrap();
-                if let ClientWsUpdate::ServersMoved { server_refs } = update {
-                    return server_refs;
-                }
-            }
+        self.next_update(|update| match update {
+            ClientWsUpdate::ServersMoved { server_refs } => Some(server_refs),
+            _ => None,
         })
         .await
-        .expect("no servers were moved in time")
     }
 
     pub async fn send(&self, channel: &TextChannelRef, body: &str) -> Message {
@@ -238,6 +249,8 @@ impl TestUser {
             metadata: None,
             attachments: Vec::new(),
             idempotency_key: None,
+            profile_id: None,
+            displayed_created_at: None,
         };
         request!(
             self,
@@ -298,6 +311,8 @@ impl TestUser {
             metadata: None,
             attachments,
             idempotency_key: None,
+            profile_id: None,
+            displayed_created_at: None,
         };
         let reply = self
             .request(ClientWsRequest::MessagesCreate {
@@ -405,16 +420,11 @@ impl TestUser {
 
     /// Waits for the next live message.
     pub async fn next_message(&mut self) -> Message {
-        time::timeout(TIMEOUT, async {
-            loop {
-                let update = self.updates.recv().await.unwrap();
-                if let ClientWsUpdate::MessageUpserted(message) = update {
-                    return message;
-                }
-            }
+        self.next_update(|update| match update {
+            ClientWsUpdate::MessageUpserted(message) => Some(message),
+            _ => None,
         })
         .await
-        .expect("no message arrived in time")
     }
 
     pub async fn read_positions(&self) -> Vec<ReadPositionSummary> {
@@ -427,12 +437,9 @@ impl TestUser {
 
     /// Waits until the host says to get the read positions again.
     pub async fn wait_for_stale_read_positions(&mut self) {
-        time::timeout(TIMEOUT, async {
-            while self.updates.recv().await.unwrap()
-                != ClientWsUpdate::ReadPositionsStale
-            {}
+        self.next_update(|update| {
+            (update == ClientWsUpdate::ReadPositionsStale).then_some(())
         })
         .await
-        .expect("the read positions weren't stale in time")
     }
 }

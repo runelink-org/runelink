@@ -1,6 +1,7 @@
 use runelink_client::validation::{validate_host, validate_username};
 use runelink_types::{
-    Host, Server, User, UserRef, channel::ServerChannel, server::ServerPreview,
+    Host, Server, User, UserRef, channel::ServerChannel, profile::Profile,
+    server::ServerPreview,
 };
 use std::fmt::Display;
 use time::OffsetDateTime;
@@ -141,6 +142,17 @@ impl UserNames {
             _ => user.to_string(),
         }
     }
+
+    /// The name that `profile` shows in place of the user's own, always with
+    /// their `username`.
+    pub fn shown_as(self, profile: &Profile, username: String) -> String {
+        match &profile.display_name {
+            Some(name) if !self.show_usernames => {
+                format!("{name} ({username})")
+            }
+            _ => username,
+        }
+    }
 }
 
 /// Which IDs lists, prompts, and other output show, from `--show-ids` and
@@ -178,6 +190,14 @@ impl ShowIds {
     pub fn own(self, id: impl Display) -> Option<String> {
         self.pick(&id, Some(&id))
     }
+}
+
+/// An edit of text that a flag of its own clears.
+pub fn text_patch(
+    text: &Option<String>,
+    clear: bool,
+) -> Option<Option<String>> {
+    (clear || text.is_some()).then(|| text.clone())
 }
 
 /// Format an optional ID consistently across CLI lists.

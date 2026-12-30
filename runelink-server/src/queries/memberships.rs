@@ -6,6 +6,7 @@ use runelink_types::{
     channel::{TextChannelOwner, TextChannelOwnerRef},
     dm_channel::{DmChannelId, DmChannelRef},
     host::Host,
+    profile::Profile,
     server::{
         Server, ServerId, ServerMember, ServerMembership, ServerRef,
         ServerRole, ServerVisibility,
@@ -28,6 +29,7 @@ use crate::{
 #[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
 struct ServerMemberRow {
     pub user: Option<Json<User>>,
+    pub profile: Option<Json<Profile>>,
     pub role: ServerRole,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -42,6 +44,7 @@ impl TryFrom<ServerMemberRow> for ServerMember {
         let user = row.user.ok_or(ApiError::Unknown("User is null".into()))?.0;
         Ok(ServerMember {
             user,
+            profile: row.profile.map(|profile| profile.0),
             role: row.role,
             joined_at: row.created_at,
             updated_at: row.updated_at,
@@ -306,12 +309,16 @@ pub async fn get_local_member_by_user_and_server(
         ServerMemberRow,
         r#"
         SELECT
-            to_jsonb(u) "user: Json<User>",
+            to_jsonb(u) - 'bio' AS "user: Json<User>",
+            to_jsonb(p) - 'bio' AS "profile: Json<Profile>",
             su.role AS "role: ServerRole",
             su.created_at,
             su.updated_at
         FROM users u
         JOIN server_users su ON u.name = su.user_name AND u.host = su.user_host
+        LEFT JOIN profiles p
+            ON p.server_id = su.server_id
+                AND p.user_name = su.user_name AND p.user_host = su.user_host
         WHERE su.server_id = $1 AND su.user_name = $2 AND su.user_host = $3
         ORDER BY u.name, u.host
         "#,
@@ -332,12 +339,16 @@ pub async fn get_members_by_server(
         ServerMemberRow,
         r#"
         SELECT
-            to_jsonb(u) "user: Json<User>",
+            to_jsonb(u) - 'bio' AS "user: Json<User>",
+            to_jsonb(p) - 'bio' AS "profile: Json<Profile>",
             su.role AS "role: ServerRole",
             su.created_at,
             su.updated_at
         FROM users u
         JOIN server_users su ON u.name = su.user_name AND u.host = su.user_host
+        LEFT JOIN profiles p
+            ON p.server_id = su.server_id
+                AND p.user_name = su.user_name AND p.user_host = su.user_host
         WHERE su.server_id = $1
         ORDER BY u.name, u.host
         "#,

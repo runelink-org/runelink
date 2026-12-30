@@ -46,6 +46,8 @@ impl Session {
             metadata,
             attachments: Vec::new(),
             idempotency_key: idempotency_key.map(|key| key.0),
+            profile_id: None,
+            displayed_created_at: None,
         }
     }
 }

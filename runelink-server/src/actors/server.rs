@@ -15,6 +15,7 @@ use runelink_types::{
         ServerInvite, ServerInviteUpdate,
     },
     message::{Message, MessageId, NewMessage},
+    profile::{FullProfile, ProfileId, ProfileUpdate},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
         ServerMembershipUpdate, ServerRef, ServerRole, ServerUpdate,
@@ -32,8 +33,8 @@ use time::OffsetDateTime;
 
 use super::{
     ActorCtx, Change, Outcome, OwnerActor, OwnerMailbox, OwnerSender,
-    OwnerState, Role, Update, begin_checked, channel, message_upserted,
-    thread_upserted,
+    OwnerState, Role, Update, begin_checked, channel, check_displayed,
+    message_upserted, profile_upserted, thread_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -77,7 +78,17 @@ pub(super) enum ServerOp {
         user_ref: UserRef,
         update: ServerMembershipUpdate,
     },
+    /// Change what a member shows in place of their account's profile.
+    UpdateMemberProfile {
+        user_ref: UserRef,
+        update: ProfileUpdate,
+    },
     DeleteMembership(UserRef),
+    /// Change a message profile.
+    UpdateProfile {
+        profile_id: ProfileId,
+        update: ProfileUpdate,
+    },
     CreateInvite {
         new_invite: NewServerInvite,
         creator: UserRef,
@@ -112,6 +123,7 @@ pub(super) enum ServerOutput {
     Channels(Vec<ServerChannel>),
     Document(Document),
     Membership(Box<FullServerMembership>),
+    Profile(FullProfile),
     Invite(Box<ServerInvite>),
     /// And the members it removed.
     Ban(Box<ServerBan>, Vec<UserRef>),
@@ -408,6 +420,34 @@ async fn apply(
             membership_outcome(ctx, conn, server_id, &user_ref).await
         }
 
+        ServerOp::UpdateMemberProfile { user_ref, update } => {
+            // Saving their role again gives the membership a new version
+            let role =
+                *state.members.get(&user_ref).ok_or(ApiError::NotFound)?;
+            queries::memberships::update_local(
+                &mut *conn,
+                server_id,
+                &user_ref,
+                role.into(),
+            )
+            .await?;
+            queries::profiles::update_member(
+                &mut *conn, server_id, &user_ref, &update,
+            )
+            .await?;
+            membership_outcome(ctx, conn, server_id, &user_ref).await
+        }
+
+        ServerOp::UpdateProfile { profile_id, update } => {
+            let owner = TextChannelOwner::Server(server_id);
+            let profile =
+                queries::profiles::update(conn, profile_id, &update).await?;
+            Ok(Outcome::new(
+                ServerOutput::Profile(profile.clone()),
+                profile_upserted(host, owner, profile.profile),
+            ))
+        }
+
         ServerOp::DeleteMembership(user_ref) => {
             queries::memberships::delete_local(
                 &mut *conn,
@@ -511,6 +551,11 @@ async fn apply(
             new_thread,
             creator,
         } => {
+            let sent = [&new_thread.starter_message, &new_thread.first_message];
+            for message in sent.into_iter().flatten() {
+                let owner = TextChannelOwner::Server(server_id);
+                check_displayed(&mut *conn, owner, state, message).await?;
+            }
             create_thread(
                 ctx,
                 server_id,
@@ -1008,7 +1053,12 @@ async fn get_membership(
     server_id: ServerId,
     user_ref: &UserRef,
 ) -> ApiResult<FullServerMembership> {
-    let user = queries::users::get_by_ref(&mut *conn, user_ref.clone()).await?;
+    let member = queries::memberships::get_local_member_by_user_and_server(
+        &mut *conn,
+        server_id,
+        user_ref.clone(),
+    )
+    .await?;
     let membership = queries::memberships::get_local_by_user_and_server(
         &mut *conn,
         &ctx.config,
@@ -1016,7 +1066,7 @@ async fn get_membership(
         user_ref.clone(),
     )
     .await?;
-    Ok(membership.as_full(user))
+    Ok(membership.as_full(member.user, member.profile))
 }
 
 fn server_upserted(server: Server) -> Update {

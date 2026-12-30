@@ -1,6 +1,6 @@
 use log::debug;
 use runelink_types::{
-    channel::TextChannelOwner,
+    channel::{TextChannelOwner, TextChannelOwnerRef},
     dm_channel::{
         DmChannelRef, FullDmChannelMembership, NewDmChannelMembership,
     },
@@ -330,6 +330,21 @@ pub(super) async fn handle_federation_update(
             }
         }
 
+        FederationWsUpdate::ProfileUpserted(profile) => {
+            let members = queries::memberships::get_remote_members_of(
+                &state.db_pool,
+                &TextChannelOwnerRef::new(profile.host.clone(), profile.owner),
+            )
+            .await?;
+            state
+                .client_ws_manager
+                .send_update_to_users(
+                    members,
+                    ClientWsUpdate::ProfileUpserted(profile),
+                )
+                .await;
+        }
+
         FederationWsUpdate::DmChannelUpserted(dm_channel) => {
             let dm_channel_ref = dm_channel.to_ref();
             // Announces the memberships a new DM channel was created with,
@@ -577,6 +592,34 @@ pub(super) async fn handle_federation_request(
             )
             .await?;
             Ok(FederationWsReply::MembershipsUpdate(membership))
+        }
+
+        FederationWsRequest::MembershipsUpdateProfile {
+            server_id,
+            user_ref,
+            profile_update,
+        } => {
+            let server_ref = state.config.local_ref(server_id);
+            let requirement = ops::memberships::auth::federated::update_profile(
+                server_ref.clone(),
+                user_ref.clone(),
+            );
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let membership = ops::memberships::update_profile(
+                state,
+                &session,
+                &server_ref,
+                user_ref,
+                profile_update,
+            )
+            .await?;
+            Ok(FederationWsReply::MembershipsUpdateProfile(membership))
         }
 
         FederationWsRequest::MembershipsDelete {
@@ -1069,6 +1112,70 @@ pub(super) async fn handle_federation_request(
             )
             .await?;
             Ok(FederationWsReply::ChannelsMove(channels))
+        }
+
+        FederationWsRequest::ProfilesCreate { owner, new_profile } => {
+            let owner_ref = state.config.local_ref(owner);
+            let requirement =
+                ops::profiles::auth::federated::create(&owner_ref);
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let profile = ops::profiles::create(
+                state,
+                &session,
+                &owner_ref,
+                &new_profile,
+            )
+            .await?;
+            Ok(FederationWsReply::ProfilesCreate(profile))
+        }
+
+        FederationWsRequest::ProfilesGetById { profile_id } => {
+            let profile_ref = state.config.local_ref(profile_id);
+            let requirement =
+                ops::profiles::auth::federated::get_by_ref(state, &profile_ref)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let profile =
+                ops::profiles::get_by_ref(state, &session, &profile_ref)
+                    .await?;
+            Ok(FederationWsReply::ProfilesGetById(profile))
+        }
+
+        FederationWsRequest::ProfilesUpdate {
+            profile_id,
+            profile_update,
+        } => {
+            let profile_ref = state.config.local_ref(profile_id);
+            let requirement =
+                ops::profiles::auth::federated::update(state, &profile_ref)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let profile = ops::profiles::update(
+                state,
+                &session,
+                &profile_ref,
+                profile_update,
+            )
+            .await?;
+            Ok(FederationWsReply::ProfilesUpdate(profile))
         }
 
         FederationWsRequest::AssetsCreate {

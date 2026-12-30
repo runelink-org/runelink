@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use runelink_types::{
     host::Host,
+    profile::ProfileUpdate,
     server::{
         FullServerMembership, NewServerMembership, ServerId, ServerMember,
         ServerMembership, ServerMembershipUpdate, ServerRef,
@@ -163,6 +164,42 @@ pub async fn update(
                 membership_update,
             },
             FederationWsReply::MembershipsUpdate(membership) => membership
+        ),
+    }
+}
+
+/// Change a member's server profile.
+pub async fn update_profile(
+    state: &AppState,
+    session: &Session,
+    server_ref: &ServerRef,
+    user_ref: UserRef,
+    profile_update: ProfileUpdate,
+) -> ApiResult<FullServerMembership> {
+    match state.config.locality(&server_ref.host) {
+        Locality::Local => {
+            state
+                .actors
+                .update_member_profile(
+                    server_ref.id,
+                    user_ref,
+                    profile_update,
+                    session.authorization(),
+                )
+                .await
+        }
+        Locality::Remote(host) => federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::MembershipsUpdateProfile {
+                server_id: server_ref.id,
+                user_ref,
+                profile_update,
+            },
+            FederationWsReply::MembershipsUpdateProfile(membership) => {
+                membership
+            }
         ),
     }
 }
@@ -349,7 +386,7 @@ pub async fn forget_unlisted(
 pub mod auth {
     use super::*;
     use crate::auth::Requirement as Req;
-    use crate::or;
+    use crate::{and, or};
 
     /// Users join servers themselves, and host admins add their host's users.
     /// The server's actor checks that joining is allowed.
@@ -368,6 +405,11 @@ pub mod auth {
         Req::ServerAdmin(server_ref).or_admin().client_only()
     }
 
+    /// Only the member themself.
+    pub fn update_profile(server_ref: ServerRef, user_ref: UserRef) -> Req {
+        and!(Req::User(user_ref), Req::ServerMember(server_ref)).client_only()
+    }
+
     pub fn delete(server_ref: &ServerRef, user_ref: UserRef) -> Req {
         or!(Req::User(user_ref), Req::ServerAdmin(server_ref.clone()))
             .or_admin()
@@ -384,6 +426,11 @@ pub mod auth {
 
         pub fn update(server_ref: ServerRef) -> Req {
             Req::ServerAdmin(server_ref).federated_only()
+        }
+
+        pub fn update_profile(server_ref: ServerRef, user_ref: UserRef) -> Req {
+            and!(Req::FederatedUser(user_ref), Req::ServerMember(server_ref))
+                .federated_only()
         }
 
         pub fn delete(server_ref: ServerRef, user_ref: UserRef) -> Req {
