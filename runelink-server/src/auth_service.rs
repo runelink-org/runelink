@@ -17,7 +17,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     actors::FirstLogin,
-    auth::Authorization,
+    auth::{Authorization, check_allowed},
     bearer_auth::{ClientAuth, Credential},
     db::DbPool,
     error::{ApiError, ApiResult},
@@ -116,6 +116,7 @@ pub async fn authenticate_connection(
     conn_id: ConnId,
     auth: ClientAuth,
 ) -> ApiResult<()> {
+    check_allowed(&state.config, &auth.user_ref)?;
     let authenticated = state
         .client_ws_manager
         .authenticate_connection(conn_id, auth.clone())
@@ -217,6 +218,8 @@ pub async fn signup(
         display_name: None,
         role: UserRole::User,
     };
+    let user_ref = UserRef::new(new_user.name.clone(), new_user.host.clone());
+    check_allowed(&state.config, &user_ref)?;
     let hash = hash_password(request.password).await?;
     // The user and their password are created together.
     state
@@ -369,6 +372,7 @@ async fn issue_client_tokens(
     scope: String,
     now: OffsetDateTime,
 ) -> ApiResult<IssuedClientToken> {
+    check_allowed(&state.config, &user_ref)?;
     let claims = ClientAccessClaims::new(
         &user_ref,
         session_id,

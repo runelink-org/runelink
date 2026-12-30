@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 use url::Url;
 
 use crate::{
-    auth::Session,
+    auth::{Session, check_allowed},
     error::{ApiError, ApiResult},
     queries::{self, cached_state::Cacheable},
     state::AppState,
@@ -176,6 +176,8 @@ async fn get_update(
     Ok(match resource {
         Cacheable::User(name) => {
             let user_ref = UserRef::new(name, host.clone());
+            // Peers can't look them up either
+            check_allowed(config, &user_ref).map_err(|_| ApiError::NotFound)?;
             FederationWsUpdate::RemoteUserUpserted(
                 queries::users::get_by_ref(db, user_ref).await?,
             )
@@ -256,6 +258,11 @@ pub(super) async fn send(
     session: Option<&Session>,
     request: FederationWsRequest,
 ) -> ApiResult<FederationWsReply> {
+    if !state.config.allows_peer(host) {
+        return Err(ApiError::BadRequest(format!(
+            "This host isn't allowed to connect to {host}"
+        )));
+    }
     let delegated_user = match session {
         Some(session) => {
             let user_ref = session.user_ref.clone().ok_or_else(|| {

@@ -88,17 +88,7 @@ impl Shared {
     /// ending with a message.
     async fn change(&mut self) {
         let (alice, bob) = (&self.alice, &self.bob);
-        request!(
-            alice,
-            ClientWsRequest::UsersUpdate {
-                user_ref: alice.user_ref.clone(),
-                user_update: UserUpdate {
-                    display_name: Some(Some("Alice".into())),
-                    bio: None,
-                },
-            },
-            ClientWsReply::UsersUpdate(_) => ()
-        );
+        rename(alice, "Alice").await;
         self.server = request!(
             alice,
             ClientWsRequest::ServersUpdate {
@@ -171,7 +161,8 @@ impl Shared {
     async fn cached(&mut self) -> Cached {
         // Clients ask alice's own host for it
         let alice_display_name = sqlx::query_scalar(
-            "SELECT display_name FROM users WHERE host = $1",
+            "SELECT display_name FROM users
+            WHERE host = $1 AND name = 'alice'",
         )
         .bind(self.alice.user_ref.host.as_str())
         .fetch_one(&mut self.database)
@@ -373,6 +364,54 @@ async fn servers_are_listed_for_creators_whose_host_lacks_an_older_one() {
     );
     let servers = shared.cached().await.servers;
     assert_eq!(servers, [(created, ServerRole::Admin)]);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn limited_hosts_only_correct_what_is_cached_of_allowed_users() {
+    let mut host = TestHost::start().await;
+    let mut peer = TestHost::start().await;
+    let mut shared = Shared::new(&host, &peer).await;
+    let mallory = TestUser::sign_up(&host, "mallory").await;
+    mallory
+        .join(shared.bob.create_channel().await.server_ref())
+        .await;
+
+    shared.stop(&mut peer).await;
+    rename(&mallory, "Mallory").await;
+    shared.change().await;
+    let allowed =
+        [&shared.alice, &shared.bob].map(|user| user.user_ref.to_string());
+    host.restart_with(|config| {
+        format!("{config}allowed_users = {allowed:?}\n")
+    })
+    .await;
+
+    shared.run(&mut peer).await;
+    let expected = shared.changed([]);
+    shared.wait_until_cached(expected).await;
+    // Users are sent before the rest
+    let display_name: Option<String> = sqlx::query_scalar(
+        "SELECT display_name FROM users WHERE name = 'mallory'",
+    )
+    .fetch_one(&mut shared.database)
+    .await
+    .unwrap();
+    assert_eq!(display_name, None);
+}
+
+async fn rename(user: &TestUser, display_name: &str) {
+    request!(
+        user,
+        ClientWsRequest::UsersUpdate {
+            user_ref: user.user_ref.clone(),
+            user_update: UserUpdate {
+                display_name: Some(Some(display_name.into())),
+                bio: None,
+            },
+        },
+        ClientWsReply::UsersUpdate(_) => ()
+    );
 }
 
 /// Makes updates to anything cached fail until `fail_update` is dropped.

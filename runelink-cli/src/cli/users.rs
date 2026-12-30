@@ -178,9 +178,11 @@ pub async fn handle_user_commands(
             let api_url = ctx.home_api_url().await?;
             // Checked before the confirmation prompt to fail early. The host
             // checks it again.
+            let access_token = ctx.get_access_token().await?;
             let me = requests::users::fetch_by_ref(
                 ctx.client,
                 &api_url,
+                Some(&access_token),
                 account.user_ref.clone(),
             )
             .await?;
@@ -195,7 +197,6 @@ pub async fn handle_user_commands(
                 delete_args.dangerously_confirm_delete.as_deref(),
                 "user",
             )?;
-            let access_token = ctx.get_access_token().await?;
             requests::users::delete(
                 ctx.client,
                 &api_url,
@@ -258,9 +259,18 @@ pub async fn handle_user_commands(
                     .clone(),
             };
             let api_url = ctx.home_api_url().await?;
-            let profile =
-                requests::users::fetch_by_ref(ctx.client, &api_url, user_ref)
-                    .await?;
+            let fetch = requests::users::fetch_by_ref;
+            let mut profile =
+                fetch(ctx.client, &api_url, None, user_ref.clone()).await;
+            // Most hosts answer without a login
+            if let Err(runelink_client::Error::Status(status, _)) = &profile
+                && *status == 401
+            {
+                let token = ctx.get_access_token().await?;
+                profile =
+                    fetch(ctx.client, &api_url, Some(&token), user_ref).await;
+            }
+            let profile = profile?;
             ctx.output(&profile, || {
                 let user = &profile.user;
                 println!("User: {}", user.as_ref());

@@ -155,6 +155,13 @@ pub async fn decode_federation_jwt(
             )
         })?;
 
+    // First, so that no keys are fetched from hosts that may not connect
+    if !state.config.allows_peer(&issuer) {
+        return Err(ApiError::AuthError(format!(
+            "{issuer} isn't allowed to connect to this host"
+        )));
+    }
+
     let cached = get_cached_jwks(state, &issuer).await?;
     let pub_bytes = select_public_key_bytes(&cached, header.kid.as_deref())?;
 

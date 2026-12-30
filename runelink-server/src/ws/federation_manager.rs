@@ -625,6 +625,9 @@ impl FederationWsManager {
         if self.pool.has_host(host).await {
             return true;
         }
+        if !state.config.allows_peer(host) {
+            return false;
+        }
         let mut attempt = {
             let mut connecting = self.connecting.lock().await;
             match connecting.get(host) {

@@ -558,6 +558,16 @@ impl Session {
     }
 }
 
+/// Check that a user may use this host, which can be limited to some users.
+pub fn check_allowed(config: &HostConfig, user_ref: &UserRef) -> ApiResult<()> {
+    match &config.allowed_users {
+        Some(users) if !users.contains(user_ref) => Err(ApiError::AuthError(
+            format!("{user_ref} isn't allowed to use this host"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Authorization engine (shared).
 pub async fn authorize(
     state: &AppState,
@@ -569,6 +579,9 @@ pub async fn authorize(
         Principal::Client(auth) => Some(auth.user_ref.clone()),
         Principal::Federation(auth) => auth.user_ref().cloned(),
     };
+    if let Some(user_ref) = &user_ref {
+        check_allowed(&state.config, user_ref)?;
+    }
     let authorization = Authorization {
         principal: Some(principal.clone()),
         user_ref: user_ref.clone(),

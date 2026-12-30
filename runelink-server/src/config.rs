@@ -1,11 +1,13 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
+use runelink_client::validation::{validate_host, validate_username};
 use runelink_types::{
     host::{DEFAULT_PORT, Host},
     ids::ResourceRef,
+    user::UserRef,
 };
 use serde::Deserialize;
 use url::Url;
@@ -83,6 +85,8 @@ pub struct HostConfig {
     pub max_daily_upload_bytes: u64,
     /// Uploads that would leave less free space on the disk are refused.
     pub min_free_disk_bytes: u64,
+    /// The only users who may use this host, if it is limited to some.
+    pub allowed_users: Option<HashSet<UserRef>>,
     /// The origin that apps reach this host at, which also names it as an
     /// OAuth issuer.
     pub public_url: String,
@@ -154,6 +158,7 @@ impl HostConfig {
             max_asset_bytes: DEFAULT_MAX_ASSET_BYTES,
             max_daily_upload_bytes: DEFAULT_MAX_DAILY_UPLOAD_BYTES,
             min_free_disk_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
+            allowed_users: None,
             public_url: "http://localhost:7000".into(),
             login_page: default_login_page(),
         }
@@ -170,6 +175,14 @@ impl HostConfig {
 
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.bind_host, self.bind_port)
+    }
+
+    /// Whether this host connects with a peer, which it only does with the
+    /// home hosts of users who may use it.
+    pub fn allows_peer(&self, host: &Host) -> bool {
+        self.allowed_users
+            .as_ref()
+            .is_none_or(|users| users.iter().any(|user| user.host == *host))
     }
 
     /// Whether a host is this host or a remote one.
@@ -272,6 +285,7 @@ struct RawHostConfig {
     max_daily_upload_bytes: u64,
     #[serde(default = "default_min_free_disk_bytes")]
     min_free_disk_bytes: u64,
+    allowed_users: Option<Vec<String>>,
     public_url: Option<Url>,
     #[serde(default = "default_login_page")]
     login_page: Url,
@@ -336,6 +350,21 @@ impl RawHostConfig {
                     .into(),
             ));
         }
+        let allowed_users = self
+            .allowed_users
+            .map(|users| {
+                users
+                    .iter()
+                    .map(|user| {
+                        parse_user(user).ok_or_else(|| {
+                            invalid(format!(
+                                "`{user}` in allowed_users isn't `name@host`"
+                            ))
+                        })
+                    })
+                    .collect::<ConfigResult<_>>()
+            })
+            .transpose()?;
         let bind_port = self.bind_port.unwrap_or(self.public_port);
         let key_dir = self
             .key_dir
@@ -357,10 +386,18 @@ impl RawHostConfig {
             max_asset_bytes: self.max_asset_bytes,
             max_daily_upload_bytes: self.max_daily_upload_bytes,
             min_free_disk_bytes: self.min_free_disk_bytes,
+            allowed_users,
             public_url: public_origin,
             login_page: self.login_page,
         })
     }
+}
+
+fn parse_user(user: &str) -> Option<UserRef> {
+    let (name, host) = user.trim().split_once('@')?;
+    let name = validate_username(name).ok()?;
+    let host = validate_host(host).ok()?;
+    Some(UserRef::new(name, host))
 }
 
 fn default_public_port() -> u16 {

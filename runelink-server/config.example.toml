@@ -23,6 +23,8 @@ key_dir = "/home/your-user/.local/share/runelink/keys"
 # max_asset_bytes = 104857600
 # max_daily_upload_bytes = 1073741824
 # min_free_disk_bytes = 2147483648
+# Only lets these users, of this or other hosts, use the host
+# allowed_users = ["alice@example.com"]
 # Apps such as Claude and ChatGPT log in at this URL, which must reach the same
 # address as the host. It defaults to the host itself, but some apps only connect
 # to URLs without a port.

@@ -70,6 +70,7 @@ async fn fetch_users(
             let user = requests::users::fetch_by_ref(
                 client,
                 api_url,
+                Some(access_token),
                 user_ref.clone(),
             )
             .await;

@@ -17,7 +17,7 @@ use runelink_types::{
 
 use super::shared::authorize_federation;
 use crate::{
-    auth::{Authorization, Requirement},
+    auth::{Authorization, Requirement, check_allowed},
     db,
     error::{ApiError, ApiResult},
     ids::ConnId,
@@ -574,6 +574,7 @@ pub(super) async fn handle_federation_request(
             if state.config.locality(&user_ref.host).is_remote() {
                 return Err(ApiError::NotFound);
             }
+            check_allowed(&state.config, &user_ref)?;
             let profile = ops::users::get_profile(state, user_ref).await?;
             Ok(FederationWsReply::UsersGetByRef(profile))
         }

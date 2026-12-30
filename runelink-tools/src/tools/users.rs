@@ -53,6 +53,7 @@ impl Tool for GetUser {
         let user = requests::users::fetch_by_ref(
             &session.client,
             &session.api_url,
+            Some(&session.access_token),
             self.user_ref.map_or_else(
                 || session.user_ref.clone(),
                 |user_ref| user_ref.0,

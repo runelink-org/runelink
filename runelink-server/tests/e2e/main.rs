@@ -4,6 +4,7 @@
 mod host;
 #[macro_use]
 mod user;
+mod access;
 mod assets;
 mod profiles;
 mod reactions;

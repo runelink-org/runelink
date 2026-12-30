@@ -10,7 +10,7 @@ use std::{
 
 use reqwest::Url;
 use runelink_client::requests;
-use runelink_types::Host;
+use runelink_types::{Host, UserRef};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::{runtime::Runtime, time};
 use uuid::Uuid;
@@ -33,6 +33,25 @@ pub struct TestHost {
 
 impl TestHost {
     pub async fn start() -> Self {
+        Self::start_with(|_| String::new()).await
+    }
+
+    /// Starts a host that only these users may use, given its name.
+    pub async fn start_limited(
+        allowed_users: impl FnOnce(&Host) -> Vec<UserRef>,
+    ) -> Self {
+        Self::start_with(|host| {
+            let users = allowed_users(host)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            format!("allowed_users = {users:?}\n")
+        })
+        .await
+    }
+
+    /// Starts a host with more settings, given its name.
+    async fn start_with(settings: impl FnOnce(&Host) -> String) -> Self {
         // The port is free again once this listener drops
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
@@ -54,6 +73,7 @@ impl TestHost {
         let database_url = database_url.as_str();
         let key_dir = host.dir.join("keys");
         let asset_dir = host.asset_dir();
+        let settings = settings(&host.host);
         fs::write(
             host.dir.join("config.toml"),
             format!(
@@ -67,7 +87,8 @@ impl TestHost {
                  asset_dir = {asset_dir:?}\n\
                  max_asset_bytes = {MAX_ASSET_BYTES}\n\
                  max_daily_upload_bytes = {MAX_DAILY_UPLOAD_BYTES}\n\
-                 min_free_disk_bytes = 0\n"
+                 min_free_disk_bytes = 0\n\
+                 {settings}"
             ),
         )
         .unwrap();
@@ -129,11 +150,23 @@ impl TestHost {
         .expect("the host didn't start in time");
     }
 
+    /// Runs the host again with another config, given the one it has.
+    pub async fn restart_with(
+        &mut self,
+        change: impl FnOnce(String) -> String,
+    ) {
+        self.kill();
+        let path = self.dir.join("config.toml");
+        let config = fs::read_to_string(&path).unwrap();
+        fs::write(path, change(config)).unwrap();
+        self.run().await;
+    }
+
     /// Connects to the host's database.
     pub async fn connect_database(&self) -> PgConnection {
-        let mut url = postgres_url();
-        url.set_path(&self.database);
-        PgConnection::connect(url.as_str()).await.unwrap()
+        PgConnection::connect(self.database_url().as_str())
+            .await
+            .unwrap()
     }
 
     /// Stops the process at once, as a crash would.

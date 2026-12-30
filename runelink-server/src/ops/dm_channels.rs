@@ -32,7 +32,7 @@ use runelink_types::{
 
 use super::{federation, users};
 use crate::{
-    auth::Session,
+    auth::{Session, check_allowed},
     config::{HostConfig, Locality},
     error::{ApiError, ApiResult},
     queries,
@@ -208,6 +208,12 @@ async fn cache_on_home_hosts(
     let mut by_host = BTreeMap::<Host, Vec<DmChannelMembership>>::new();
     for membership in memberships {
         if state.config.locality(&membership.user_ref.host).is_remote() {
+            // Their home host would get the DM channel's messages
+            if let Err(error) =
+                check_allowed(&state.config, &membership.user_ref)
+            {
+                return (BTreeSet::new(), Err(error));
+            }
             by_host
                 .entry(membership.user_ref.host.clone())
                 .or_default()

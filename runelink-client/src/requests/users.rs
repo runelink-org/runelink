@@ -46,14 +46,20 @@ pub async fn fetch_all(
     .await
 }
 
+/// Fetch a user. Hosts that are limited to some users need an access token.
 pub async fn fetch_by_ref(
     client: &Client,
     api_url: &str,
+    access_token: Option<&str>,
     user_ref: UserRef,
 ) -> Result<UserProfile> {
     let url = format!("{api_url}/users/{}", user_path(&user_ref));
     info!("fetching user: {url}");
-    fetch_json::<UserProfile>(client, &url, Capability::UsersRead).await
+    let capability = Capability::UsersRead;
+    match access_token {
+        Some(token) => fetch_json_authed(client, &url, token, capability).await,
+        None => fetch_json(client, &url, capability).await,
+    }
 }
 
 pub async fn update(

@@ -367,9 +367,11 @@ pub async fn handle_member_commands(
             }
             let api_url = ctx.home_api_url().await?;
             // Checked before the server picker to fail early
+            let access_token = ctx.get_access_token().await?;
             let me = requests::users::fetch_by_ref(
                 ctx.client,
                 &api_url,
+                Some(&access_token),
                 account.user_ref.clone(),
             )
             .await?;

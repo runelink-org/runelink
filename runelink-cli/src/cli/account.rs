@@ -1,4 +1,3 @@
-use reqwest::StatusCode;
 use runelink_client::requests;
 use runelink_types::{SignupRequest, UserRef};
 use serde::Serialize;
@@ -362,47 +361,15 @@ pub async fn handle_account_commands(
                 None => None,
             };
             let explicit_account = user_ref.is_some();
-            let account = if let Some(user_ref) = user_ref {
-                // Try to find existing account in config
-                if let Some(acc) =
-                    ctx.config.get_account_config(user_ref.clone())
-                {
-                    acc
-                } else {
-                    // Account doesn't exist, fetch it from server
-                    let api_url =
-                        resolve_api_url(ctx.client, ctx.config, &user_ref.host)
-                            .await?;
-                    let profile = requests::users::fetch_by_ref(
-                        ctx.client,
-                        &api_url,
-                        user_ref.clone(),
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        runelink_client::Error::Status(
-                            StatusCode::NOT_FOUND,
-                            _,
-                        ) => CliError::NotFound(format!(
-                            "User not found: {user_ref}"
-                        )),
-                        error => error.into(),
-                    })?;
-                    ctx.config.update(|config| {
-                        config.get_or_create_account_config(
-                            profile.user.as_ref(),
-                        );
-                    })?;
-                    ctx.config
-                        .get_account_config(user_ref)
-                        .expect("Account should exist after creation")
-                }
-            } else {
-                ctx.account.ok_or(CliError::MissingAccount)?
+            let account_user_ref = match user_ref {
+                Some(user_ref) => user_ref,
+                None => ctx
+                    .account
+                    .ok_or(CliError::MissingAccount)?
+                    .user_ref
+                    .clone(),
             };
-
-            let account_user_ref = account.user_ref.clone();
-            let account_display = account.to_string();
+            let account_display = account_user_ref.to_string();
 
             // Explicit credentials replace stored ones, which may be stale
             let already_logged_in = !login_args.password_stdin
@@ -431,6 +398,7 @@ pub async fn handle_account_commands(
                 }
             }
             ctx.config.update(|config| {
+                config.get_or_create_account_config(account_user_ref.clone());
                 if login_args.switch || config.get_active_account().is_none() {
                     config.active_account = Some(account_user_ref.clone());
                 }

@@ -7,11 +7,13 @@ use runelink_client::{
 use runelink_types::{
     Asset, AssetId, AssetRef, AssetStoreLimits, AssetStoreLimitsUpdate,
     AssetUpload, AssetUrl, AssetUrls, AuthTokenPasswordRequest, ClientWsReply,
-    ClientWsRequest, ClientWsUpdate, Host, Message, MessagePageQuery,
-    MessageUpdate, NewAsset, NewMessage, NewServer, NewServerChannel,
-    NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
-    ServerMembership, ServerRef, ServerVisibility, SignupRequest,
-    TextChannelRef, UserAssetLimits, UserAssetLimitsUpdate, UserRef,
+    ClientWsRequest, ClientWsUpdate, DmChannel, DmChannelMembership,
+    DmChannelRole, Host, Message, MessagePageQuery, MessageUpdate, NewAsset,
+    NewDmChannel, NewDmChannelMembership, NewMessage, NewServer,
+    NewServerChannel, NewServerMembership, ReadPositionSummary, ServerChannel,
+    ServerChannelKind, ServerMembership, ServerRef, ServerVisibility,
+    SignupRequest, TextChannelRef, TokenResponse, UserAssetLimits,
+    UserAssetLimitsUpdate, UserRef,
     server::{JoinedServer, ServerMove},
     thread::{NewServerThread, ServerThread},
 };
@@ -93,6 +95,14 @@ impl TestUser {
         .await
     }
 
+    /// Logs in again and returns the new tokens.
+    pub async fn tokens(&self) -> TokenResponse {
+        match self.log_in(PASSWORD).await.unwrap() {
+            ClientWsReply::AuthToken(tokens) => tokens,
+            reply => panic!("unexpected reply: {reply:?}"),
+        }
+    }
+
     pub async fn request(
         &self,
         request: ClientWsRequest,
@@ -116,6 +126,73 @@ impl TestUser {
         })
         .await
         .expect("the update didn't arrive in time")
+    }
+
+    /// Creates a one-to-one DM channel with another user, on `host`.
+    pub async fn create_dm(
+        &self,
+        user_ref: &UserRef,
+        host: &Host,
+    ) -> Result<ClientWsReply, Error> {
+        self.request(ClientWsRequest::DmChannelsCreate {
+            new_dm_channel: NewDmChannel::OneToOne {
+                user_ref: user_ref.clone(),
+            },
+            target_host: Some(host.clone()),
+        })
+        .await
+    }
+
+    /// Creates a group DM channel on the user's home host.
+    pub async fn create_group(&self, title: &str) -> DmChannel {
+        let new_dm_channel = NewDmChannel::Group {
+            title: Some(title.into()),
+            user_refs: Vec::new(),
+        };
+        request!(
+            self,
+            ClientWsRequest::DmChannelsCreate {
+                new_dm_channel,
+                target_host: None,
+            },
+            ClientWsReply::DmChannelsCreate(dm_channel) => dm_channel
+        )
+    }
+
+    /// Adds a member to a group DM channel.
+    pub async fn add_member(
+        &self,
+        group: &DmChannel,
+        user_ref: &UserRef,
+    ) -> Result<ClientWsReply, Error> {
+        self.request(ClientWsRequest::DmMembershipsCreate {
+            new_membership: NewDmChannelMembership {
+                dm_channel_ref: group.to_ref(),
+                user_ref: user_ref.clone(),
+                role: DmChannelRole::Member,
+            },
+        })
+        .await
+    }
+
+    pub async fn look_up(&self, user_ref: &UserRef) -> Result<UserRef, Error> {
+        let request = ClientWsRequest::UsersGetByRef {
+            user_ref: user_ref.clone(),
+        };
+        match self.request(request).await? {
+            ClientWsReply::UsersGetByRef(profile) => Ok(profile.user.into()),
+            reply => panic!("unexpected reply: {reply:?}"),
+        }
+    }
+
+    pub async fn dm_channels(&self) -> Vec<DmChannelMembership> {
+        request!(
+            self,
+            ClientWsRequest::DmMembershipsGetByUser {
+                user_ref: self.user_ref.clone(),
+            },
+            ClientWsReply::DmMembershipsGetByUser(memberships) => memberships
+        )
     }
 
     pub async fn wait_for_status(&self, status: Status) {

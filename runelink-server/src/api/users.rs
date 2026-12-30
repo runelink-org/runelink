@@ -1,5 +1,5 @@
 use crate::{
-    auth::{Principal, authorize},
+    auth::{Principal, Requirement, authorize},
     error::ApiResult,
     ops,
     state::AppState,
@@ -48,10 +48,16 @@ pub async fn get_all(
 /// GET /users/{host}/{name}
 pub async fn get_by_ref(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((host, name)): Path<(Host, String)>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /users/{host}/{name}");
     let user_ref = UserRef::new(name, host);
+    if state.config.allowed_users.is_some() {
+        let principal =
+            Principal::from_client_headers(&headers, &state).await?;
+        authorize(&state, principal, Requirement::Always).await?;
+    }
     let profile = ops::users::get_profile(&state, user_ref).await?;
     Ok((StatusCode::OK, Json(profile)))
 }

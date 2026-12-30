@@ -164,6 +164,14 @@ Clients still upload files to the host, which removes their metadata and then st
 
 To add another kind of storage, implement the `AssetStorage` trait, as [`asset_storage`](runelink-server/src/asset_storage/mod.rs) explains.
 
+Anyone can sign up on a host, and users of any other host can use it. To limit it to some users, list them in `allowed_users`, such as `["alice@example.com"]`. Nobody else can sign up, log in, look up its users, or be added to its DM channels, and it only connects to the home hosts of the listed users.
+
+- The list has names rather than accounts. Whoever signs up with a listed name on the host first gets access, and so does whoever takes over a listed name on another host, so the listed users' home hosts are trusted.
+- Anyone can still list the host's discoverable servers.
+- Everyone on a listed user's home host can still look up the listed users, and add them to DM channels on their own host.
+- Users of other hosts who already are in its servers and DM channels stay in them. They can't use them, but still receive messages and their attachments if a listed user has the same home host. Remove them from servers and groups first. One-to-one DM channels with them can't be ended, so don't write in those.
+- Users of the host who aren't listed keep their accounts. They can't log in, and what they are still logged in with only tells them their own account.
+
 Apps connect to the host at `public_url`, which defaults to its public host and port. Many apps only connect to the default HTTPS port, so set it to a URL such as `https://example.com` if the host is on another one, and have your reverse proxy send that to the host too (see [`deploy/Caddyfile.example`](deploy/Caddyfile.example)). `login_page` is the page of a web client where users log in to connect an app, by default the one at `app.runelink.chat`.
 
 If you are running behind a TLS reverse proxy, keep the public host/port in
