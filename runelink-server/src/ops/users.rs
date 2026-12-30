@@ -21,7 +21,7 @@ use crate::{
 pub async fn create(
     state: &AppState,
     session: &Session,
-    new_user: &NewUser,
+    new_user: NewUser,
 ) -> ApiResult<User> {
     if state.config.locality(&new_user.host).is_remote() {
         return Err(ApiError::BadRequest(
@@ -34,8 +34,7 @@ pub async fn create(
         name,
         // This host's own name, however the request spelled it
         host: state.config.public_host().clone(),
-        display_name: new_user.display_name.clone(),
-        role: new_user.role,
+        ..new_user
     };
     state
         .actors

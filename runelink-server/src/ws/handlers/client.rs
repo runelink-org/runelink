@@ -220,7 +220,7 @@ pub(super) async fn handle_client_request(
             let session =
                 authorize_client(state, conn_id, ops::users::auth::create())
                     .await?;
-            let user = ops::users::create(state, &session, &new_user).await?;
+            let user = ops::users::create(state, &session, new_user).await?;
             Ok(ClientWsReply::UsersCreate(user))
         }
 

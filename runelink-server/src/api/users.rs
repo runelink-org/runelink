@@ -25,7 +25,7 @@ pub async fn create(
         ops::users::auth::create(),
     )
     .await?;
-    let user = ops::users::create(&state, &session, &new_user).await?;
+    let user = ops::users::create(&state, &session, new_user).await?;
     Ok((StatusCode::CREATED, Json(user)))
 }
 
