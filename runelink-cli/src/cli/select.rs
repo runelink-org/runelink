@@ -105,15 +105,10 @@ where
         }) = crossterm::event::read()?
         {
             match (code, modifiers) {
-                // Ctrl-C - propagate as Interrupted
-                (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-                    execute!(stderr, MoveToColumn(0))?;
-                    disable_raw_mode()?;
-                    execute!(stderr, Show)?;
-                    panic!("Interrupted by Ctrl-C");
-                }
-                // Esc or 'q' - cancel
-                (KeyCode::Esc, _) | (KeyCode::Char('q'), _) => {
+                // Ctrl-C, Esc or 'q' - cancel
+                (KeyCode::Char('c'), KeyModifiers::CONTROL)
+                | (KeyCode::Esc, _)
+                | (KeyCode::Char('q'), _) => {
                     execute!(stderr, MoveToColumn(0))?;
                     disable_raw_mode()?;
                     execute!(stderr, Show)?;
