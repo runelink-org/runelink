@@ -233,12 +233,16 @@ pub mod servers {
         CapabilityVersion::new(2026, 12, 30);
     pub const READ_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 26);
+    pub const READ_JOINED_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 30);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];
     pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
     pub const MOVE_VERSIONS: &[CapabilityVersion] = &[MOVE_VERSION];
     pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
+    pub const READ_JOINED_VERSIONS: &[CapabilityVersion] =
+        &[READ_JOINED_VERSION];
 }
 
 pub mod threads {

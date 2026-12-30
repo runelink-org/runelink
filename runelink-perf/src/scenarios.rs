@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     convert::Infallible,
     error::Error,
     time::{Duration, Instant},
@@ -556,11 +557,28 @@ async fn load_everything(client: &Client) -> Result<()> {
         )
     };
     let servers = async {
-        let memberships = memberships(client).await?;
-        let servers = memberships
-            .into_iter()
-            .map(|(_, server_ref)| open_server(client, server_ref));
-        try_join_all(servers).await?;
+        let mut by_host = HashMap::<_, Vec<_>>::new();
+        for (_, server_ref) in memberships(client).await? {
+            by_host
+                .entry(server_ref.host.clone())
+                .or_default()
+                .push(server_ref);
+        }
+        let hosts = by_host.into_iter().map(async |(host, server_refs)| {
+            let request = ClientWsRequest::ServersGetJoined {
+                target_host: Some(host),
+            };
+            if client.connection.request(request).await.is_ok() {
+                return Result::Ok(());
+            }
+            // Hosts before it was added
+            let servers = server_refs
+                .into_iter()
+                .map(|server_ref| open_server(client, server_ref));
+            try_join_all(servers).await?;
+            Ok(())
+        });
+        try_join_all(hosts).await?;
         Result::Ok(())
     };
     tokio::try_join!(read_positions, dms, servers)?;

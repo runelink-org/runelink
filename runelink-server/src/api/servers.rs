@@ -77,6 +77,25 @@ pub async fn get_all(
     Ok((StatusCode::OK, Json(servers)))
 }
 
+/// GET /servers/joined
+pub async fn get_joined(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ServerQueryParams>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("GET /servers/joined?target_host={:?}", params.target_host);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::servers::auth::get_joined(),
+    )
+    .await?;
+    let servers =
+        ops::servers::get_joined(&state, &session, params.target_host.as_ref())
+            .await?;
+    Ok((StatusCode::OK, Json(servers)))
+}
+
 /// GET /servers/{host}/{id}
 pub async fn get_by_id(
     State(state): State<AppState>,

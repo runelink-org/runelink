@@ -274,7 +274,7 @@ async fn apply(
             channel_move,
         } => {
             let channels =
-                queries::channels::list(&mut *conn, host, Some(server_id))
+                queries::channels::list(&mut *conn, host, Some(&[server_id]))
                     .await?;
             let planned =
                 channel_tree::plan_move(&channels, channel_id, &channel_move)?;

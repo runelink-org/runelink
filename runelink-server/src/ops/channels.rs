@@ -83,7 +83,7 @@ pub async fn get_by_server(
             queries::channels::list(
                 &*state.db_pool,
                 state.config.public_host(),
-                Some(server_ref.id),
+                Some(&[server_ref.id]),
             )
             .await
         }

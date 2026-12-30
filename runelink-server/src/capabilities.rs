@@ -63,6 +63,7 @@ pub const fn client_websocket(
         Capability::ServersEvents => servers::EVENTS_VERSIONS,
         Capability::ServersMove => servers::MOVE_VERSIONS,
         Capability::ServersRead => servers::READ_VERSIONS,
+        Capability::ServersReadJoined => servers::READ_JOINED_VERSIONS,
         Capability::ThreadMembershipsWrite => {
             threads::MEMBERSHIPS_WRITE_VERSIONS
         }
@@ -135,6 +136,7 @@ pub const fn federation_websocket(
         Capability::ServersEvents => servers::EVENTS_VERSIONS,
         Capability::ServersMove => &[],
         Capability::ServersRead => servers::READ_VERSIONS,
+        Capability::ServersReadJoined => servers::READ_JOINED_VERSIONS,
         Capability::ThreadMembershipsWrite => &[],
         Capability::ThreadsCreate => threads::CREATE_VERSIONS,
         Capability::ThreadsDelete => threads::DELETE_VERSIONS,
@@ -203,6 +205,7 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::ServersEvents => &[],
         Capability::ServersMove => servers::MOVE_VERSIONS,
         Capability::ServersRead => servers::READ_VERSIONS,
+        Capability::ServersReadJoined => servers::READ_JOINED_VERSIONS,
         Capability::ThreadMembershipsWrite => {
             threads::MEMBERSHIPS_WRITE_VERSIONS
         }

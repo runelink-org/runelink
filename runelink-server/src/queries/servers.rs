@@ -4,6 +4,7 @@ use runelink_types::{
         NewServer, Server, ServerId, ServerPreview, ServerRef, ServerUpdate,
         ServerVisibility,
     },
+    user::UserRef,
 };
 use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
@@ -212,6 +213,32 @@ pub async fn get_by_id(
     .fetch_one(executor)
     .await?;
     Ok(row.into_server(config))
+}
+
+/// The servers here that a user is in.
+pub async fn list_by_member(
+    executor: impl PgExecutor<'_>,
+    config: &HostConfig,
+    user_ref: &UserRef,
+) -> ApiResult<Vec<Server>> {
+    let rows = sqlx::query_as!(
+        LocalServerRow,
+        r#"
+        SELECT id, title, description, s.created_at, s.updated_at,
+            visibility AS "visibility: ServerVisibility", discoverable
+        FROM servers s
+        JOIN server_users u ON u.server_id = s.id
+        WHERE u.user_name = $1 AND u.user_host = $2
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| row.into_server(config))
+        .collect())
 }
 
 pub async fn get_discoverable(

@@ -52,7 +52,7 @@ use crate::{
     },
     read_position::{OwnedReadPosition, ReadPosition, ReadPositionSummary},
     server::{
-        FullServerMembership, NewServer, NewServerMembership,
+        FullServerMembership, JoinedServer, NewServer, NewServerMembership,
         NewServerMembershipFull, Server, ServerId, ServerMember,
         ServerMembership, ServerMembershipUpdate, ServerMove, ServerPreview,
         ServerRef, ServerWithChannels,
@@ -201,6 +201,13 @@ pub enum ClientWsRequest {
     },
     ServersGetWithChannels {
         server_ref: ServerRef,
+    },
+    /// The servers on a host, this one by default, that the authenticated
+    /// user is in, in no particular order. Loads what getting each with its
+    /// channels, and then its threads, would.
+    ServersGetJoined {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_host: Option<Host>,
     },
     ServersDelete {
         server_ref: ServerRef,
@@ -508,6 +515,7 @@ impl ClientWsRequest {
             Self::ServersGetAll { .. }
             | Self::ServersGetById { .. }
             | Self::ServersGetWithChannels { .. } => Capability::ServersRead,
+            Self::ServersGetJoined { .. } => Capability::ServersReadJoined,
             Self::ServersDelete { .. } => Capability::ServersDelete,
             Self::ServersMove { .. } => Capability::ServersMove,
             Self::ServersGetPreview { .. } => Capability::ServersRead,
@@ -664,6 +672,9 @@ impl ClientWsRequest {
             }
             Self::ServersGetWithChannels { .. } => {
                 matches!(reply, Reply::ServersGetWithChannels(_))
+            }
+            Self::ServersGetJoined { .. } => {
+                matches!(reply, Reply::ServersGetJoined(_))
             }
             Self::ServersDelete { .. } => matches!(reply, Reply::ServersDelete),
             Self::ServersMove { .. } => matches!(reply, Reply::ServersMove(_)),
@@ -867,6 +878,7 @@ pub enum ClientWsReply {
     ServersGetAll(Vec<ServerPreview>),
     ServersGetById(Server),
     ServersGetWithChannels(ServerWithChannels),
+    ServersGetJoined(Vec<JoinedServer>),
     ServersDelete,
     /// The servers the user is in, in their new order.
     ServersMove(Vec<ServerRef>),
@@ -1018,6 +1030,8 @@ pub enum FederationWsRequest {
     ServersGetWithChannels {
         server_id: ServerId,
     },
+    /// The servers here that the delegated user is in.
+    ServersGetJoined,
     ChannelsCreate {
         server_id: ServerId,
         new_channel: NewServerChannel,
@@ -1199,6 +1213,7 @@ impl FederationWsRequest {
             Self::ServersGetAll
             | Self::ServersGetById { .. }
             | Self::ServersGetWithChannels { .. } => Capability::ServersRead,
+            Self::ServersGetJoined => Capability::ServersReadJoined,
             Self::ServersDelete { .. } => Capability::ServersDelete,
             Self::ServersGetPreview { .. } => Capability::ServersRead,
             Self::InvitesGetByServer { .. } => Capability::ServerInvitesRead,
@@ -1286,6 +1301,7 @@ pub enum FederationWsReply {
     ServersGetAll(Vec<ServerPreview>),
     ServersGetById(Server),
     ServersGetWithChannels(ServerWithChannels),
+    ServersGetJoined(Vec<JoinedServer>),
     ChannelsCreate(ServerChannel),
     ChannelsGetAll(Vec<ServerChannel>),
     ChannelsGetByServer(Vec<ServerChannel>),
@@ -1350,6 +1366,11 @@ impl FederationWsReply {
                 server,
                 channels: list,
             }) => server.host == *host && channels(list),
+            Self::ServersGetJoined(joined) => joined.iter().all(|joined| {
+                joined.server.host == *host
+                    && channels(&joined.channels)
+                    && threads(&joined.threads)
+            }),
             Self::MembershipsCreate(membership)
             | Self::MembershipsUpdate(membership)
             | Self::MembershipsUpdateProfile(membership) => {

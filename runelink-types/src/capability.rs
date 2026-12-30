@@ -110,6 +110,7 @@ define_capabilities! {
     ServersEvents => "servers.events",
     ServersMove => "servers.move",
     ServersRead => "servers.read",
+    ServersReadJoined => "servers.read-joined",
     ThreadMembershipsWrite => "thread-memberships.write",
     ThreadsCreate => "threads.create",
     ThreadsDelete => "threads.delete",

@@ -185,6 +185,10 @@ fn required_capability(
         | (&Method::GET, "/servers/{host}/{id}/with_channels") => {
             required(Capability::ServersRead, servers::READ_VERSIONS)
         }
+        (&Method::GET, "/servers/joined") => required(
+            Capability::ServersReadJoined,
+            servers::READ_JOINED_VERSIONS,
+        ),
         (&Method::POST, "/servers") => {
             required(Capability::ServersCreate, servers::CREATE_VERSIONS)
         }

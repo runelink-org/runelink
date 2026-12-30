@@ -327,16 +327,18 @@ pub async fn get_owners_by_text_channels(
 pub async fn list(
     executor: impl PgExecutor<'_>,
     host: &Host,
-    server_id: Option<ServerId>,
+    server_ids: Option<&[ServerId]>,
 ) -> ApiResult<Vec<ServerChannel>> {
+    let server_ids =
+        server_ids.map(|ids| Vec::from_iter(ids.iter().map(ServerId::as_uuid)));
     let channels = sqlx::query_as!(
         ServerChannelRow,
         r#"
         SELECT * FROM server_channels
-        WHERE $1::UUID IS NULL OR server_id = $1
+        WHERE $1::UUID[] IS NULL OR server_id = ANY($1)
         ORDER BY server_id, position, id;
         "#,
-        server_id.map(|id| id.as_uuid()),
+        server_ids.as_deref(),
     )
     .fetch_all(executor)
     .await?;

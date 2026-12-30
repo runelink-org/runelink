@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT * FROM server_channels\n        WHERE $1::UUID IS NULL OR server_id = $1\n        ORDER BY server_id, position, id;\n        ",
+  "query": "\n        SELECT * FROM server_channels\n        WHERE $1::UUID[] IS NULL OR server_id = ANY($1)\n        ORDER BY server_id, position, id;\n        ",
   "describe": {
     "columns": [
       {
@@ -127,7 +127,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -144,5 +144,5 @@
       true
     ]
   },
-  "hash": "6f6ce245750e32e9995234d97a4d4a5c6988e1633635cbd305c460e4b4368485"
+  "hash": "96588a49e2cb7aed321f4d321c4c7708a10bc6a6908d03b7d75e2a53ae8b6581"
 }
