@@ -81,7 +81,7 @@ pub async fn handle_linked_account_commands(
                     println!("No linked accounts.");
                 }
                 for user in &users {
-                    println!("{user}");
+                    println!("{}", ctx.user_names().full(user));
                 }
             })?;
         }
@@ -122,7 +122,7 @@ pub async fn handle_linked_account_commands(
                     &users,
                     "Select linked account",
                     "--name",
-                    User::to_string,
+                    |user| ctx.user_names().full(user),
                 )?
                 .ok_or(CliError::Cancellation)?
                 .as_ref(),

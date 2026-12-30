@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Insert a new user, unless the name was deleted less than
-/// [`NAME_REUSE_DELAY`] ago.
+/// [`NAME_REUSE_DELAY`] ago or the display name is invalid.
 pub async fn insert(
     conn: &mut PgConnection,
     new_user: &NewUser,
