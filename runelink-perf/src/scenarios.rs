@@ -5,11 +5,14 @@ use std::{
 
 use futures_util::future::try_join_all;
 use runelink_types::{
-    ClientWsReply, ClientWsRequest, Message, MessagePageCursor,
+    ClientWsReply, ClientWsRequest, ClientWsUpdate, Message, MessagePageCursor,
     MessagePagePosition, MessagePageQuery, MessageUpdate, NewServerMembership,
-    ServerRef, ServerWithChannels, TextChannelRef,
+    ServerRef, ServerWithChannels, TextChannelRef, User, UserRef,
 };
-use tokio::time::sleep;
+use tokio::{
+    sync::mpsc::UnboundedReceiver,
+    time::{sleep, timeout},
+};
 
 use crate::{
     client::{Client, request},
@@ -27,6 +30,12 @@ const WARMUP_RUNS: usize = 3;
 const MAX_TIME: Duration = Duration::from_secs(3);
 /// How many operations run at once where that is measured.
 const CONCURRENT: usize = 16;
+/// How many messages a burst has.
+const BURST: usize = 200;
+/// How many clients are connected at once where that is measured.
+const CLIENTS: usize = 300;
+/// The longest to wait for an update.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// An operation's measurements, all of the home host's database.
 pub struct Measurement {
@@ -34,6 +43,8 @@ pub struct Measurement {
     /// How long each run took, sorted.
     pub times: Vec<Duration>,
     pub elapsed: Duration,
+    /// The CPU time the host used, including for work after the replies
+    pub cpu: Duration,
     pub counts: Counts,
 }
 
@@ -62,20 +73,60 @@ async fn first_load(
     let (_, access_token) = Client::log_in(&home.host, "alice").await?;
     let mut times = Vec::new();
     let mut counts = Counts::default();
+    let mut cpu = Duration::ZERO;
     for _ in 0..MIN_RUNS {
         home.restart().await?;
         settle(home).await;
+        let cpu_before = home.cpu_time()?;
         let started = Instant::now();
         let alice = Client::connect(&home.host, "alice", &access_token).await?;
         load_everything(&alice).await?;
         times.push(started.elapsed());
         counts.add(settle(home).await);
+        cpu += home.cpu_time()?.saturating_sub(cpu_before);
     }
     times.sort();
     Ok(Some(Measurement {
         name,
         elapsed: times.iter().sum(),
         times,
+        cpu,
+        counts,
+    }))
+}
+
+/// Measures many clients connecting to a host that just restarted, each loading
+/// everything, as they do when a host is updated.
+async fn reconnects(
+    home: &mut PerfHost,
+    only: &str,
+) -> Result<Option<Measurement>> {
+    let name = "Connect and load 300 clients after a restart";
+    if !name.contains(only) {
+        return Ok(None);
+    }
+    home.restart().await?;
+    settle(home).await;
+    let cpu_before = home.cpu_time()?;
+    let started = Instant::now();
+    let host = &home.host;
+    let clients = (1..=CLIENTS).map(async |n| {
+        let client = Client::connect_seeded(host, &format!("user{n}")).await?;
+        load_everything(&client).await?;
+        // Kept, so that the clients stay connected
+        Result::Ok((client, started.elapsed()))
+    });
+    let clients = try_join_all(clients).await?;
+    let elapsed = started.elapsed();
+    let mut times = Vec::from_iter(clients.iter().map(|(_, time)| *time));
+    times.sort();
+    let counts = settle(home).await;
+    let cpu = home.cpu_time()?.saturating_sub(cpu_before);
+    Ok(Some(Measurement {
+        name,
+        times,
+        elapsed,
+        cpu,
         counts,
     }))
 }
@@ -86,19 +137,16 @@ pub async fn measure(
     peer: &PerfHost,
     only: &str,
 ) -> Result<Vec<Measurement>> {
-    let first = first_load(home, only).await?;
-    let mut recorder = Recorder {
-        home,
-        only,
-        all: Vec::from_iter(first),
-    };
+    let mut all = Vec::from_iter(first_load(home, only).await?);
+    all.extend(reconnects(home, only).await?);
+    let mut recorder = Recorder { home, only, all };
     let home = &recorder.home.host.clone();
 
     let (alice, access_token) = &Client::log_in(home, "alice").await?;
     // Members of the big server who are online too
     let mut others = Vec::new();
     for n in 1..=30 {
-        others.push(Client::log_in(home, &format!("user{n}")).await?.0);
+        others.push(Client::connect_seeded(home, &format!("user{n}")).await?);
     }
     let memberships = memberships(alice).await?;
     let (_, server_ref) = memberships
@@ -218,7 +266,9 @@ pub async fn measure(
         Ok(())
     };
     let name = "Send to 1 channel, 16 at once";
-    recorder.concurrently(name, send_to_one).await?;
+    recorder
+        .concurrently(name, CONCURRENT, MIN_RUNS, send_to_one)
+        .await?;
 
     let send_to_many = async |worker: usize| {
         let channel = text_channel(&big_server, worker)?;
@@ -226,8 +276,96 @@ pub async fn measure(
         Ok(())
     };
     let name = "Send to 16 channels, 16 at once";
-    recorder.concurrently(name, send_to_many).await?;
+    recorder
+        .concurrently(name, CONCURRENT, MIN_RUNS, send_to_many)
+        .await?;
+
+    // As a bot does, without waiting for replies in between
+    let name = "Send a burst of 200 messages";
+    recorder.concurrently(name, BURST, 1, send_to_one).await?;
+
+    let others_updates = &mut others[1].connection.updates();
+    let see = async |_| {
+        let (message, received) = tokio::join!(
+            alice.send(&long_channel),
+            receive(others_updates, 1, &alice.user_ref)
+        );
+        message?;
+        received
+    };
+    recorder.each("See another's message", see).await?;
+
+    let peer_user = &Client::connect_seeded(&peer.host, "user1").await?;
+    let updates = &mut alice.connection.updates();
+    let see = async |_| {
+        let (message, received) = tokio::join!(
+            peer_user.send(&peer_channel),
+            receive(updates, 1, &peer_user.user_ref)
+        );
+        message?;
+        received
+    };
+    recorder.each("See a message on a peer", see).await?;
+
+    let updates = &mut alice.connection.updates();
+    let see = async |_| {
+        let messages = (0..BURST).map(|_| peer_user.send(&peer_channel));
+        let (messages, received) = tokio::join!(
+            try_join_all(messages),
+            receive(updates, BURST, &peer_user.user_ref)
+        );
+        messages?;
+        received
+    };
+    recorder.each("See 200 messages on a peer", see).await?;
+
+    // More members of the big server
+    for n in others.len() + 1..=CLIENTS {
+        others.push(Client::connect_seeded(home, &format!("user{n}")).await?);
+    }
+    let mut updates = Vec::new();
+    for other in &others {
+        updates.push(other.connection.updates());
+    }
+    let see = async |_| {
+        let everyone = async {
+            for updates in &mut updates {
+                receive(updates, 1, &alice.user_ref).await?;
+            }
+            Result::Ok(())
+        };
+        let (message, received) =
+            tokio::join!(alice.send(&long_channel), everyone);
+        message?;
+        received
+    };
+    let name = "Send a message that 300 clients see";
+    recorder.each(name, see).await?;
     Ok(recorder.all)
+}
+
+/// Waits for a number of messages by `author`.
+async fn receive(
+    updates: &mut UnboundedReceiver<ClientWsUpdate>,
+    count: usize,
+    author: &UserRef,
+) -> Result<()> {
+    timeout(UPDATE_TIMEOUT, async {
+        let mut received = 0;
+        while received < count {
+            match updates.recv().await.ok_or("a client was closed")? {
+                ClientWsUpdate::MessageUpserted(message)
+                    if message.author.as_ref().map(User::as_ref)
+                        == Some(author.clone()) =>
+                {
+                    received += 1;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    })
+    .await?
 }
 
 /// Measures operations whose names contain `only`.
@@ -252,6 +390,7 @@ impl Recorder<'_> {
             operation(run).await?;
         }
         settle(self.home).await;
+        let cpu_before = self.home.cpu_time()?;
         let started = Instant::now();
         let mut times = Vec::new();
         for run in WARMUP_RUNS..WARMUP_RUNS + RUNS {
@@ -262,22 +401,24 @@ impl Recorder<'_> {
             operation(run).await?;
             times.push(started.elapsed());
         }
-        self.record(name, times, started.elapsed()).await;
-        Ok(())
+        self.record(name, times, started.elapsed(), cpu_before)
+            .await
     }
 
     /// Measures an operation, which gets the number of its worker, with
-    /// several workers running it at once.
+    /// `workers` running it at once, `runs` times each.
     async fn concurrently(
         &mut self,
         name: &'static str,
+        workers: usize,
+        runs: usize,
         operation: impl AsyncFn(usize) -> Result<()>,
     ) -> Result<()> {
         if !name.contains(self.only) {
             return Ok(());
         }
         let work = async |runs: usize| {
-            let workers = (0..CONCURRENT).map(async |worker| {
+            let workers = (0..workers).map(async |worker| {
                 let mut times = Vec::new();
                 for _ in 0..runs {
                     let started = Instant::now();
@@ -290,10 +431,11 @@ impl Recorder<'_> {
         };
         work(WARMUP_RUNS).await?;
         settle(self.home).await;
+        let cpu_before = self.home.cpu_time()?;
         let started = Instant::now();
-        let times = work(MIN_RUNS).await?.concat();
-        self.record(name, times, started.elapsed()).await;
-        Ok(())
+        let times = work(runs).await?.concat();
+        self.record(name, times, started.elapsed(), cpu_before)
+            .await
     }
 
     async fn record(
@@ -301,15 +443,19 @@ impl Recorder<'_> {
         name: &'static str,
         mut times: Vec<Duration>,
         elapsed: Duration,
-    ) {
+        cpu_before: Duration,
+    ) -> Result<()> {
         times.sort();
         let counts = settle(self.home).await;
+        let cpu = self.home.cpu_time()?.saturating_sub(cpu_before);
         self.all.push(Measurement {
             name,
             times,
             elapsed,
+            cpu,
             counts,
         });
+        Ok(())
     }
 }
 

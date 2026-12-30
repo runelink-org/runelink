@@ -118,6 +118,21 @@ impl PerfHost {
         execute(postgres()?.database(&self.database), sql).await
     }
 
+    /// How much CPU time the host's process has used.
+    pub fn cpu_time(&self) -> Result<Duration, Box<dyn Error>> {
+        let process = self.process.as_ref().and_then(Child::id);
+        let process = process.ok_or("the host isn't running")?;
+        // In nanoseconds for each thread, unlike `/proc/<pid>/stat`, which
+        // has the whole process in hundredths of a second
+        let mut nanoseconds = 0;
+        for task in fs::read_dir(format!("/proc/{process}/task"))? {
+            let stat = fs::read_to_string(task?.path().join("schedstat"))?;
+            let time = stat.split(' ').next().unwrap_or_default();
+            nanoseconds += time.parse::<u64>()?;
+        }
+        Ok(Duration::from_nanos(nanoseconds))
+    }
+
     /// Stops the host and deletes its database.
     pub async fn stop(mut self) -> Result<(), Box<dyn Error>> {
         if let Some(mut process) = self.process.take() {

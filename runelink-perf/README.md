@@ -18,7 +18,11 @@ The hosts reach Postgres through a proxy that adds latency to every reply (`--la
 - **Statements** are the queries and transaction commands alone. `--statements` lists them, which shows queries that run once per item.
 - **Connections** are those it opened. The first statements on a new connection cost extra round trips.
 
-Counts include work that continues after the reply, such as returning connections to the pool.
+**CPU** is the time the home host's process used for each operation, which limits how much it can handle at once. It doesn't include the database's. Like times, it varies with what else runs on the machine.
+
+CPU time and counts include work that continues after the reply, such as returning connections to the pool and sending updates.
+
+Operations that see a message end once every client that should get it has it. The rest end with the reply.
 
 ## Web client
 
