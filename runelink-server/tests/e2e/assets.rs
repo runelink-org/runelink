@@ -158,6 +158,36 @@ async fn completed_files_stay_the_same() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn photos_lose_their_metadata() {
+    let host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+
+    // Its second part ends after the file
+    let damaged = "\0\0\0\x08ftyp\0\0\0\x7Fmoov";
+    let size = damaged.len() as u64;
+    let upload = alice.start_upload(&text_channel, size).await.unwrap();
+    assert!(put(&upload.url, damaged).await.is_err());
+
+    let photo = |comment: &[u8; 6]| {
+        [b"\xFF\xD8\xFF\xFE\0\x08", &comment[..], b"\xFF\xD9"].concat()
+    };
+    let size = photo(b"SECRET").len() as u64;
+    let upload = alice.start_upload(&text_channel, size).await.unwrap();
+    let response = http_client()
+        .put(&upload.url)
+        .body(photo(b"SECRET"))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let file = fs::read(host.asset_dir().join(upload.asset.id.to_string()));
+    assert_eq!(file.unwrap(), photo(&[0; 6]));
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
 async fn deleting_an_asset_stops_its_upload() {
     let host = TestHost::start().await;
     let alice = TestUser::sign_up(&host, "alice").await;
