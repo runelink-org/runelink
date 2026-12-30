@@ -122,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("Migrations are up to date for {}.", config.public_host());
 
         tokio::spawn(auth_service::run_expiry(app_state.clone()));
+        tokio::spawn(ops::federation::run_cache_checks(app_state.clone()));
 
         let bind_addr = config.bind_addr();
         // Nagle's algorithm can delay a small write while earlier data is

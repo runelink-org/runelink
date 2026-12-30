@@ -324,7 +324,8 @@ pub async fn forget_remote(
 }
 
 /// Forget the cached memberships in `host`'s servers that aren't among the
-/// `members` it listed, which ended without this host hearing.
+/// `members` it listed, which ended without this host hearing, and then its
+/// servers that nobody here is in.
 pub async fn forget_unlisted(
     state: &AppState,
     host: &Host,
@@ -341,7 +342,7 @@ pub async fn forget_unlisted(
             forget_remote(state, server_ref, user_ref).await?;
         }
     }
-    Ok(())
+    queries::servers::delete_unused_remote(&state.db_pool, host).await
 }
 
 /// Auth requirements for membership operations.
