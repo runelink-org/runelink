@@ -31,6 +31,7 @@ mod ids;
 mod jwks_resolver;
 mod key_manager;
 mod mcp;
+mod media_metadata;
 mod oauth;
 mod ops;
 mod peer_policy;

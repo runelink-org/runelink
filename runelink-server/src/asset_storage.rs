@@ -26,7 +26,7 @@ use time::{Duration, OffsetDateTime};
 use tokio::{
     fs::{self, File},
     io::AsyncWriteExt,
-    sync::Notify,
+    sync::{Notify, Semaphore},
 };
 use tower_http::services::ServeFile;
 
@@ -34,7 +34,7 @@ use crate::{
     config::HostConfig,
     error::{ApiError, ApiResult},
     key_manager::KeyManager,
-    queries,
+    media_metadata, queries,
     state::AppState,
 };
 
@@ -49,6 +49,10 @@ const UNATTACHED_LIFETIME: Duration = Duration::hours(1);
 /// How long an upload may go without sending anything.
 const UPLOAD_IDLE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(60);
+
+/// How many files can have their metadata removed at once, which takes several
+/// MiB of memory for some.
+static METADATA_REMOVALS: Semaphore = Semaphore::const_new(2);
 
 const CLEANUP_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(60);
@@ -253,7 +257,13 @@ impl AssetStorage {
         };
         // Not async, since that could still replace a later upload's part after
         // being cancelled
-        let file = std::fs::File::create(path).map_err(storage_error)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .map_err(storage_error)?;
         let mut file = File::from_std(file);
         let mut stream = body.into_data_stream();
         let mut written = 0;
@@ -279,7 +289,30 @@ impl AssetStorage {
         }
         // Syncing alone doesn't report whether the last write failed
         file.flush().await.map_err(storage_error)?;
-        file.sync_all().await.map_err(storage_error)
+        let file = file.into_std().await;
+        let permit = METADATA_REMOVALS
+            .acquire()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        tokio::task::spawn_blocking(move || {
+            // This goes on even if the upload is cancelled
+            let _permit = permit;
+            media_metadata::remove(&file)?;
+            file.sync_all()
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("removing metadata: {e}")))?
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => {
+                log::info!("Refused a damaged photo or video: {error}");
+                ApiError::BadRequest(
+                    "The photo or video is damaged, so its metadata, such as \
+                     its location, can't be removed"
+                        .into(),
+                )
+            }
+            _ => storage_error(error),
+        })
     }
 
     /// The size of an asset's file, or `None` if it wasn't uploaded.
