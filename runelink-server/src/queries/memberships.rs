@@ -8,8 +8,8 @@ use runelink_types::{
     host::Host,
     profile::Profile,
     server::{
-        Server, ServerId, ServerMember, ServerMembership, ServerRef,
-        ServerRole, ServerVisibility,
+        FullServerMembership, Server, ServerId, ServerMember, ServerMembership,
+        ServerRef, ServerRole, ServerVisibility,
     },
     user::{User, UserRef},
 };
@@ -151,8 +151,8 @@ pub async fn update_local(
     Ok(())
 }
 
-/// Cache a local user's membership of a remote server. Returns whether it was
-/// not cached before.
+/// Cache a local user's membership of a remote server, unless a newer version
+/// is cached. Returns whether it was not cached before.
 pub async fn insert_remote(
     executor: impl PgExecutor<'_>,
     membership: &ServerMembership,
@@ -172,6 +172,8 @@ pub async fn insert_remote(
                 remote_created_at = EXCLUDED.remote_created_at,
                 remote_updated_at = EXCLUDED.remote_updated_at,
                 synced_at = NOW()
+        WHERE user_remote_server_memberships.remote_updated_at
+            <= EXCLUDED.remote_updated_at
         RETURNING (xmax = 0) AS "inserted!"
         "#,
         membership.user_ref.name,
@@ -182,9 +184,9 @@ pub async fn insert_remote(
         membership.joined_at,
         membership.updated_at,
     )
-    .fetch_one(executor)
+    .fetch_optional(executor)
     .await?;
-    Ok(inserted)
+    Ok(inserted.unwrap_or(false))
 }
 
 /// Note that a local user asked to join a server on another host, or to create
@@ -233,9 +235,10 @@ pub async fn delete_pending_join(
 /// host added them without being asked.
 pub async fn accepts_remote(
     conn: &mut PgConnection,
-    user_ref: &UserRef,
-    server_ref: &ServerRef,
+    membership: &ServerMembership,
 ) -> ApiResult<bool> {
+    let user_ref = &membership.user_ref;
+    let server_ref = &membership.server.to_ref();
     let joined = sqlx::query!(
         r#"
         DELETE FROM pending_remote_joins
@@ -255,6 +258,11 @@ pub async fn accepts_remote(
             .is_some()
     {
         return Ok(true);
+    }
+    // Only its creator joined a server at the moment it was created. Another
+    // that they joined must not use up what the created one is accepted for.
+    if membership.joined_at != membership.server.created_at {
+        return Ok(false);
     }
     let created = sqlx::query!(
         r#"
@@ -544,6 +552,25 @@ pub async fn get_local_by_user_and_server(
         updated_at: row.membership_updated_at,
         synced_at: None,
     })
+}
+
+/// A membership in a local server, with the user and their server profile.
+pub async fn get_full_membership(
+    conn: &mut PgConnection,
+    config: &HostConfig,
+    server_id: ServerId,
+    user_ref: &UserRef,
+) -> ApiResult<FullServerMembership> {
+    let member = get_local_member_by_user_and_server(
+        &mut *conn,
+        server_id,
+        user_ref.clone(),
+    )
+    .await?;
+    let membership =
+        get_local_by_user_and_server(conn, config, server_id, user_ref.clone())
+            .await?;
+    Ok(membership.as_full(member.user, member.profile))
 }
 
 /// A home user's memberships, in the order they keep their servers in.
@@ -1186,10 +1213,30 @@ mod tests {
         let peer = Host::parse("peer-test").unwrap();
         let server_ref = ServerRef::new(peer.clone(), ServerId::new());
         let other_ref = ServerRef::new(peer.clone(), ServerId::new());
-        let accepts = async |server_ref: &ServerRef| {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let accepts_joined = async |server_ref: &ServerRef, joined_at| {
+            let membership = ServerMembership {
+                server: Server {
+                    id: server_ref.id,
+                    host: server_ref.host.clone(),
+                    title: "test".into(),
+                    description: None,
+                    visibility: ServerVisibility::Public,
+                    discoverable: true,
+                    created_at,
+                    updated_at: created_at,
+                },
+                user_ref: ana.clone(),
+                role: ServerRole::Admin,
+                joined_at,
+                updated_at: joined_at,
+                synced_at: None,
+            };
             let mut conn = pool.acquire().await.unwrap();
-            accepts_remote(&mut conn, &ana, server_ref).await.unwrap()
+            accepts_remote(&mut conn, &membership).await.unwrap()
         };
+        let accepts =
+            async |server_ref| accepts_joined(server_ref, created_at).await;
         assert!(!accepts(&server_ref).await);
 
         // Asking lets them into that server, once.
@@ -1199,9 +1246,12 @@ mod tests {
         assert!(accepts(&server_ref).await);
         assert!(!accepts(&server_ref).await);
 
-        // Creating a server lets them into one that the host names.
+        // Creating a server lets them into one that the host names, but not
+        // into one that existed before they were in it.
         insert_pending_join(&pool, &ana, &peer, None).await.unwrap();
         insert_pending_join(&pool, &ana, &peer, None).await.unwrap();
+        let later = created_at + time::Duration::MICROSECOND;
+        assert!(!accepts_joined(&server_ref, later).await);
         assert!(accepts(&server_ref).await);
         assert!(accepts(&other_ref).await);
         assert!(!accepts(&other_ref).await);

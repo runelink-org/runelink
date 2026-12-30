@@ -21,6 +21,7 @@ use crate::{
         OidcDiscoveryDocument, SignupRequest, TokenResponse,
     },
     ban::{ServerBan, ServerBanTarget},
+    cached_state::{CachedState, CachedUser},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
         ServerChannelRef, TextChannelId, TextChannelOwner, TextChannelRef,
@@ -1633,11 +1634,20 @@ pub enum FederationWsUpdate {
     },
     /// Like `ServerMembersListed`, for the sending host's DM channels.
     DmMembersListed(HashMap<DmChannelId, HashSet<String>>),
-    /// The names of the receiving host's users that the sending host has
-    /// records of, and when their accounts were created. It is sent on every
-    /// connection, so that the receiving host can say which it has deleted
-    /// without the sending host hearing.
-    RemoteUsersListed(HashMap<String, Timestamp>),
+    /// The receiving host's users that the sending host has records of, or some
+    /// of them if there are many. It is sent along with `CachedStateListed`, so
+    /// that the receiving host says which it has changed or deleted without
+    /// the sending host hearing.
+    CachedUsersListed(Vec<CachedUser>),
+    /// The versions of what the sending host has cached of the receiving
+    /// host's state. It is sent on every connection, and regularly on those
+    /// that stay open, so that the receiving host sends the updates for what
+    /// is newer or missing, which the sending host missed or failed to apply.
+    CachedStateListed(CachedState),
+    /// When the latest messages in the text channels of the sending host's DM
+    /// channels were created, for those later than what a
+    /// `CachedStateListed` gave.
+    LatestDmMessagesListed(HashMap<TextChannelId, Timestamp>),
     /// A user of the sending host was changed.
     RemoteUserUpserted(User),
     /// An account of the sending host was deleted.
@@ -1714,19 +1724,23 @@ impl FederationWsUpdate {
             Self::ReadPositionsSeeded { .. }
             | Self::ServerMembersListed(_)
             | Self::DmMembersListed(_)
-            | Self::RemoteUsersListed(_)
+            | Self::CachedUsersListed(_)
+            | Self::CachedStateListed(_)
+            | Self::LatestDmMessagesListed(_)
             | Self::PresenceStatusesRelayed(_) => return None,
         })
     }
 
     pub fn capability(&self) -> Capability {
         match self {
-            Self::RemoteUsersListed(_)
+            Self::CachedUsersListed(_)
             | Self::RemoteUserUpserted(_)
             | Self::RemoteUserDeleted(_) => Capability::UsersEvents,
             Self::MembershipUpserted(_)
             | Self::MembershipDeleted { .. }
-            | Self::ServerMembersListed(_) => Capability::MembershipsEvents,
+            | Self::ServerMembersListed(_)
+            | Self::CachedStateListed(_)
+            | Self::LatestDmMessagesListed(_) => Capability::MembershipsEvents,
             Self::ServerUpserted(_) | Self::ServerDeleted { .. } => {
                 Capability::ServersEvents
             }

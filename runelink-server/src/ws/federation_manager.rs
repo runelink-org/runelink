@@ -48,7 +48,10 @@ use super::{
     },
 };
 use crate::{
-    capabilities::federation_websocket, error::ApiResult, ids::ConnId, queries,
+    capabilities::federation_websocket,
+    error::{ApiError, ApiResult},
+    ids::ConnId,
+    ops, queries,
     state::AppState,
 };
 
@@ -183,9 +186,10 @@ impl FederationWsManager {
 
     /// Adds an authenticated connection with a host, and sends the host its
     /// users that this host knows, with the servers and DM channels they are
-    /// in, and then the messages waiting for a connection to it. If this errs,
-    /// the socket must be closed. Without the lists of members, the host could
-    /// pass on updates to users who were removed.
+    /// in, then the versions of what this host has cached from it, and then the
+    /// messages waiting for a connection to it. If this errs, the socket must
+    /// be closed. Without the lists of members, the host could pass on updates
+    /// to users who were removed.
     pub async fn add_connection(
         &self,
         host: Host,
@@ -196,6 +200,10 @@ impl FederationWsManager {
         let mut db = match self.state.get() {
             Some(state) => Some(state.db_pool.acquire().await?),
             None => None,
+        };
+        let cached = match &mut db {
+            Some(db) => ops::federation::list_cached(db, &host).await?,
+            None => Vec::new(),
         };
         let mut messages = Vec::new();
         let mut waiting = self.waiting.lock().await;
@@ -208,13 +216,11 @@ impl FederationWsManager {
             let dm_members =
                 queries::dm_channels::get_local_members_from(&mut **db, &host)
                     .await?;
-            let users =
-                queries::users::get_accounts_from(&mut **db, &host).await?;
-            for update in [
+            let members = [
                 FederationWsUpdate::ServerMembersListed(server_members),
                 FederationWsUpdate::DmMembersListed(dm_members),
-                FederationWsUpdate::RemoteUsersListed(users),
-            ] {
+            ];
+            for update in members.into_iter().chain(cached) {
                 messages.push(FederationWsEnvelope::Update {
                     event_id: EventId::new(),
                     update,
@@ -435,6 +441,35 @@ impl FederationWsManager {
                 },
             )
             .await;
+    }
+
+    /// Sends `host` the update that `read` reads from the database, unless what
+    /// it is about is gone, on a connection it already has. It is read once no
+    /// other message can be queued before it, so that the updates for any
+    /// later changes, such as a member's removal, are sent after it. `read`
+    /// must not wait for a database connection meanwhile. Returns `false`
+    /// without sending it if `host` has no connection.
+    pub async fn send_current(
+        &self,
+        host: &Host,
+        read: impl Future<Output = ApiResult<FederationWsUpdate>>,
+    ) -> ApiResult<bool> {
+        let waiting = self.waiting.lock().await;
+        // The connection that they wait for lists everything again.
+        if waiting.contains_key(host) {
+            return Ok(false);
+        }
+        let update = match read.await {
+            Ok(update) => update,
+            Err(ApiError::NotFound) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        let envelope = FederationWsEnvelope::Update {
+            event_id: EventId::new(),
+            update,
+        };
+        let sent = self.pool.send_to_host(host, envelope).await;
+        Ok(sent != HostSend::NotConnected)
     }
 
     /// Sends an update to the given hosts without waiting on the network. A

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT id AS \"id!: DmChannelId\"\n        FROM dm_channels\n        JOIN jsonb_to_recordset($2) AS cached(\n            id UUID, updated_at TIMESTAMPTZ\n        ) USING (id)\n        WHERE dm_channels.updated_at > cached.updated_at AND EXISTS (\n            SELECT FROM dm_channel_members\n            WHERE dm_channel_id = dm_channels.id AND user_host = $1\n        )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!: DmChannelId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "dm_channels",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5b551acc3557694a3ebab21cccc71bbdd74d8184f696b0a59e60776e842117ff"
+}

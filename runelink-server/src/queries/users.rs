@@ -1,8 +1,6 @@
-use std::collections::HashMap;
-
 use runelink_types::{
     Host, NewUser, User, UserRef, UserRole,
-    invite::Timestamp,
+    cached_state::CachedUser,
     user::{UserAccount, UserProfile, UserUpdate},
 };
 use sqlx::{PgConnection, PgExecutor, types::Json};
@@ -340,46 +338,24 @@ pub async fn get_by_ref(
     Ok(user)
 }
 
-/// The names of `host`'s users that this host has records of, and when their
-/// accounts were created.
-pub async fn get_accounts_from(
-    executor: impl PgExecutor<'_>,
-    host: &Host,
-) -> ApiResult<HashMap<String, Timestamp>> {
-    let rows = sqlx::query!(
-        "SELECT name, created_at FROM users WHERE host = $1",
-        host.as_str(),
-    )
-    .fetch_all(executor)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.name, Timestamp(row.created_at)))
-        .collect())
-}
-
 /// The accounts of `host`'s users, out of the given ones, that are recorded as
 /// deleted.
 pub async fn get_deleted(
     executor: impl PgExecutor<'_>,
     host: &Host,
-    accounts: HashMap<String, Timestamp>,
+    accounts: &[CachedUser],
 ) -> ApiResult<Vec<UserAccount>> {
-    let (names, dates): (Vec<_>, Vec<_>) = accounts
-        .into_iter()
-        .map(|(name, Timestamp(created_at))| (name, created_at))
-        .unzip();
     let rows = sqlx::query!(
         r#"
-        SELECT name, created_at
+        SELECT DISTINCT name AS "name!", created_at AS "created_at!"
         FROM deleted_users
-        JOIN UNNEST($2::TEXT[], $3::TIMESTAMPTZ[]) AS listed(name, created_at)
-            USING (name, created_at)
-        WHERE host = $1;
+        JOIN jsonb_to_recordset($2) AS listed(
+            name TEXT, created_at TIMESTAMPTZ
+        ) USING (name, created_at)
+        WHERE host = $1
         "#,
         host.as_str(),
-        &names,
-        &dates,
+        Json(accounts) as _,
     )
     .fetch_all(executor)
     .await?;

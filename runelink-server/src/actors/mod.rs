@@ -1468,6 +1468,7 @@ mod tests {
 
     use futures_util::future::join_all;
     use runelink_types::{
+        cached_state::CachedUser,
         capability::{Capability, NegotiatedCapabilities, preferred_version},
         channel::{NewServerChannel, ServerChannelContent, ServerChannelKind},
         invite::{
@@ -3081,15 +3082,14 @@ mod tests {
                 .into();
         let deleted = async |created_at| {
             // The second one is only missing, as from a replaced database.
-            let accounts = [&user_ref.name, "missing"]
-                .map(|name| (name.into(), Timestamp(created_at)));
-            queries::users::get_deleted(
-                &*f.pool,
-                &user_ref.host,
-                accounts.into(),
-            )
-            .await
-            .unwrap()
+            let accounts = [&user_ref.name, "missing"].map(|name| CachedUser {
+                name: name.into(),
+                created_at,
+                updated_at: created_at,
+            });
+            queries::users::get_deleted(&*f.pool, &user_ref.host, &accounts)
+                .await
+                .unwrap()
         };
         let created_at = account.created_at;
         assert_eq!(deleted(created_at).await, []);

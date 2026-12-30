@@ -10,8 +10,8 @@ use runelink_types::{
     ClientWsRequest, ClientWsUpdate, Host, Message, MessagePageQuery,
     MessageUpdate, NewAsset, NewMessage, NewServer, NewServerChannel,
     NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
-    ServerRef, ServerVisibility, SignupRequest, TextChannelRef,
-    UserAssetLimits, UserAssetLimitsUpdate, UserRef,
+    ServerMembership, ServerRef, ServerVisibility, SignupRequest,
+    TextChannelRef, UserAssetLimits, UserAssetLimitsUpdate, UserRef,
     server::{JoinedServer, ServerMove},
     thread::{NewServerThread, ServerThread},
 };
@@ -174,16 +174,20 @@ impl TestUser {
         )
     }
 
-    /// The servers the user is in, in order.
-    pub async fn servers(&self) -> Vec<ServerRef> {
-        let memberships = request!(
+    pub async fn server_memberships(&self) -> Vec<ServerMembership> {
+        request!(
             self,
             ClientWsRequest::MembershipsGetByUser {
                 user_ref: self.user_ref.clone(),
             },
             ClientWsReply::MembershipsGetByUser(memberships) => memberships
-        );
-        memberships
+        )
+    }
+
+    /// The servers the user is in, in order.
+    pub async fn servers(&self) -> Vec<ServerRef> {
+        self.server_memberships()
+            .await
             .into_iter()
             .map(|membership| membership.server.to_ref())
             .collect()
@@ -200,9 +204,14 @@ impl TestUser {
     /// Whether the user has been told that a server was deleted, going by the
     /// updates received so far.
     pub fn heard_server_deleted(&mut self) -> bool {
-        iter::from_fn(|| self.updates.try_recv().ok()).any(|update| {
+        self.updates().iter().any(|update| {
             matches!(update, ClientWsUpdate::ServerDeleted { .. })
         })
+    }
+
+    /// Takes the updates received so far.
+    pub fn updates(&mut self) -> Vec<ClientWsUpdate> {
+        iter::from_fn(|| self.updates.try_recv().ok()).collect()
     }
 
     /// Waits until a server is deleted.

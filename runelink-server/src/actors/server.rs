@@ -40,7 +40,7 @@ use crate::{
     auth::Authorization,
     channel_tree, db,
     error::{ApiError, ApiResult},
-    queries,
+    queries::{self, memberships::get_full_membership},
 };
 
 /// Long enough that codes can't be guessed.
@@ -353,8 +353,13 @@ async fn apply(
                     (*role).into(),
                 )
                 .await?;
-                let membership =
-                    get_membership(ctx, conn, server_id, &user_ref).await?;
+                let membership = get_full_membership(
+                    conn,
+                    &ctx.config,
+                    server_id,
+                    &user_ref,
+                )
+                .await?;
                 return Ok(Outcome::unchanged(ServerOutput::Membership(
                     Box::new(membership.clone()),
                 ))
@@ -923,7 +928,8 @@ async fn create(
         ServerRole::Admin,
     )
     .await?;
-    let membership = get_membership(ctx, conn, server_id, &creator).await?;
+    let membership =
+        get_full_membership(conn, &ctx.config, server_id, &creator).await?;
     // The creator hears about the server before their membership.
     let mut updates = vec![
         server_upserted(server.clone()),
@@ -1038,35 +1044,14 @@ async fn membership_outcome(
     server_id: ServerId,
     user_ref: &UserRef,
 ) -> ApiResult<Outcome<ServerOutput>> {
-    let membership = get_membership(ctx, conn, server_id, user_ref).await?;
+    let membership =
+        get_full_membership(conn, &ctx.config, server_id, user_ref).await?;
     let change = Change::AddMember(user_ref.clone(), membership.role.into());
     Ok(Outcome::new(
         ServerOutput::Membership(Box::new(membership.clone())),
         membership_upserted(membership),
     )
     .with_change(change))
-}
-
-async fn get_membership(
-    ctx: &ActorCtx,
-    conn: &mut PgConnection,
-    server_id: ServerId,
-    user_ref: &UserRef,
-) -> ApiResult<FullServerMembership> {
-    let member = queries::memberships::get_local_member_by_user_and_server(
-        &mut *conn,
-        server_id,
-        user_ref.clone(),
-    )
-    .await?;
-    let membership = queries::memberships::get_local_by_user_and_server(
-        &mut *conn,
-        &ctx.config,
-        server_id,
-        user_ref.clone(),
-    )
-    .await?;
-    Ok(membership.as_full(member.user, member.profile))
 }
 
 fn server_upserted(server: Server) -> Update {

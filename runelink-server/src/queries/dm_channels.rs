@@ -5,7 +5,7 @@ use runelink_types::{
     dm_channel::{
         DmChannel, DmChannelContent, DmChannelId, DmChannelKind,
         DmChannelMember, DmChannelMembership, DmChannelRef, DmChannelRole,
-        DmChannelUpdate,
+        DmChannelUpdate, FullDmChannelMembership,
     },
     host::Host,
     user::{User, UserRef},
@@ -15,6 +15,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
+    config::HostConfig,
     db::DbPool,
     error::{ApiError, ApiResult},
 };
@@ -293,6 +294,26 @@ pub async fn get_member(
     .fetch_one(executor)
     .await?
     .try_into()
+}
+
+/// A membership in a local DM channel, with the user.
+pub async fn get_full_membership(
+    conn: &mut PgConnection,
+    config: &HostConfig,
+    dm_channel_id: DmChannelId,
+    user_ref: &UserRef,
+) -> ApiResult<FullDmChannelMembership> {
+    let member = get_member(&mut *conn, dm_channel_id, user_ref).await?;
+    let dm_channel =
+        get_by_id(conn, config.public_host(), dm_channel_id).await?;
+    Ok(FullDmChannelMembership {
+        dm_channel,
+        user: member.user,
+        role: member.role,
+        joined_at: member.joined_at,
+        updated_at: member.updated_at,
+        synced_at: None,
+    })
 }
 
 pub async fn get_members(

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT d.text_channel_id AS \"text_channel_id!: TextChannelId\",\n            latest.created_at AS \"created_at!\"\n        FROM dm_channels d\n        CROSS JOIN LATERAL (\n            SELECT created_at\n            FROM messages\n            WHERE text_channel_id = d.text_channel_id\n            ORDER BY created_at DESC, id DESC\n            LIMIT 1\n        ) latest\n        LEFT JOIN jsonb_to_recordset($2) AS cached(\n            id UUID, latest_message_created_at TIMESTAMPTZ\n        ) USING (id)\n        WHERE EXISTS (\n                SELECT FROM dm_channel_members\n                WHERE dm_channel_id = d.id AND user_host = $1\n            )\n            AND (cached.latest_message_created_at IS NULL\n                OR latest.created_at > cached.latest_message_created_at)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text_channel_id!: TextChannelId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "dm_channels",
+            "name": "text_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c4f3914c73ee26e84bb15974dc3475df2bdd16d64514c188a534b2f9da2c64ff"
+}

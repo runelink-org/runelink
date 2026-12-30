@@ -134,7 +134,7 @@ pub async fn update_remote(pool: &DbPool, server: &Server) -> ApiResult<bool> {
     Ok(result.rows_affected() > 0)
 }
 
-/// The hosts whose users or servers this host has records of.
+/// The hosts whose users, servers, or DM channels this host has records of.
 pub async fn get_cached_hosts(
     executor: impl PgExecutor<'_>,
     config: &HostConfig,
@@ -144,6 +144,8 @@ pub async fn get_cached_hosts(
         SELECT host AS "host!: Host" FROM users WHERE host <> $1
         UNION
         SELECT host FROM cached_remote_servers
+        UNION
+        SELECT host FROM cached_remote_dm_channels
         "#,
         config.public_host().as_str(),
     )

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT m.dm_channel_id AS \"dm_channel_id!: DmChannelId\",\n            m.user_name AS \"user_name!\"\n        FROM dm_channel_members m\n        LEFT JOIN jsonb_to_recordset($2) AS cached(\n            owner_id UUID, name TEXT, updated_at TIMESTAMPTZ\n        ) ON cached.owner_id = m.dm_channel_id AND cached.name = m.user_name\n        WHERE m.user_host = $1\n            AND (cached.name IS NULL OR m.updated_at > cached.updated_at)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dm_channel_id!: DmChannelId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "dm_channel_members",
+            "name": "dm_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "dm_channel_members",
+            "name": "user_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "6625fe6922ca250fd7596dc532f3b0b5dc03dac1ffb9acbb0c9b428982541af2"
+}
