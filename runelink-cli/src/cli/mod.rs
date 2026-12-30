@@ -6,6 +6,7 @@ use reqwest::Client;
 
 use crate::{
     error::CliError,
+    output,
     storage::AppConfig,
     storage_auth::AuthCache,
     util::{ShowIds, parse_host_input, parse_optional_user_ref_input},
@@ -222,12 +223,16 @@ pub async fn handle_cli(
         Commands::Completions(args) => {
             let mut cmd = Cli::command();
             let cmd_name = cmd.get_name().to_string();
+            // Generating straight to stdout panics when a write fails
+            let mut script = Vec::new();
             clap_complete::generate(
                 args.shell,
                 &mut cmd,
                 cmd_name,
-                &mut std::io::stdout(),
+                &mut script,
             );
+            let script = String::from_utf8_lossy(&script);
+            output::write(format_args!("{script}"))?;
         }
     }
     Ok(())

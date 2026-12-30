@@ -4,12 +4,12 @@ use runelink_types::{
     API_TOKEN_PREFIX, Host, LinkedAccountLogin, TokenResponse, UserRef,
 };
 use serde::Serialize;
-use std::io::{ErrorKind, Write};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::cli::input::{can_prompt, read_password};
 use crate::error::CliError;
+use crate::output;
 use crate::storage::{AccountConfig, AppConfig, TryGetHost, resolve_api_url};
 use crate::storage_auth::{AccountAuth, AuthCache};
 use crate::util::{ShowIds, UserNames, parse_optional_host_input};
@@ -61,12 +61,7 @@ impl<'a> CliContext<'a> {
     ) -> Result<(), CliError> {
         if self.json {
             let json = serde_json::to_string_pretty(value)?;
-            // A reader such as `head` may close the pipe early
-            if let Err(e) = writeln!(std::io::stdout().lock(), "{json}")
-                && e.kind() != ErrorKind::BrokenPipe
-            {
-                return Err(e.into());
-            }
+            output::write(format_args!("{json}\n"))?;
         } else {
             human();
         }
