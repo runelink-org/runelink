@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM profiles\n        WHERE server_id = $1 AND user_name = $2 AND user_host = $3\n            AND display_name IS NULL AND bio IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a9d8e834a0f37b396164ba43aadafad90ecf02e5c3008ab8bc33914a22eec063"
+}

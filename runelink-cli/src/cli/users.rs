@@ -9,6 +9,7 @@ use crate::{
     error::CliError,
     util::{
         format_timestamp, parse_optional_user_ref_input, parse_user_ref_arg,
+        text_patch,
     },
 };
 
@@ -100,11 +101,6 @@ pub struct UserListArgs {
     /// The ID of the server
     #[clap(long)]
     pub server_id: Option<ServerId>,
-}
-
-/// An edit of text that a flag of its own clears.
-fn text_patch(text: &Option<String>, clear: bool) -> Option<Option<String>> {
-    (clear || text.is_some()).then(|| text.clone())
 }
 
 pub async fn handle_user_commands(
@@ -281,7 +277,7 @@ pub async fn handle_user_commands(
                     println!("Updated: {}", format_timestamp(user.updated_at));
                 }
                 if let Some(bio) = &profile.bio {
-                    println!("Bio:\n{bio}");
+                    println!("Bio: \"\"\"\n{bio}\n\"\"\"");
                 }
             })?;
         }

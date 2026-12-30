@@ -10,8 +10,8 @@ use runelink_types::capability::{
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
         NEGOTIATION_VERSION, assets, auth, channels, dm_channels,
-        dm_memberships, logins, memberships, messages, read_positions,
-        server_bans, server_invites, servers, threads, users,
+        dm_memberships, logins, memberships, messages, profiles,
+        read_positions, server_bans, server_invites, servers, threads, users,
     },
 };
 use runelink_types::host::Host;
@@ -150,7 +150,11 @@ fn required_capability(
         }
         (&Method::POST, "/servers/{host}/{id}/users")
         | (&Method::PATCH, "/servers/{host}/{id}/users/{user_host}/{name}")
-        | (&Method::DELETE, "/servers/{host}/{id}/users/{user_host}/{name}") => {
+        | (&Method::DELETE, "/servers/{host}/{id}/users/{user_host}/{name}")
+        | (
+            &Method::PATCH,
+            "/servers/{host}/{id}/users/{user_host}/{name}/profile",
+        ) => {
             required(Capability::MembershipsWrite, memberships::WRITE_VERSIONS)
         }
         (&Method::POST, "/dm_channels") => {
@@ -244,6 +248,14 @@ fn required_capability(
         }
         (&Method::DELETE, "/messages/{host}/{id}") => {
             required(Capability::MessagesDelete, messages::DELETE_VERSIONS)
+        }
+        (&Method::GET, "/profiles/{host}/{id}") => {
+            required(Capability::ProfilesRead, profiles::READ_VERSIONS)
+        }
+        (&Method::POST, "/servers/{host}/{id}/profiles")
+        | (&Method::POST, "/dm_channels/{host}/{id}/profiles")
+        | (&Method::PATCH, "/profiles/{host}/{id}") => {
+            required(Capability::ProfilesWrite, profiles::WRITE_VERSIONS)
         }
         (&Method::POST, "/text_channels/{host}/{id}/assets")
         | (&Method::POST, "/assets/{host}/{id}/complete")

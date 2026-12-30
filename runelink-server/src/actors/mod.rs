@@ -54,6 +54,7 @@ use runelink_types::{
     host::Host,
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     message::{Message, MessageId, MessageUpdate, NewMessage},
+    profile::{FullProfile, OwnedProfile, Profile, ProfileId, ProfileUpdate},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
         ServerMembershipUpdate, ServerMove, ServerRef, ServerUpdate,
@@ -136,6 +137,49 @@ fn message_upserted(owner: TextChannelOwner, message: Message) -> Update {
         client: ClientWsUpdate::MessageUpserted(message.clone()),
         federation: FederationWsUpdate::MessageUpserted { owner, message },
     }
+}
+
+/// A message profile was changed. Its messages stay as they are.
+fn profile_upserted(
+    host: &Host,
+    owner: TextChannelOwner,
+    profile: Profile,
+) -> Update {
+    let profile = OwnedProfile {
+        host: host.clone(),
+        owner,
+        profile,
+    };
+    Update {
+        client: ClientWsUpdate::ProfileUpserted(profile.clone()),
+        federation: FederationWsUpdate::ProfileUpserted(profile),
+    }
+}
+
+/// Check that an author can send a message with what it shows in place of
+/// them and its time, which only admins choose.
+async fn check_displayed(
+    conn: &mut PgConnection,
+    owner: TextChannelOwner,
+    state: &OwnerState,
+    message: &NewMessage,
+) -> ApiResult<()> {
+    if message.profile_id.is_none() && message.displayed_created_at.is_none() {
+        return Ok(());
+    }
+    if state.members.get(&message.author) != Some(&Role::Admin) {
+        return Err(ApiError::AuthError(
+            "Only admins can choose the profile or time that a message shows"
+                .into(),
+        ));
+    }
+    if let Some(profile_id) = message.profile_id
+        && !queries::profiles::is_message_profile(conn, owner, profile_id)
+            .await?
+    {
+        return Err(ApiError::BadRequest("Message profile not found".into()));
+    }
+    Ok(())
 }
 
 fn thread_upserted(thread: ServerThread) -> Update {
@@ -850,6 +894,46 @@ impl Actors {
         }
     }
 
+    pub async fn update_member_profile(
+        &self,
+        server_id: ServerId,
+        user_ref: UserRef,
+        update: ProfileUpdate,
+        auth: Authorization,
+    ) -> ApiResult<FullServerMembership> {
+        let op = ServerOp::UpdateMemberProfile { user_ref, update };
+        match self.server_op(server_id, op, auth).await? {
+            ServerOutput::Membership(membership) => Ok(*membership),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Change a message profile of a server or DM channel.
+    pub async fn update_profile(
+        &self,
+        owner: TextChannelOwner,
+        profile_id: ProfileId,
+        update: ProfileUpdate,
+        auth: Authorization,
+    ) -> ApiResult<FullProfile> {
+        match owner {
+            TextChannelOwner::Server(server_id) => {
+                let op = ServerOp::UpdateProfile { profile_id, update };
+                match self.server_op(server_id, op, auth).await? {
+                    ServerOutput::Profile(profile) => Ok(profile),
+                    output => Err(unexpected(output)),
+                }
+            }
+            TextChannelOwner::DmChannel(dm_channel_id) => {
+                let op = DmChannelOp::UpdateProfile { profile_id, update };
+                match self.dm_channel_op(dm_channel_id, op, auth).await? {
+                    DmChannelOutput::Profile(profile) => Ok(profile),
+                    output => Err(unexpected(output)),
+                }
+            }
+        }
+    }
+
     pub async fn delete_membership(
         &self,
         server_id: ServerId,
@@ -1532,6 +1616,8 @@ mod tests {
                 metadata: None,
                 attachments: Vec::new(),
                 idempotency_key: None,
+                profile_id: None,
+                displayed_created_at: None,
             }
         }
 
@@ -1940,6 +2026,8 @@ mod tests {
             metadata: None,
             attachments: Vec::new(),
             idempotency_key: Some(key),
+            profile_id: None,
+            displayed_created_at: None,
         };
         let sent = f
             .actors

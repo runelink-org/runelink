@@ -2,6 +2,7 @@ use log::info;
 use reqwest::Client;
 use runelink_types::{
     capability::Capability,
+    profile::ProfileUpdate,
     server::{
         FullServerMembership, NewServerMembership, ServerMembership,
         ServerMembershipUpdate, ServerRef,
@@ -118,6 +119,32 @@ pub async fn update(
         &url,
         access_token,
         membership_update,
+        Capability::MembershipsWrite,
+    )
+    .await
+}
+
+/// Change the user's own server profile.
+pub async fn update_profile(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    server_ref: &ServerRef,
+    user_ref: &UserRef,
+    profile_update: &ProfileUpdate,
+) -> Result<FullServerMembership> {
+    let url = format!(
+        "{api_url}/servers/{}/{}/users/{}/profile",
+        server_ref.host,
+        server_ref.id,
+        user_path(user_ref)
+    );
+    info!("updating server profile: {url}");
+    patch_json_authed(
+        client,
+        &url,
+        access_token,
+        profile_update,
         Capability::MembershipsWrite,
     )
     .await

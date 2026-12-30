@@ -238,11 +238,14 @@ pub async fn create(
         }
     };
     if body.is_none()
-        && (args.idempotency_key.is_some() || args.message_metadata.is_some())
+        && (args.idempotency_key.is_some()
+            || args.message_metadata.is_some()
+            || args.profile_id.is_some()
+            || args.displayed_time.is_some())
     {
         return Err(CliError::InvalidArgument(
-            "--idempotency-key and --message-metadata are for the first \
-             message, so they need a body."
+            "--idempotency-key, --message-metadata, --profile-id, and \
+             --displayed-time are for the first message, so they need a body."
                 .into(),
         ));
     }
@@ -270,6 +273,8 @@ pub async fn create(
             metadata: message_metadata,
             attachments: uploads.asset_ids.clone(),
             idempotency_key: args.idempotency_key,
+            profile_id: args.profile_id,
+            displayed_created_at: args.displayed_time,
         }),
     };
     let api_url = ctx.home_api_url().await?;
@@ -338,6 +343,8 @@ async fn create_post(
             metadata: message_metadata,
             attachments: uploads.asset_ids.clone(),
             idempotency_key: args.idempotency_key,
+            profile_id: args.profile_id,
+            displayed_created_at: args.displayed_time,
         }),
         title: Some(title),
         metadata,

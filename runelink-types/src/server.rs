@@ -5,6 +5,7 @@ use time::OffsetDateTime;
 use crate::{
     channel::ServerChannel,
     host::Host,
+    profile::Profile,
     user::{User, UserRef},
 };
 
@@ -116,6 +117,9 @@ pub struct ServerMembership {
 pub struct FullServerMembership {
     pub server: Server,
     pub user: User,
+    /// Their server profile, if they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
     pub role: ServerRole,
     #[serde(with = "time::serde::rfc3339")]
     pub joined_at: OffsetDateTime,
@@ -128,6 +132,9 @@ pub struct FullServerMembership {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerMember {
     pub user: User,
+    /// Their server profile, if they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
     pub role: ServerRole,
     #[serde(with = "time::serde::rfc3339")]
     pub joined_at: OffsetDateTime,
@@ -220,6 +227,7 @@ impl From<FullServerMembership> for ServerMember {
     fn from(full_membership: FullServerMembership) -> Self {
         ServerMember {
             user: full_membership.user,
+            profile: full_membership.profile,
             role: full_membership.role,
             joined_at: full_membership.joined_at,
             updated_at: full_membership.updated_at,
@@ -228,10 +236,15 @@ impl From<FullServerMembership> for ServerMember {
 }
 
 impl ServerMembership {
-    pub fn as_full(self, user: User) -> FullServerMembership {
+    pub fn as_full(
+        self,
+        user: User,
+        profile: Option<Profile>,
+    ) -> FullServerMembership {
         FullServerMembership {
             server: self.server,
             user,
+            profile,
             role: self.role,
             joined_at: self.joined_at,
             updated_at: self.updated_at,

@@ -274,6 +274,16 @@ pub(super) fn owner(
     }
 }
 
+/// An owner's ID in the column for its kind, the reverse of [`owner`].
+pub(super) fn owner_ids(
+    owner: TextChannelOwner,
+) -> (Option<Uuid>, Option<Uuid>) {
+    match owner {
+        TextChannelOwner::Server(id) => (Some(id.as_uuid()), None),
+        TextChannelOwner::DmChannel(id) => (None, Some(id.as_uuid())),
+    }
+}
+
 /// The servers and DM channels that own the given text channels, leaving out
 /// text channels that don't exist.
 pub async fn get_owners_by_text_channels(

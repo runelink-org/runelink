@@ -278,7 +278,7 @@ pub async fn get_member(
         MemberRow,
         r#"
         SELECT
-            to_jsonb(u) AS "user: Json<User>",
+            to_jsonb(u) - 'bio' AS "user: Json<User>",
             m.role AS "role: DmChannelRole",
             m.created_at,
             m.updated_at
@@ -303,7 +303,7 @@ pub async fn get_members(
         MemberRow,
         r#"
         SELECT
-            to_jsonb(u) AS "user: Json<User>",
+            to_jsonb(u) - 'bio' AS "user: Json<User>",
             m.role AS "role: DmChannelRole",
             m.created_at,
             m.updated_at

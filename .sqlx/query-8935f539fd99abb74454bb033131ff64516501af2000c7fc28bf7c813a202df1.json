@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT to_jsonb(u) AS \"profile!: Json<UserProfile>\"\n        FROM users u\n        WHERE name = $1 AND host = $2;\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile!: Json<UserProfile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8935f539fd99abb74454bb033131ff64516501af2000c7fc28bf7c813a202df1"
+}

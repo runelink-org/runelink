@@ -4,6 +4,7 @@ use runelink_types::{
     channel::{ServerChannelId, TextChannelId},
     host::Host,
     message::{MessageId, MessageReplyPreview, NewMessage},
+    profile::Profile,
     read_position::{MessagePosition, ReadPosition},
     server::ServerId,
     thread::{
@@ -35,6 +36,7 @@ struct ThreadRow {
     updated_at: OffsetDateTime,
     creator: Option<Json<User>>,
     starter_author: Option<Json<User>>,
+    starter_profile: Option<Json<Profile>>,
     starter_body: Option<String>,
     starter_deleted_at: Option<OffsetDateTime>,
     message_count: i64,
@@ -49,6 +51,7 @@ impl ThreadRow {
             (None, None) => None,
             (body, deleted_at) => Some(MessageReplyPreview {
                 author: self.starter_author.map(|json_user| json_user.0),
+                profile: self.starter_profile.map(|profile| profile.0),
                 content: content(body, deleted_at)?,
             }),
         };
@@ -109,8 +112,9 @@ macro_rules! query_threads {
                 t.archived_at,
                 t.created_at AS "created_at!",
                 t.updated_at AS "updated_at!",
-                to_jsonb(c) AS "creator: Json<User>",
-                to_jsonb(sa) AS "starter_author: Json<User>",
+                to_jsonb(c) - 'bio' AS "creator: Json<User>",
+                to_jsonb(sa) - 'bio' AS "starter_author: Json<User>",
+                to_jsonb(sp) - 'bio' AS "starter_profile: Json<Profile>",
                 s.created_at AS "starter_created_at?",
                 s.body AS "starter_body?",
                 s.deleted_at AS "starter_deleted_at?",
@@ -128,6 +132,7 @@ macro_rules! query_threads {
             LEFT JOIN messages s ON s.id = t.starter_message_id
             LEFT JOIN users sa
                 ON sa.name = s.author_name AND sa.host = s.author_host
+            LEFT JOIN profiles sp ON sp.id = s.profile_id
             LEFT JOIN LATERAL (
                 SELECT id, created_at
                 FROM messages
@@ -340,6 +345,21 @@ pub async fn list_page(
                 ELSE COALESCE(latest.created_at, t.created_at)
             END AS time, t.id IN (SELECT UNNEST($13::UUID[])) AS is_unread
         ) sort
+        LEFT JOIN profiles cp
+            ON cp.server_id = t.server_id
+                AND cp.user_name = t.creator_name
+                AND cp.user_host = t.creator_host
+        CROSS JOIN LATERAL (
+            -- A thread can start from someone else's message
+            SELECT COALESCE(
+                CASE WHEN (s.author_name, s.author_host)
+                    IS NOT DISTINCT FROM (t.creator_name, t.creator_host)
+                    THEN sp.display_name
+                END,
+                cp.display_name,
+                c.display_name
+            ) AS name
+        ) shown
         WHERE t.parent_channel_id = $1
             AND ($4::BOOL IS NULL OR (t.archived_at IS NOT NULL) = $4)
             AND (
@@ -349,13 +369,13 @@ pub async fn list_page(
             AND (
                 $7::TEXT IS NULL
                 OR ($11 AND lower($7) IN (
-                    lower(c.display_name),
+                    lower(shown.name),
                     t.creator_name,
                     '@' || t.creator_host,
                     t.creator_name || '@' || t.creator_host
                 ))
                 OR (NOT $11 AND (
-                    strpos(lower(c.display_name), lower($7)) > 0
+                    strpos(lower(shown.name), lower($7)) > 0
                     OR strpos(
                         CASE WHEN strpos($7, '@') > 0
                             THEN t.creator_name || '@' || t.creator_host
@@ -857,6 +877,8 @@ mod tests {
             metadata: None,
             attachments: Vec::new(),
             idempotency_key: Some(key),
+            profile_id: None,
+            displayed_created_at: None,
         };
         assert_eq!(
             find_retried(&pool, parent.into(), starter.into(), &retry)
@@ -1171,7 +1193,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let bo = format!("Threads-Page-Bo@{other_host}");
+        let bo_text = format!("Threads-Page-Bo@{other_host}");
         let wrong_host = format!("threads-page-bo@{host}");
         for (creator, matches, matches_exactly) in [
             ("Page-Bo", true, false),
@@ -1180,7 +1202,7 @@ mod tests {
             ("bo the Élan", true, true),
             ("bo%", false, false),
             ("bo@peer", true, false),
-            (&bo, true, true),
+            (&bo_text, true, true),
             (&wrong_host, false, false),
             ("@peer", true, false),
             ("@peer.example", true, true),
@@ -1201,6 +1223,78 @@ mod tests {
                     "{creator}, exact: {creator_exact}"
                 );
             }
+        }
+        // So do the names that profiles show, along with the username: bo's in
+        // the server, and the one that the message that starts c links to.
+        sqlx::query("INSERT INTO server_users (server_id, user_name, user_host, role) VALUES ($1, $2, $3, 'member')")
+            .bind(server)
+            .bind(&bo.name)
+            .bind(bo.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO profiles (server_id, user_name, user_host, display_name) VALUES ($1, $2, $3, 'Captain')")
+            .bind(server)
+            .bind(&bo.name)
+            .bind(bo.host.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE users SET display_name = 'Ana Lima'
+            WHERE name = 'threads-page-ana'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let starter = message(&pool, threads[2].1.as_uuid(), &ana, false).await;
+        sqlx::query("WITH p AS (INSERT INTO profiles (server_id, display_name) VALUES ($1, 'Dana <dana@mail.example>') RETURNING id) UPDATE messages SET profile_id = p.id FROM p WHERE messages.id = $2")
+            .bind(server)
+            .bind(starter)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE server_threads SET starter_message_id = $1 WHERE id = $2",
+        )
+        .bind(starter)
+        .bind(threads[2].0.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (creator, expected) in [
+            ("captain", &["b"][..]),
+            ("élan", &[]),
+            ("page-bo", &["b"]),
+            ("dana@mail", &["c"]),
+            ("ana lima", &["a"]),
+            ("page-ana", &["c", "a"]),
+        ] {
+            let query = ServerThreadPageQuery {
+                creator: Some(creator.into()),
+                ..created.clone()
+            };
+            assert_eq!(titles(query, None).await, expected, "{creator}");
+        }
+        // The profile is no longer the creator's
+        sqlx::query(
+            "UPDATE messages SET author_name = $1, author_host = $2
+            WHERE id = $3",
+        )
+        .bind(&bo.name)
+        .bind(bo.host.as_str())
+        .bind(starter)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (creator, expected) in
+            [("dana@mail", &[][..]), ("ana lima", &["c", "a"])]
+        {
+            let query = ServerThreadPageQuery {
+                creator: Some(creator.into()),
+                ..created.clone()
+            };
+            assert_eq!(titles(query, None).await, expected, "{creator}");
         }
         sqlx::query("ROLLBACK").execute(&pool).await.unwrap();
     }

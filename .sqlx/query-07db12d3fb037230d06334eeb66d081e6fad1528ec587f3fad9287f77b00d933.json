@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT\n                    m.id AS \"id!\",\n                    m.text_channel_id AS \"text_channel_id!\",\n                    m.body,\n                    m.metadata,\n                    m.reply_to AS \"reply_to: MessageId\",\n                    m.deleted_at,\n                    m.created_at AS \"created_at!\",\n                    m.updated_at AS \"updated_at!\",\n                    m.edited_at,\n                    to_jsonb(a) AS \"author: Json<User>\",\n                    (\n                        SELECT jsonb_agg(to_jsonb(f) ORDER BY l.position)\n                        FROM jsonb_array_elements_text(m.attachments)\n                            WITH ORDINALITY AS l (id, position)\n                        -- As a join, it can scan every asset, since the\n                        -- planner expects 100 attachments\n                        CROSS JOIN LATERAL (\n                            SELECT id, name, content_type, size FROM assets\n                            WHERE id = l.id::uuid LIMIT 1\n                        ) f\n                    ) AS \"attachments: Json<Vec<Asset>>\",\n                    r.body AS \"reply_body?\",\n                    r.deleted_at AS \"reply_deleted_at?\",\n                    to_jsonb(ra) AS \"reply_author: Json<User>\",\n                    th.id AS \"thread_id?: ServerThreadId\"\n                FROM messages m\n                LEFT JOIN users a\n                    ON a.name = m.author_name AND a.host = m.author_host\n                LEFT JOIN messages r\n                    ON r.id = m.reply_to\n                    AND r.text_channel_id = m.text_channel_id\n                LEFT JOIN users ra\n                    ON ra.name = r.author_name AND ra.host = r.author_host\n                LEFT JOIN server_threads th ON th.starter_message_id = m.id\n                WHERE m.id = $1 AND m.text_channel_id = $2;",
+  "query": "\n                SELECT\n                    m.id AS \"id!\",\n                    m.text_channel_id AS \"text_channel_id!\",\n                    m.body,\n                    m.metadata,\n                    m.reply_to AS \"reply_to: MessageId\",\n                    m.deleted_at,\n                    m.created_at AS \"created_at!\",\n                    m.displayed_created_at,\n                    m.updated_at AS \"updated_at!\",\n                    m.edited_at,\n                    to_jsonb(a) - 'bio' AS \"author: Json<User>\",\n                    to_jsonb(p) - 'bio' AS \"profile: Json<Profile>\",\n                    (\n                        SELECT jsonb_agg(to_jsonb(f) ORDER BY l.position)\n                        FROM jsonb_array_elements_text(m.attachments)\n                            WITH ORDINALITY AS l (id, position)\n                        -- As a join, it can scan every asset, since the\n                        -- planner expects 100 attachments\n                        CROSS JOIN LATERAL (\n                            SELECT id, name, content_type, size FROM assets\n                            WHERE id = l.id::uuid LIMIT 1\n                        ) f\n                    ) AS \"attachments: Json<Vec<Asset>>\",\n                    r.body AS \"reply_body?\",\n                    r.deleted_at AS \"reply_deleted_at?\",\n                    to_jsonb(ra) - 'bio' AS \"reply_author: Json<User>\",\n                    to_jsonb(rp) - 'bio' AS \"reply_profile: Json<Profile>\",\n                    th.id AS \"thread_id?: ServerThreadId\"\n                FROM messages m\n                LEFT JOIN users a\n                    ON a.name = m.author_name AND a.host = m.author_host\n                LEFT JOIN profiles p ON p.id = m.profile_id\n                LEFT JOIN messages r\n                    ON r.id = m.reply_to\n                    AND r.text_channel_id = m.text_channel_id\n                LEFT JOIN users ra\n                    ON ra.name = r.author_name AND ra.host = r.author_host\n                LEFT JOIN profiles rp ON rp.id = r.profile_id\n                LEFT JOIN server_threads th ON th.starter_message_id = m.id\n                WHERE m.id = $1 AND m.text_channel_id = $2;",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,17 @@
       },
       {
         "ordinal": 7,
+        "name": "displayed_created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "displayed_created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "updated_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "edited_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,19 +114,25 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "author: Json<User>",
         "type_info": "Jsonb",
         "origin": "Expression"
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
+        "name": "profile: Json<Profile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
         "name": "attachments: Json<Vec<Asset>>",
         "type_info": "Jsonb",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "reply_body?",
         "type_info": "Text",
         "origin": {
@@ -126,7 +143,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "reply_deleted_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -137,13 +154,19 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "reply_author: Json<User>",
         "type_info": "Jsonb",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
+        "name": "reply_profile: Json<Profile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
         "name": "thread_id?: ServerThreadId",
         "type_info": "Uuid",
         "origin": {
@@ -168,15 +191,18 @@
       true,
       true,
       false,
+      true,
       false,
       true,
       null,
       null,
+      null,
       true,
       true,
+      null,
       null,
       true
     ]
   },
-  "hash": "9f3c0372e2db5117a5e7b926e86dde7d47ce85441a5d758334c459e9e5be35ee"
+  "hash": "07db12d3fb037230d06334eeb66d081e6fad1528ec587f3fad9287f77b00d933"
 }

@@ -6,6 +6,7 @@ use runelink_types::{
         Message, MessageContent, MessageId, MessagePage, MessagePageCursor,
         MessagePagePosition, MessageRef, MessageReplyPreview, NewMessage,
     },
+    profile::Profile,
     thread::ServerThreadId,
     user::{User, UserRef},
 };
@@ -24,6 +25,7 @@ pub struct DbMessage {
     pub id: MessageId,
     pub text_channel_id: TextChannelId,
     pub author: Option<Json<User>>,
+    pub profile: Option<Json<Profile>>,
     pub body: Option<String>,
     pub metadata: Option<serde_json::Value>,
     /// Without the ones that were deleted.
@@ -32,11 +34,13 @@ pub struct DbMessage {
     pub deleted_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    pub displayed_created_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
     pub edited_at: Option<OffsetDateTime>,
     /// The message replied to, if any.
     pub reply_author: Option<Json<User>>,
+    pub reply_profile: Option<Json<Profile>>,
     pub reply_body: Option<String>,
     pub reply_deleted_at: Option<OffsetDateTime>,
     /// The thread started from the message, if any.
@@ -62,9 +66,11 @@ macro_rules! query_messages {
                     m.reply_to AS "reply_to: MessageId",
                     m.deleted_at,
                     m.created_at AS "created_at!",
+                    m.displayed_created_at,
                     m.updated_at AS "updated_at!",
                     m.edited_at,
-                    to_jsonb(a) AS "author: Json<User>",
+                    to_jsonb(a) - 'bio' AS "author: Json<User>",
+                    to_jsonb(p) - 'bio' AS "profile: Json<Profile>",
                     (
                         SELECT jsonb_agg(to_jsonb(f) ORDER BY l.position)
                         FROM jsonb_array_elements_text(m.attachments)
@@ -78,18 +84,21 @@ macro_rules! query_messages {
                     ) AS "attachments: Json<Vec<Asset>>",
                     r.body AS "reply_body?",
                     r.deleted_at AS "reply_deleted_at?",
-                    to_jsonb(ra) AS "reply_author: Json<User>",
+                    to_jsonb(ra) - 'bio' AS "reply_author: Json<User>",
+                    to_jsonb(rp) - 'bio' AS "reply_profile: Json<Profile>",
                     th.id AS "thread_id?: ServerThreadId"
                 FROM "#
                 + $from
                 + r#" m
                 LEFT JOIN users a
                     ON a.name = m.author_name AND a.host = m.author_host
+                LEFT JOIN profiles p ON p.id = m.profile_id
                 LEFT JOIN messages r
                     ON r.id = m.reply_to
                     AND r.text_channel_id = m.text_channel_id
                 LEFT JOIN users ra
                     ON ra.name = r.author_name AND ra.host = r.author_host
+                LEFT JOIN profiles rp ON rp.id = r.profile_id
                 LEFT JOIN server_threads th ON th.starter_message_id = m.id
                 "#
                 + $suffix
@@ -125,6 +134,7 @@ impl DbMessage {
             (None, None) => None,
             (body, deleted_at) => Some(MessageReplyPreview {
                 author: self.reply_author.map(|json_user| json_user.0),
+                profile: self.reply_profile.map(|profile| profile.0),
                 content: content(body, deleted_at)?,
             }),
         };
@@ -133,6 +143,7 @@ impl DbMessage {
             host: host.clone(),
             text_channel_id: self.text_channel_id,
             author: self.author.map(|json_user| json_user.0),
+            profile: self.profile.map(|profile| profile.0),
             reply_to: self.reply_to,
             reply_preview,
             thread_id: self.thread_id,
@@ -151,6 +162,7 @@ impl DbMessage {
                 .unwrap_or_default(),
             content: content(self.body, self.deleted_at)?,
             created_at: self.created_at,
+            displayed_created_at: self.displayed_created_at,
             updated_at: self.updated_at,
             edited_at: self.edited_at,
         })
@@ -190,6 +202,14 @@ pub async fn insert(
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
+    let displayed_created_at = new_message
+        .displayed_created_at
+        .map(crate::db::to_microseconds);
+    if displayed_created_at.is_some_and(|time| !crate::db::is_storable(time)) {
+        return Err(ApiError::BadRequest(
+            "The displayed time must be between the years 0 and 9999".into(),
+        ));
+    }
     let attachments = &new_message.attachments;
     check_attachment_count(attachments)?;
     let row = query_messages!(
@@ -197,9 +217,10 @@ pub async fn insert(
         WITH inserted AS (
             INSERT INTO messages (
                 id, text_channel_id, author_name, author_host, body, reply_to,
-                metadata, idempotency_key, created_at, updated_at, attachments
+                metadata, idempotency_key, created_at, updated_at, attachments,
+                profile_id, displayed_created_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING *
         )
@@ -216,6 +237,8 @@ pub async fn insert(
         new_message.idempotency_key.map(|key| key.as_uuid()),
         created_at,
         (!attachments.is_empty()).then_some(Json(attachments)) as _,
+        new_message.profile_id.map(|id| id.as_uuid()),
+        displayed_created_at,
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -501,9 +524,9 @@ pub async fn get_location(
     })
 }
 
-/// Retain identity and relationships, clear text, delete the attachments sent
-/// with it, and preserve the first deletion time. `now` is the deletion time,
-/// chosen by the caller.
+/// Retain identity and relationships, clear text and what is shown in place of
+/// the author and time, delete the attachments sent with it, and preserve the
+/// first deletion time. `now` is the deletion time, chosen by the caller.
 pub async fn delete(
     conn: &mut PgConnection,
     host: &Host,
@@ -515,6 +538,7 @@ pub async fn delete(
         r#"
         UPDATE messages
         SET body = NULL, metadata = NULL, attachments = NULL,
+            profile_id = NULL, displayed_created_at = NULL,
             deleted_at = $3, updated_at = $3
         WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL;
         "#,
@@ -945,6 +969,8 @@ mod tests {
             metadata: None,
             attachments: Vec::new(),
             idempotency_key: None,
+            profile_id: None,
+            displayed_created_at: None,
         };
         let edit = |body: &str, message: &Message| MessageUpdate {
             body: Some(body.into()),

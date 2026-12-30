@@ -1,12 +1,12 @@
 use runelink_client::requests;
 use runelink_types::{
-    NewServerMembership, ServerMember, ServerMembershipUpdate, ServerRef,
+    Host, NewServerMembership, ServerMember, ServerMembershipUpdate, ServerRef,
     ServerRole, UserRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Done, UserView};
+use super::{Done, UserView, profiles::ProfileView};
 use crate::{Effect, Result, Session, Tool, text::Text};
 
 /// List the members of a server.
@@ -20,13 +20,19 @@ pub struct ListServerMembers {
 pub struct Member {
     #[serde(flatten)]
     user: UserView,
+    /// What the server shows in place of their own profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_profile: Option<ProfileView>,
     role: ServerRole,
 }
 
-impl From<ServerMember> for Member {
-    fn from(member: ServerMember) -> Self {
+impl Member {
+    pub fn new(host: &Host, member: ServerMember) -> Self {
         Self {
             user: member.user.into(),
+            server_profile: member
+                .profile
+                .map(|profile| ProfileView::new(host, profile)),
             role: member.role,
         }
     }
@@ -45,7 +51,10 @@ impl Tool for ListServerMembers {
             &self.server_ref.0,
         )
         .await?;
-        Ok(members.into_iter().map(Into::into).collect())
+        Ok(members
+            .into_iter()
+            .map(|member| Member::new(&self.server_ref.0.host, member))
+            .collect())
     }
 }
 
@@ -75,7 +84,10 @@ impl Tool for AddServerMember {
             },
         )
         .await?;
-        Ok(ServerMember::from(membership).into())
+        Ok(Member::new(
+            &membership.server.host.clone(),
+            membership.into(),
+        ))
     }
 }
 
@@ -105,7 +117,7 @@ impl Tool for SetServerMemberRole {
             &ServerMembershipUpdate { role: self.role },
         )
         .await?;
-        Ok(ServerMember::from(membership).into())
+        Ok(Member::new(&self.server_ref.0.host, membership.into()))
     }
 }
 

@@ -13,8 +13,8 @@ use tokio::sync::{Mutex, RwLockReadGuard, RwLockWriteGuard, mpsc};
 
 use super::{
     ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
-    SharedState, Update, begin_checked, check_auth, message_upserted,
-    thread_upserted,
+    SharedState, Update, begin_checked, check_auth, check_displayed,
+    message_upserted, thread_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -161,12 +161,18 @@ async fn execute(
     if is_single_write && !reopens && !is_forum {
         let mut conn = ctx.db_pool.acquire().await?;
         check_auth(ctx, owner, state, &auth, &mut conn).await?;
+        if let ChannelOp::Create(message) = &op {
+            check_displayed(&mut conn, owner, state, message).await?;
+        }
         let now = clock.next(&mut conn, text_channel_id).await?;
         let message = apply(&mut conn, host, text_channel_id, op, now).await?;
         let update = message_upserted(owner, message.clone());
         return Ok((message, vec![update]));
     }
     let mut tx = begin_checked(ctx, owner, state, &auth).await?;
+    if let ChannelOp::Create(message) = &op {
+        check_displayed(&mut tx, owner, state, message).await?;
+    }
     let mut updates = Vec::new();
     // A new message reopens its archived thread, which clients hear about
     // first.

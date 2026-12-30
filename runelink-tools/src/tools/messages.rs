@@ -3,12 +3,13 @@ use runelink_types::{
     Message, MessagePageCursor, MessagePagePosition, MessagePageQuery,
     MessageRef, MessageUpdate, NewMessage, ServerThreadRef, TextChannelRef,
     asset::AssetRef, message::MessageIdempotencyKey, metadata::Metadata,
+    profile::ProfileRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::{Done, UserView, is_empty, metadata_patch};
+use super::{Done, UserView, is_empty, metadata_patch, profiles::ProfileView};
 use crate::{
     Effect, Error, Result, Session, Tool,
     text::{Position, Text, id_on},
@@ -46,6 +47,9 @@ pub struct MessageView {
     /// Left out if they were deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<UserView>,
+    /// Who it is shown as sent by, in place of the author.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileView>,
     /// Left out if it was deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -60,6 +64,12 @@ pub struct MessageView {
     pub metadata: Option<Metadata>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// When it is shown as sent, in place of `created_at`.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub displayed_created_at: Option<OffsetDateTime>,
     /// Left out if it didn't change since it was sent.
     #[serde(
         with = "time::serde::rfc3339::option",
@@ -89,6 +99,9 @@ impl From<Message> for MessageView {
                 .thread_id
                 .map(|id| Text(ServerThreadRef::new(host.clone(), id))),
             author: message.author.map(Into::into),
+            profile: message
+                .profile
+                .map(|profile| ProfileView::new(host, profile)),
             attachments: message
                 .attachments
                 .into_iter()
@@ -101,6 +114,7 @@ impl From<Message> for MessageView {
                 .collect(),
             metadata: message.metadata,
             created_at: message.created_at,
+            displayed_created_at: message.displayed_created_at,
             updated_at: Some(message.updated_at)
                 .filter(|updated_at| *updated_at != message.created_at),
         }
@@ -250,6 +264,12 @@ pub struct SendMessage {
     metadata: Option<Metadata>,
     /// A UUID that keeps retries from sending it twice.
     idempotency_key: Option<Text<MessageIdempotencyKey>>,
+    /// Who to show it as sent by, from `create_message_profile`. Admins only.
+    profile_ref: Option<Text<ProfileRef>>,
+    /// When to show it as sent, for a copy of something older. Admins only.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    #[schemars(with = "Option<String>")]
+    displayed_created_at: Option<OffsetDateTime>,
 }
 
 impl Tool for SendMessage {
@@ -263,6 +283,10 @@ impl Tool for SendMessage {
             .reply_to
             .map(|Text(message_ref)| id_on(host, "reply_to", message_ref))
             .transpose()?;
+        let profile_id = self
+            .profile_ref
+            .map(|Text(profile_ref)| id_on(host, "profile_ref", profile_ref))
+            .transpose()?;
         let message = requests::messages::create(
             &session.client,
             &session.api_url,
@@ -270,6 +294,8 @@ impl Tool for SendMessage {
             &self.text_channel_ref.0,
             &NewMessage {
                 reply_to,
+                profile_id,
+                displayed_created_at: self.displayed_created_at,
                 ..session.new_message(
                     self.body,
                     self.metadata,

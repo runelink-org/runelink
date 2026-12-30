@@ -2,6 +2,7 @@ use runelink_client::requests;
 use runelink_types::{
     ServerMember,
     dm_channel::DmChannelRole,
+    profile::ProfileUpdate,
     server::{
         NewServerMembership, ServerId, ServerMembershipUpdate, ServerRef,
         ServerRole,
@@ -14,7 +15,7 @@ use crate::{
     error::CliError,
     util::{
         UserNames, format_timestamp, parse_optional_user_ref_input,
-        parse_user_ref_arg,
+        parse_user_ref_arg, text_patch,
     },
 };
 
@@ -41,6 +42,8 @@ pub enum MemberCommands {
     Add(MemberAddArgs),
     /// Change a server member's role
     Edit(MemberEditArgs),
+    /// Edit how a server shows you in place of your own profile
+    EditProfile(MemberEditProfileArgs),
     /// Remove a member from a server
     Kick(MemberRefArgs),
 }
@@ -94,6 +97,30 @@ pub struct MemberEditArgs {
     pub dangerously_confirm_demotion: bool,
 }
 
+#[derive(clap::Args, Debug)]
+#[clap(group(
+    clap::ArgGroup::new("changes")
+        .args(["display_name", "clear_display_name", "bio", "clear_bio"])
+        .required(true)
+        .multiple(true)
+))]
+pub struct MemberEditProfileArgs {
+    #[clap(flatten)]
+    pub server: MemberServerArgs,
+    /// The display name to show in the server
+    #[clap(long, conflicts_with = "clear_display_name")]
+    pub display_name: Option<String>,
+    /// Go back to your own display name
+    #[clap(long)]
+    pub clear_display_name: bool,
+    /// The bio to show in the server
+    #[clap(long, conflicts_with = "clear_bio")]
+    pub bio: Option<String>,
+    /// Go back to your own bio
+    #[clap(long)]
+    pub clear_bio: bool,
+}
+
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum RoleArg {
     Member,
@@ -127,7 +154,12 @@ struct MemberOutput<'a> {
 }
 
 fn member_label(member: &ServerMember, user_names: UserNames) -> String {
-    let user = user_names.full(&member.user);
+    let user = match &member.profile {
+        Some(profile) if profile.display_name.is_some() => {
+            user_names.shown_as(profile, member.user.to_string())
+        }
+        _ => user_names.full(&member.user),
+    };
     match member.role {
         ServerRole::Admin => format!("{user} - admin"),
         ServerRole::Member => user,
@@ -301,6 +333,12 @@ pub async fn handle_member_commands(
                     ServerRole::Admin => "admin",
                     ServerRole::Member => "member",
                 };
+                if let Some(profile) = &member.profile {
+                    if let Some(name) = &profile.display_name {
+                        println!("Name in the server: {name}");
+                    }
+                    println!("Server profile ID: {}", profile.id);
+                }
                 println!("Role: {role}");
                 println!("Joined: {}", format_timestamp(member.joined_at));
                 if member.updated_at != member.joined_at {
@@ -460,6 +498,39 @@ pub async fn handle_member_commands(
             })?;
         }
 
+        MemberCommands::EditProfile(edit_args) => {
+            let account = ctx.account.ok_or(CliError::MissingAccount)?;
+            let api_url = ctx.home_api_url().await?;
+            let server_ref = resolve_server_ref(ctx, &edit_args.server).await?;
+            let access_token = ctx.get_access_token().await?;
+            let membership = requests::memberships::update_profile(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &server_ref,
+                &account.user_ref,
+                &ProfileUpdate {
+                    display_name: text_patch(
+                        &edit_args.display_name,
+                        edit_args.clear_display_name,
+                    ),
+                    bio: text_patch(&edit_args.bio, edit_args.clear_bio),
+                },
+            )
+            .await?;
+            let member = ServerMember::from(membership);
+            let output = MemberOutput {
+                server_ref: &server_ref,
+                member: &member,
+            };
+            ctx.output(&output, || {
+                println!(
+                    "Updated server profile: {}",
+                    member_label(&member, ctx.user_names())
+                )
+            })?;
+        }
+
         MemberCommands::Kick(kick_args) => {
             let account = ctx.account.ok_or(CliError::MissingAccount)?;
             let user_ref = parse_optional_user_ref_input(
@@ -521,6 +592,7 @@ mod tests {
             .unwrap();
         let member = ServerMember {
             user,
+            profile: None,
             role: ServerRole::Admin,
             joined_at: time::OffsetDateTime::UNIX_EPOCH,
             updated_at: time::OffsetDateTime::UNIX_EPOCH,

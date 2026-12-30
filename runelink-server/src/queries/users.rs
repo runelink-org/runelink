@@ -5,8 +5,7 @@ use runelink_types::{
     invite::Timestamp,
     user::{UserAccount, UserProfile, UserUpdate},
 };
-use sqlx::{PgConnection, PgExecutor};
-use time::OffsetDateTime;
+use sqlx::{PgConnection, PgExecutor, types::Json};
 use unicode_properties::{
     GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory,
 };
@@ -26,7 +25,7 @@ pub async fn insert(
     let display_name = new_user
         .display_name
         .as_deref()
-        .map(normalize_display_name)
+        .map(|name| normalize_display_name(name, MAX_DISPLAY_NAME_CHARS))
         .transpose()?;
     lock_user_name(conn, &new_user.name, &new_user.host).await?;
     let recently_deleted = sqlx::query_scalar!(
@@ -115,10 +114,9 @@ pub async fn upsert_remote(
     if is_deleted {
         return Err(ApiError::Conflict("The user was deleted".into()));
     }
-    let display_name = remote_user
-        .display_name
-        .as_deref()
-        .and_then(|name| normalize_display_name(name).ok());
+    let display_name = remote_user.display_name.as_deref().and_then(|name| {
+        normalize_display_name(name, MAX_DISPLAY_NAME_CHARS).ok()
+    });
     let user = sqlx::query_as!(
         User,
         r#"
@@ -154,12 +152,15 @@ pub async fn upsert_remote(
 }
 
 /// The most characters a display name can have.
-const MAX_DISPLAY_NAME_CHARS: usize = 64;
+pub(super) const MAX_DISPLAY_NAME_CHARS: usize = 64;
 
-/// A display name, trimmed. Refuses names without a visible character, and
-/// line breaks and invisible characters other than those that emoji and some
-/// scripts join characters with.
-fn normalize_display_name(name: &str) -> ApiResult<String> {
+/// A display name of at most `max_chars`, trimmed. Refuses names without a
+/// visible character, and line breaks and invisible characters other than
+/// those that emoji and some scripts join characters with.
+pub(super) fn normalize_display_name(
+    name: &str,
+    max_chars: usize,
+) -> ApiResult<String> {
     let name = name.trim();
     // Letters, marks, and symbols that show nothing
     let is_blank = |c| {
@@ -198,10 +199,8 @@ fn normalize_display_name(name: &str) -> ApiResult<String> {
             )
     }) {
         "Display name cannot be empty".into()
-    } else if name.chars().count() > MAX_DISPLAY_NAME_CHARS {
-        format!(
-            "Display name cannot be longer than {MAX_DISPLAY_NAME_CHARS} characters"
-        )
+    } else if name.chars().count() > max_chars {
+        format!("Display name cannot be longer than {max_chars} characters")
     } else {
         return Ok(name.into());
     };
@@ -213,8 +212,8 @@ const MAX_BIO_CHARS: usize = 500;
 
 /// A bio, trimmed, or `None` if nothing is left. Refuses control characters
 /// other than line breaks, which become `\n`.
-fn normalize_bio(bio: &str) -> ApiResult<Option<String>> {
-    let bio = bio.trim().replace("\r\n", "\n");
+pub(super) fn normalize_bio(bio: Option<&str>) -> ApiResult<Option<String>> {
+    let bio = bio.unwrap_or_default().trim().replace("\r\n", "\n");
     if bio.chars().any(|c| c.is_control() && c != '\n') {
         return Err(ApiError::BadRequest(
             "Bio cannot have control characters".into(),
@@ -234,22 +233,15 @@ pub async fn update(
     user_ref: &UserRef,
     update: UserUpdate,
 ) -> ApiResult<UserProfile> {
-    if update == UserUpdate::default() {
-        return get_profile(pool, user_ref.clone()).await;
-    }
     let display_name = update
         .display_name
         .as_ref()
         .and_then(Option::as_deref)
-        .map(normalize_display_name)
+        .map(|name| normalize_display_name(name, MAX_DISPLAY_NAME_CHARS))
         .transpose()?;
-    let bio = match update.bio.as_ref().and_then(Option::as_deref) {
-        Some(bio) => normalize_bio(bio)?,
-        None => None,
-    };
+    let bio = normalize_bio(update.bio.as_ref().and_then(Option::as_deref))?;
     // Later than before even if the clock went back, so that peers keep it.
-    let row = sqlx::query_as!(
-        ProfileRow,
+    let Json(profile) = sqlx::query_scalar!(
         r#"
         UPDATE users
         SET display_name = CASE WHEN $3 THEN $4 ELSE display_name END,
@@ -257,15 +249,7 @@ pub async fn update(
             updated_at =
                 GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')
         WHERE name = $1 AND host = $2
-        RETURNING
-            name,
-            host AS "host: Host",
-            display_name,
-            bio,
-            role AS "role: UserRole",
-            created_at,
-            updated_at,
-            synced_at;
+        RETURNING to_jsonb(users) AS "profile!: Json<UserProfile>";
         "#,
         user_ref.name,
         user_ref.host.as_str(),
@@ -276,35 +260,7 @@ pub async fn update(
     )
     .fetch_one(pool)
     .await?;
-    Ok(row.into())
-}
-
-struct ProfileRow {
-    name: String,
-    host: Host,
-    display_name: Option<String>,
-    bio: Option<String>,
-    role: UserRole,
-    created_at: OffsetDateTime,
-    updated_at: OffsetDateTime,
-    synced_at: Option<OffsetDateTime>,
-}
-
-impl From<ProfileRow> for UserProfile {
-    fn from(row: ProfileRow) -> Self {
-        Self {
-            user: User {
-                name: row.name,
-                host: row.host,
-                display_name: row.display_name,
-                role: row.role,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                synced_at: row.synced_at,
-            },
-            bio: row.bio,
-        }
-    }
+    Ok(profile)
 }
 
 /// A home user with their profile. Records of remote users have no bio.
@@ -312,19 +268,10 @@ pub async fn get_profile(
     executor: impl PgExecutor<'_>,
     user_ref: UserRef,
 ) -> ApiResult<UserProfile> {
-    let row = sqlx::query_as!(
-        ProfileRow,
+    let Json(profile) = sqlx::query_scalar!(
         r#"
-        SELECT
-            name,
-            host AS "host: Host",
-            display_name,
-            bio,
-            role AS "role: UserRole",
-            created_at,
-            updated_at,
-            synced_at
-        FROM users
+        SELECT to_jsonb(u) AS "profile!: Json<UserProfile>"
+        FROM users u
         WHERE name = $1 AND host = $2;
         "#,
         user_ref.name,
@@ -332,7 +279,7 @@ pub async fn get_profile(
     )
     .fetch_one(executor)
     .await?;
-    Ok(row.into())
+    Ok(profile)
 }
 
 pub async fn get_all(pool: &DbPool) -> ApiResult<Vec<User>> {
@@ -528,11 +475,11 @@ mod tests {
             (" Hi!\r\n\nI like trains.\n", Some("Hi!\n\nI like trains.")),
             (" \n ", None),
         ] {
-            assert_eq!(normalize_bio(bio).unwrap().as_deref(), expected);
+            assert_eq!(normalize_bio(Some(bio)).unwrap().as_deref(), expected);
         }
-        assert!(normalize_bio(&"é".repeat(MAX_BIO_CHARS)).is_ok());
+        assert!(normalize_bio(Some(&"é".repeat(MAX_BIO_CHARS))).is_ok());
         for bio in ["é".repeat(MAX_BIO_CHARS + 1), "a\0b".into()] {
-            assert!(normalize_bio(&bio).is_err(), "{bio:?}");
+            assert!(normalize_bio(Some(&bio)).is_err(), "{bio:?}");
         }
     }
 
@@ -547,7 +494,11 @@ mod tests {
             &"\u{1f600}".repeat(64),
         ] {
             let padded = format!("  {name}\n");
-            assert_eq!(normalize_display_name(&padded).unwrap(), name);
+            assert_eq!(
+                normalize_display_name(&padded, MAX_DISPLAY_NAME_CHARS)
+                    .unwrap(),
+                name
+            );
         }
         for name in [
             "",
@@ -565,7 +516,10 @@ mod tests {
             "a\u{fff9}b",
             &"a".repeat(65),
         ] {
-            assert!(normalize_display_name(name).is_err(), "{name:?}");
+            assert!(
+                normalize_display_name(name, MAX_DISPLAY_NAME_CHARS).is_err(),
+                "{name:?}"
+            );
         }
     }
 }

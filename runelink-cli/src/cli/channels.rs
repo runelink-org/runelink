@@ -7,6 +7,7 @@ use runelink_types::{
     },
     document::DocumentUpdate,
     message::{MessageId, MessageIdempotencyKey},
+    profile::ProfileId,
     server::{ServerId, ServerRef},
     thread::{ServerThread, ServerThreadId, ServerThreadRef},
 };
@@ -246,6 +247,20 @@ pub struct ChannelCreateArgs {
     /// A UUID that keeps retries from starting the thread or post twice
     #[clap(long, requires = "thread", conflicts_with = "no_body")]
     pub idempotency_key: Option<MessageIdempotencyKey>,
+    /// Show the first message or post as sent by the message profile with
+    /// this ID (admins only)
+    #[clap(long, requires = "thread", conflicts_with = "no_body")]
+    pub profile_id: Option<ProfileId>,
+    /// Show the first message or post as sent at this time (RFC 3339, admins
+    /// only)
+    #[clap(
+        long,
+        requires = "thread",
+        conflicts_with = "no_body",
+        value_name = "TIME",
+        value_parser = super::messages::parse_time
+    )]
+    pub displayed_time: Option<OffsetDateTime>,
     /// The server ID
     #[clap(long)]
     pub server_id: Option<ServerId>,
@@ -289,12 +304,12 @@ pub struct PostListArgs {
     /// Only posts whose title contains this, ignoring case
     #[clap(long)]
     pub title: Option<String>,
-    /// Only posts from users whose username or display name contains
-    /// this, ignoring case. With an @, it searches name@host instead of the
-    /// username, so @host finds a host's users.
+    /// Only posts from users whose username or the name shown for them
+    /// contains this, ignoring case. With an @, it searches name@host instead
+    /// of the username, so @host finds a host's users.
     #[clap(long)]
     pub creator: Option<String>,
-    /// Match --creator only as a whole username, display name, @host, or
+    /// Match --creator only as a whole username, shown name, @host, or
     /// name@host
     #[clap(long, requires = "creator")]
     pub creator_exact: bool,

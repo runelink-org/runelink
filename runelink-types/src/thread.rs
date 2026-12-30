@@ -209,9 +209,11 @@ pub struct ServerThreadPageQuery {
     /// filters nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Only threads started by users with this text in their username or
-    /// display name, ignoring case. If it has an `@`, usernames are searched
-    /// as `name@host`. Blank text filters nothing.
+    /// Only threads started by users with this text in their username or the
+    /// name shown for them, ignoring case: that of the profile that the
+    /// starter message links to, if it is theirs, or else their display name
+    /// in the server. If it has an `@`, usernames are searched as `name@host`.
+    /// Blank text filters nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator: Option<String>,
     /// Whether `creator` is a whole display name, username, `@host`, or
@@ -333,6 +335,7 @@ mod tests {
             starter_created_at: None,
             starter_preview: starter.map(|body| MessageReplyPreview {
                 author: None,
+                profile: None,
                 content: MessageContent::Active {
                     body: body.into(),
                     deleted_at: (),

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE profiles\n        SET display_name = COALESCE($2, display_name),\n            bio = CASE WHEN $3 THEN $4 ELSE bio END,\n            updated_at =\n                GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')\n        WHERE id = $1 AND user_name IS NULL\n        RETURNING to_jsonb(profiles) AS \"profile!: Json<FullProfile>\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile!: Json<FullProfile>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6b7290815cfc5c1d3327c1458d9eeb5477cd5503de3209ee02f466f84ee39e65"
+}

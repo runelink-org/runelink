@@ -135,6 +135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(auth_service::run_expiry(app_state.clone()));
         tokio::spawn(ops::federation::run_cache_checks(app_state.clone()));
         tokio::spawn(asset_storage::run_cleanup(app_state.clone()));
+        tokio::spawn(ops::profiles::run_cleanup(app_state.clone()));
 
         let bind_addr = config.bind_addr();
         // Nagle's algorithm can delay a small write while earlier data is

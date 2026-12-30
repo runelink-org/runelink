@@ -7,6 +7,7 @@ use crate::{
     host::Host,
     ids::{AssetId, ServerThreadId, TextChannelId, TextChannelRef},
     metadata::Metadata,
+    profile::{Profile, ProfileId},
     user::{User, UserRef},
 };
 
@@ -19,6 +20,9 @@ pub struct Message {
     pub host: Host,
     pub text_channel_id: TextChannelId,
     pub author: Option<User>,
+    /// The message profile that is shown in place of the author's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
     /// A message in the same text channel.
     pub reply_to: Option<MessageId>,
     /// The message replied to as it is now, present whenever `reply_to` names
@@ -40,6 +44,14 @@ pub struct Message {
     pub content: MessageContent,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// The time that is shown in place of `created_at`, which messages stay
+    /// ordered by.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub displayed_created_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
     #[serde(default, with = "time::serde::rfc3339::option")]
@@ -63,6 +75,19 @@ pub struct NewMessage {
     /// contents. Never returned in messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<MessageIdempotencyKey>,
+    /// A message profile of the server or DM channel to show in place of the
+    /// author's own. Only its admins can set this or `displayed_created_at`,
+    /// and neither can be changed afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
+    /// A time to show in place of when the message is sent, such as that of
+    /// what it was copied from.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub displayed_created_at: Option<OffsetDateTime>,
 }
 
 /// What a reply shows of the message it replies to. The host fills it in
@@ -70,6 +95,8 @@ pub struct NewMessage {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageReplyPreview {
     pub author: Option<User>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
     #[serde(flatten)]
     pub content: MessageContent,
 }

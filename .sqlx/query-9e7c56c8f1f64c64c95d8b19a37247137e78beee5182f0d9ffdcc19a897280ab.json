@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE messages\n        SET body = NULL, metadata = NULL, attachments = NULL,\n            profile_id = NULL, displayed_created_at = NULL,\n            deleted_at = $3, updated_at = $3\n        WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL;\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9e7c56c8f1f64c64c95d8b19a37247137e78beee5182f0d9ffdcc19a897280ab"
+}
