@@ -87,7 +87,7 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
     };
     sfu.tell_host(SfuToHost::Hello { sfu_id: sfu.id });
 
-    let (tcp_sender, mut tcp_packets) = channel(1024);
+    let (tcp_sender, mut tcp_packets) = channel::<TcpPacket>(1024);
     let mut packet = vec![0; 2000];
     let mut allocate = tokio::time::interval(Duration::from_millis(500));
     loop {

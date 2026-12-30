@@ -1107,7 +1107,7 @@ pub(super) async fn handle_client_request(
             text_channel_ref,
             call_request,
         } => {
-            let requirement = ops::messages::auth::client::get_by_text_channel(
+            let requirement = ops::messages::auth::get_by_text_channel(
                 state,
                 &text_channel_ref,
             )
