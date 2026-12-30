@@ -4,7 +4,7 @@ use runelink_types::{
     capability::Capability,
     host::Host,
     server::{
-        NewServer, Server, ServerMove, ServerPreview, ServerRef,
+        JoinedServer, NewServer, Server, ServerMove, ServerPreview, ServerRef,
         ServerWithChannels,
     },
     user::UserRef,
@@ -132,6 +132,23 @@ pub async fn fetch_with_channels(
         Capability::ServersRead,
     )
     .await
+}
+
+/// The servers on a host, the user's own by default, that the user is in,
+/// with their channels and threads.
+pub async fn fetch_joined(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    target_host: Option<&Host>,
+) -> Result<Vec<JoinedServer>> {
+    let mut url = format!("{api_url}/servers/joined");
+    if let Some(host) = target_host {
+        url = format!("{url}?target_host={host}");
+    }
+    info!("fetching joined servers: {url}");
+    fetch_json_authed(client, &url, access_token, Capability::ServersReadJoined)
+        .await
 }
 
 pub async fn delete(

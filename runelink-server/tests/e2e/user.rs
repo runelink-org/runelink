@@ -11,7 +11,9 @@ use runelink_types::{
     MessageUpdate, NewAsset, NewMessage, NewServer, NewServerChannel,
     NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
     ServerRef, ServerVisibility, SignupRequest, TextChannelRef,
-    UserAssetLimits, UserAssetLimitsUpdate, UserRef, server::ServerMove,
+    UserAssetLimits, UserAssetLimitsUpdate, UserRef,
+    server::{JoinedServer, ServerMove},
+    thread::{NewServerThread, ServerThread},
 };
 use tokio::{sync::mpsc::UnboundedReceiver, time};
 
@@ -215,6 +217,39 @@ impl TestUser {
         })
         .await
         .expect("no server was deleted in time")
+    }
+
+    /// The servers on a host, the user's own by default, that the user is in.
+    /// Starts a thread in a channel from a new message.
+    pub async fn create_thread(&self, channel: &ServerChannel) -> ServerThread {
+        let text_channel = channel.text_channel_ref().unwrap();
+        let starter = self.send(&text_channel, "Let's discuss").await;
+        let new_thread = NewServerThread {
+            starter_message_id: Some(starter.id),
+            starter_message: None,
+            title: None,
+            metadata: None,
+            first_message: None,
+        };
+        request!(
+            self,
+            ClientWsRequest::ThreadsCreate {
+                channel_ref: channel.to_ref(),
+                new_thread: Box::new(new_thread),
+            },
+            ClientWsReply::ThreadsCreate(created) => created.thread
+        )
+    }
+
+    pub async fn joined_servers(
+        &self,
+        target_host: Option<Host>,
+    ) -> Vec<JoinedServer> {
+        request!(
+            self,
+            ClientWsRequest::ServersGetJoined { target_host },
+            ClientWsReply::ServersGetJoined(servers) => servers
+        )
     }
 
     pub async fn move_server(

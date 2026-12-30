@@ -6,6 +6,7 @@ use crate::{
     channel::ServerChannel,
     host::Host,
     profile::Profile,
+    thread::ServerThread,
     user::{User, UserRef},
 };
 
@@ -86,6 +87,15 @@ pub struct NewServer {
 pub struct ServerWithChannels {
     pub server: Server,
     pub channels: Vec<ServerChannel>,
+}
+
+/// What clients show of a server that a user is in before they open it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinedServer {
+    pub server: Server,
+    pub channels: Vec<ServerChannel>,
+    /// Those that aren't archived, except for forum posts.
+    pub threads: Vec<ServerThread>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

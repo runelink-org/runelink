@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use runelink_types::{
     host::Host,
     server::{
-        NewServer, Server, ServerId, ServerMove, ServerPreview, ServerRef,
-        ServerVisibility, ServerWithChannels,
+        JoinedServer, NewServer, Server, ServerId, ServerMove, ServerPreview,
+        ServerRef, ServerVisibility, ServerWithChannels,
     },
     user::UserRef,
     ws::{FederationWsReply, FederationWsRequest},
@@ -240,7 +242,7 @@ pub async fn get_with_channels(
             let channels = queries::channels::list(
                 &mut *tx,
                 state.config.public_host(),
-                Some(server_ref.id),
+                Some(&[server_ref.id]),
             )
             .await?;
             let server = queries::servers::get_by_id(
@@ -262,6 +264,58 @@ pub async fn get_with_channels(
                 server_with_channels
         ),
     }
+}
+
+/// The servers on a host, this one by default, that the session user is in,
+/// with their channels and threads.
+pub async fn get_joined(
+    state: &AppState,
+    session: &Session,
+    target_host: Option<&Host>,
+) -> ApiResult<Vec<JoinedServer>> {
+    let user_ref = session.user_ref.as_ref().ok_or_else(|| {
+        ApiError::BadRequest("Only users are in servers".into())
+    })?;
+    if let Locality::Remote(host) = state.config.target_locality(target_host) {
+        return federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::ServersGetJoined,
+            FederationWsReply::ServersGetJoined(servers) => servers
+        );
+    }
+    let host = state.config.public_host();
+    // One snapshot, so the channels and threads always match their servers
+    let mut tx = db::begin_snapshot(&state.db_pool).await?;
+    let servers =
+        queries::servers::list_by_member(&mut *tx, &state.config, user_ref)
+            .await?;
+    let ids = Vec::from_iter(servers.iter().map(|server| server.id));
+    let channels = queries::channels::list(&mut *tx, host, Some(&ids)).await?;
+    let threads =
+        queries::threads::list_active_by_servers(&mut *tx, host, &ids).await?;
+    drop(tx);
+    let mut channels_by_server = HashMap::<_, Vec<_>>::new();
+    for channel in channels {
+        channels_by_server
+            .entry(channel.server_id)
+            .or_default()
+            .push(channel);
+    }
+    let mut threads_by_server = HashMap::<_, Vec<_>>::new();
+    for thread in threads {
+        threads_by_server
+            .entry(thread.server_id)
+            .or_default()
+            .push(thread);
+    }
+    let joined = servers.into_iter().map(|server| JoinedServer {
+        channels: channels_by_server.remove(&server.id).unwrap_or_default(),
+        threads: threads_by_server.remove(&server.id).unwrap_or_default(),
+        server,
+    });
+    Ok(joined.collect())
 }
 
 /// Delete a server by ID.
@@ -375,6 +429,11 @@ pub mod auth {
             .client_only()
     }
 
+    /// Users get the servers they are in, which the query finds.
+    pub fn get_joined() -> Req {
+        Req::Client
+    }
+
     pub fn delete(server_ref: &ServerRef) -> Req {
         Req::ServerAdmin(server_ref.clone())
             .or_admin()
@@ -392,6 +451,11 @@ pub mod auth {
         }
 
         pub fn get_preview() -> Req {
+            Req::Federation
+        }
+
+        /// Hosts ask on behalf of their users.
+        pub fn get_joined() -> Req {
             Req::Federation
         }
 

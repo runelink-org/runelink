@@ -724,6 +724,19 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ServersGetWithChannels(server_with_channels))
         }
 
+        ClientWsRequest::ServersGetJoined { target_host } => {
+            let session = authorize_client(
+                state,
+                conn_id,
+                ops::servers::auth::get_joined(),
+            )
+            .await?;
+            let servers =
+                ops::servers::get_joined(state, &session, target_host.as_ref())
+                    .await?;
+            Ok(ClientWsReply::ServersGetJoined(servers))
+        }
+
         ClientWsRequest::ServersUpdate {
             server_ref,
             server_update,

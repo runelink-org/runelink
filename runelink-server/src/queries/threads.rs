@@ -217,19 +217,20 @@ pub async fn get_by_id(
 
 /// The threads in a server that aren't archived, latest activity first,
 /// leaving out those in forums, which are listed by channel.
-pub async fn list_active_by_server(
+pub async fn list_active_by_servers(
     executor: impl PgExecutor<'_>,
     host: &Host,
-    server_id: ServerId,
+    server_ids: &[ServerId],
 ) -> ApiResult<Vec<ServerThread>> {
+    let server_ids = Vec::from_iter(server_ids.iter().map(ServerId::as_uuid));
     query_threads!(
         r#"
         JOIN server_channels p ON p.id = t.parent_channel_id
-        WHERE t.server_id = $1 AND t.archived_at IS NULL
+        WHERE t.server_id = ANY($1) AND t.archived_at IS NULL
             AND p.kind <> 'forum'
         ORDER BY COALESCE(latest.created_at, t.created_at) DESC, t.id DESC
         "#,
-        server_id.as_uuid(),
+        &server_ids,
     )
     .fetch_all(executor)
     .await?
@@ -964,7 +965,7 @@ mod tests {
         assert!(archived.is_archived());
         assert_eq!(archived.title.as_deref(), Some("Title"));
         assert!(
-            list_active_by_server(&pool, host, server.into())
+            list_active_by_servers(&pool, host, &[server.into()])
                 .await
                 .unwrap()
                 .is_empty()

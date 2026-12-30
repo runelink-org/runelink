@@ -306,3 +306,37 @@ async fn requests_are_sent_once_their_host_connects_to_this_one() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn users_load_only_the_servers_they_are_in() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let mut joined = Vec::new();
+    for _ in 0..2 {
+        let channel = alice.create_channel().await;
+        let threads = [alice.create_thread(&channel).await];
+        bob.join(channel.server_ref()).await;
+        joined.push((channel, threads.to_vec()));
+    }
+    alice.create_channel().await;
+    let own = vec![(bob.create_channel().await, Vec::new())];
+
+    for (target_host, expected) in
+        [(None, own), (Some(host.host.clone()), joined)]
+    {
+        let servers = bob.joined_servers(target_host).await;
+        assert_eq!(servers.len(), expected.len());
+        for (channel, threads) in expected {
+            let joined = servers
+                .iter()
+                .find(|joined| joined.server.id == channel.server_id)
+                .unwrap();
+            assert_eq!(joined.server.to_ref(), channel.server_ref());
+            assert_eq!(joined.channels, [channel]);
+            assert_eq!(joined.threads, threads);
+        }
+    }
+}

@@ -930,6 +930,19 @@ pub(super) async fn handle_federation_request(
             ))
         }
 
+        FederationWsRequest::ServersGetJoined => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::servers::auth::federated::get_joined(),
+            )
+            .await?;
+            let servers =
+                ops::servers::get_joined(state, &session, None).await?;
+            Ok(FederationWsReply::ServersGetJoined(servers))
+        }
+
         FederationWsRequest::ChannelsCreate {
             server_id,
             new_channel,

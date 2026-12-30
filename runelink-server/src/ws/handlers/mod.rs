@@ -90,6 +90,7 @@ fn is_read(capability: &Capability) -> bool {
             | Capability::ProfilesRead
             | Capability::ReadPositionsRead
             | Capability::ServersRead
+            | Capability::ServersReadJoined
             | Capability::ThreadsRead
             | Capability::UsersRead
     )

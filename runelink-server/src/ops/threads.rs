@@ -139,10 +139,10 @@ pub async fn get_by_server(
 ) -> ApiResult<Vec<ServerThread>> {
     match state.config.locality(&server_ref.host) {
         Locality::Local => {
-            queries::threads::list_active_by_server(
+            queries::threads::list_active_by_servers(
                 &*state.db_pool,
                 &server_ref.host,
-                server_ref.id,
+                &[server_ref.id],
             )
             .await
         }

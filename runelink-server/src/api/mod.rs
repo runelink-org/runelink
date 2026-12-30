@@ -175,6 +175,7 @@ pub fn router() -> Router<AppState> {
                 .delete(dm_channels::delete_membership),
         )
         .route("/servers", get(servers::get_all).post(servers::create))
+        .route("/servers/joined", get(servers::get_joined))
         .route(
             "/servers/{host}/{id}",
             get(servers::get_by_id)
