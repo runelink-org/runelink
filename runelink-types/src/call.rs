@@ -20,6 +20,9 @@ pub type CallStreamId = String;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ChannelCall {
     pub text_channel_ref: TextChannelRef,
+    /// Higher in newer ones, even after the host restarted, because replies
+    /// and updates can overtake each other on their way to a client.
+    pub revision: u64,
     pub call: Option<Call>,
 }
 

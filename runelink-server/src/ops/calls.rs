@@ -63,6 +63,8 @@ struct Inner {
     secret: String,
     sfu: Option<(Uuid, mpsc::UnboundedSender<HostToSfu>)>,
     calls: HashMap<TextChannelId, LocalCall>,
+    /// Of the newest state sent, in microseconds since 1970
+    revision: u64,
     requests: HashMap<u64, oneshot::Sender<Result<String, String>>>,
     next_request: u64,
 }
@@ -84,7 +86,12 @@ struct Place {
 }
 
 impl Inner {
-    fn channel_call(&self, text_channel_ref: TextChannelRef) -> ChannelCall {
+    fn channel_call(
+        &mut self,
+        text_channel_ref: TextChannelRef,
+    ) -> ChannelCall {
+        let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1000;
+        self.revision = (now as u64).max(self.revision + 1);
         let call = self.calls.get(&text_channel_ref.id).and_then(|call| {
             let mut participants: Vec<_> = call
                 .places
@@ -106,6 +113,7 @@ impl Inner {
         });
         ChannelCall {
             text_channel_ref,
+            revision: self.revision,
             call,
         }
     }
@@ -165,7 +173,7 @@ pub async fn handle(
         .ok_or_else(|| ApiError::AuthError("Only users join calls".into()))?;
     match call_request {
         CallRequest::Get => {
-            let inner = state.calls.0.lock().unwrap();
+            let mut inner = state.calls.0.lock().unwrap();
             Ok(CallReply::Call(
                 inner.channel_call(text_channel_ref.clone()),
             ))

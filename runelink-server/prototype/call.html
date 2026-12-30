@@ -53,6 +53,7 @@
 
     class CallClient {
         call = null;
+        revision = 0;
         marks = {};
         reconnects = 0;
         constructor(channel) {
@@ -80,8 +81,8 @@
             this.mark("token");
             this.participantId = joined.participant_id;
             this.joinToken = joined.join_token;
-            this.call = joined.call.call;
-            this.sfuId = this.call.sfu_id;
+            this.accept(joined.call);
+            this.sfuId = joined.call.call.sfu_id;
             const pc = (this.pc = new RTCPeerConnection({ bundlePolicy: "max-bundle" }));
             this.receiving = new Map();
             pc.onconnectionstatechange = () => {
@@ -121,14 +122,24 @@
             }
             this.reconnecting = false;
         }
-        /** The call as its host sees it. Subscriptions follow from it. */
-        updated({ text_channel_ref, call }) {
-            if (text_channel_ref.id !== this.channel.id) return;
+        /** Keeps the newest state, since a reply and an update can cross. */
+        accept({ text_channel_ref, revision, call }) {
+            if (text_channel_ref.id !== this.channel.id || revision < this.revision) return false;
+            this.revision = revision;
             this.call = call;
             show(call);
-            if (!this.active || !this.pc || this.reconnecting) return;
-            if (call && call.sfu_id !== this.sfuId) this.reconnect();
-            else if (this.pc.remoteDescription) this.negotiate();
+            return true;
+        }
+        /** The call as its host sees it. Subscriptions follow from it. */
+        updated(update) {
+            if (!this.accept(update) || !this.active) return;
+            if (this.reconnecting) {
+                this.stale = true;
+                return;
+            }
+            const { call } = update;
+            if (call && this.sfuId && call.sfu_id !== this.sfuId) this.reconnect();
+            else if (this.negotiating || this.pc?.remoteDescription) this.negotiate();
         }
         /** One exchange at a time, again if the call changed meanwhile. */
         negotiate() {
