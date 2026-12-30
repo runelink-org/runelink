@@ -16,6 +16,7 @@ use runelink_types::{
 };
 use tokio::sync::Semaphore;
 
+use self::federation::ServerRecipients;
 use crate::{
     admission,
     capabilities::{client_websocket, federation_websocket},
@@ -173,6 +174,20 @@ async fn handle_client_request(
     }
 }
 
+/// Dispatch federation websocket messages that a connection has received, in
+/// order.
+pub async fn handle_federation_messages(
+    state: &AppState,
+    conn_id: ConnId,
+    messages: Vec<FederationWsEnvelope>,
+) {
+    let mut recipients = None;
+    for message in messages {
+        handle_federation_message(state, conn_id, message, &mut recipients)
+            .await;
+    }
+}
+
 /// Dispatch a federation websocket message, waiting only until a request is
 /// admitted, like client requests.
 ///
@@ -180,11 +195,25 @@ async fn handle_client_request(
 /// never waits on the network, so requests waiting on a peer always make
 /// progress. Requests are not limited, since waiting for room here could also
 /// hold up the replies that the running requests depend on.
-pub async fn handle_federation_message(
+///
+/// `recipients` are those of a chat message handled right before, if any.
+/// This message had arrived when they were looked up, so they still stand if
+/// it is a chat message in the same server.
+async fn handle_federation_message(
     state: &AppState,
     conn_id: ConnId,
     message: FederationWsEnvelope,
+    recipients: &mut Option<ServerRecipients>,
 ) {
+    if !matches!(
+        message,
+        FederationWsEnvelope::Update {
+            update: FederationWsUpdate::MessageUpserted { .. },
+            ..
+        }
+    ) {
+        *recipients = None;
+    }
     // Nothing more is taken from a connection that is closing, so that a reply
     // never resolves when an update sent before it was ignored.
     let Some(sender) = state
@@ -262,9 +291,10 @@ pub async fn handle_federation_message(
                     | FederationWsUpdate::DmMembersListed(_)
                     | FederationWsUpdate::DmChannelDeleted { .. }
             );
-            if let Err(error) =
-                federation::handle_federation_update(state, &sender, update)
-                    .await
+            if let Err(error) = federation::handle_federation_update(
+                state, &sender, update, recipients,
+            )
+            .await
             {
                 log::warn!(
                     "Failed handling federation websocket update: {error}"
