@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
@@ -5,6 +7,7 @@ use runelink_types::{
         Message, MessageContent, MessageId, MessagePage, MessagePageCursor,
         MessagePagePosition, MessageRef, MessageReplyPreview, NewMessage,
     },
+    metadata::Metadata,
     thread::ServerThreadId,
     user::{User, UserRef},
 };
@@ -221,6 +224,83 @@ pub async fn insert(
         )),
         None => ApiError::Conflict("Idempotency key already used".into()),
     })
+}
+
+/// Insert messages in a text channel with one statement, as [`insert`] does
+/// one, with the IDs and creation times given. Returns those it inserted,
+/// leaving out any that `insert` may refuse, such as those with used
+/// idempotency keys, and those that reply to messages outside the text channel.
+pub async fn insert_all(
+    conn: &mut PgConnection,
+    host: &Host,
+    text_channel_id: TextChannelId,
+    new_messages: &[(MessageId, OffsetDateTime, &NewMessage)],
+) -> ApiResult<HashMap<MessageId, Message>> {
+    let mut ids = Vec::new();
+    let mut times = Vec::new();
+    let mut author_names = Vec::new();
+    let mut author_hosts = Vec::new();
+    let mut bodies = Vec::new();
+    let mut replies_to = Vec::new();
+    let mut metadata = Vec::new();
+    let mut idempotency_keys = Vec::new();
+    for (id, created_at, new_message) in new_messages {
+        if new_message.metadata.as_ref().is_some_and(|metadata| {
+            runelink_types::metadata::validate_metadata(metadata).is_err()
+        }) {
+            continue;
+        }
+        ids.push(id.as_uuid());
+        times.push(*created_at);
+        author_names.push(&*new_message.author.name);
+        author_hosts.push(new_message.author.host.as_str());
+        bodies.push(&*new_message.body);
+        replies_to.push(new_message.reply_to.map(|id| id.as_uuid()));
+        metadata.push(new_message.metadata.as_ref().map(Json));
+        idempotency_keys
+            .push(new_message.idempotency_key.map(|key| key.as_uuid()));
+    }
+    let rows = query_messages!(
+        r#"
+        WITH inserted AS (
+            INSERT INTO messages (
+                id, text_channel_id, author_name, author_host, body, reply_to,
+                metadata, idempotency_key, created_at, updated_at
+            )
+            SELECT n.id, $1, n.author_name, n.author_host, n.body, n.reply_to,
+                n.metadata, n.idempotency_key, n.created_at, n.created_at
+            FROM UNNEST(
+                $2::UUID[], $3::TIMESTAMPTZ[], $4::TEXT[], $5::TEXT[],
+                $6::TEXT[], $7::UUID[], $8::JSONB[], $9::UUID[]
+            ) AS n (
+                id, created_at, author_name, author_host, body, reply_to,
+                metadata, idempotency_key
+            )
+            WHERE n.reply_to IS NULL OR EXISTS (
+                SELECT FROM messages target
+                WHERE target.id = n.reply_to AND target.text_channel_id = $1
+            )
+            ON CONFLICT (idempotency_key) DO NOTHING
+            RETURNING *
+        )
+        "#,
+        "inserted",
+        "",
+        text_channel_id.as_uuid(),
+        &ids,
+        &times,
+        &author_names as &[&str],
+        &author_hosts as &[&str],
+        &bodies as &[&str],
+        &replies_to as &[Option<Uuid>],
+        &metadata as &[Option<Json<&Metadata>>],
+        &idempotency_keys as &[Option<Uuid>],
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| Ok((row.id, row.into_message(host)?)))
+        .collect()
 }
 
 /// A page of at most `limit` messages in a text channel, newest first, at the

@@ -1,0 +1,182 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH inserted AS (\n            INSERT INTO messages (\n                id, text_channel_id, author_name, author_host, body, reply_to,\n                metadata, idempotency_key, created_at, updated_at\n            )\n            SELECT n.id, $1, n.author_name, n.author_host, n.body, n.reply_to,\n                n.metadata, n.idempotency_key, n.created_at, n.created_at\n            FROM UNNEST(\n                $2::UUID[], $3::TIMESTAMPTZ[], $4::TEXT[], $5::TEXT[],\n                $6::TEXT[], $7::UUID[], $8::JSONB[], $9::UUID[]\n            ) AS n (\n                id, created_at, author_name, author_host, body, reply_to,\n                metadata, idempotency_key\n            )\n            WHERE n.reply_to IS NULL OR EXISTS (\n                SELECT FROM messages target\n                WHERE target.id = n.reply_to AND target.text_channel_id = $1\n            )\n            ON CONFLICT (idempotency_key) DO NOTHING\n            RETURNING *\n        )\n        \n                SELECT\n                    m.id AS \"id!\",\n                    m.text_channel_id AS \"text_channel_id!\",\n                    m.body,\n                    m.metadata,\n                    m.reply_to AS \"reply_to: MessageId\",\n                    m.deleted_at,\n                    m.created_at AS \"created_at!\",\n                    m.updated_at AS \"updated_at!\",\n                    m.edited_at,\n                    to_jsonb(a) AS \"author: Json<User>\",\n                    r.body AS \"reply_body?\",\n                    r.deleted_at AS \"reply_deleted_at?\",\n                    to_jsonb(ra) AS \"reply_author: Json<User>\",\n                    th.id AS \"thread_id?: ServerThreadId\"\n                FROM inserted m\n                LEFT JOIN users a\n                    ON a.name = m.author_name AND a.host = m.author_host\n                LEFT JOIN messages r\n                    ON r.id = m.reply_to\n                    AND r.text_channel_id = m.text_channel_id\n                LEFT JOIN users ra\n                    ON ra.name = r.author_name AND ra.host = r.author_host\n                LEFT JOIN server_threads th ON th.starter_message_id = m.id\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "text_channel_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "text_channel_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "body",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "reply_to: MessageId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "reply_to"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "deleted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "updated_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "edited_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "edited_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "author: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "reply_body?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "reply_deleted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "reply_author: Json<User>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "thread_id?: ServerThreadId",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "server_threads",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "TimestamptzArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "UuidArray",
+        "JsonbArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "9045f93b779435b622c5257fea66e9481cd023d5cce5482b216194b99c8ba071"
+}

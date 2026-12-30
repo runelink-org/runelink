@@ -1,6 +1,6 @@
 //! The channel actor: the messages of one text channel.
 
-use std::{ops::Deref, sync::Arc};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
@@ -32,6 +32,10 @@ pub(super) enum ChannelOp {
     Delete(MessageId),
 }
 
+/// The most messages sent at once. The owner's state stays locked meanwhile,
+/// which holds up its actor.
+const MAX_BATCH: usize = 64;
+
 pub(super) fn spawn(
     ctx: ActorCtx,
     registry: Arc<Mutex<Registry>>,
@@ -43,15 +47,26 @@ pub(super) fn spawn(
         mpsc::channel::<Envelope<ChannelOp, Message>>(MAILBOX_CAPACITY);
     tokio::spawn(async move {
         let mut clock = Clock::default();
-        while let Some(Envelope { op, auth, reply }) = inbox.recv().await {
+        // An operation taken from the inbox but not run yet
+        let mut next = None;
+        loop {
+            let envelope = match next.take() {
+                Some(envelope) => Some(envelope),
+                None => inbox.recv().await,
+            };
+            let Some(envelope) = envelope else {
+                break;
+            };
             // Held until the message is fanned out, so that owner operations
             // never interleave with it.
             let mut state = Guard::Read(shared.read().await);
             // A message that reopens its archived thread runs alone, as an
             // owner operation does, so that nothing changes the thread, such
             // as its starter message, before clients hear about it.
-            let reopens = matches!(op, ChannelOp::Create(_))
+            let creates = matches!(envelope.op, ChannelOp::Create(_));
+            let reopens = creates
                 && state.archived_text_channels.contains(&text_channel_id);
+            let Envelope { op, auth, reply } = envelope;
             if reopens {
                 // Refused before taking the write lock, which holds up the
                 // owner's other channels
@@ -88,6 +103,40 @@ pub(super) fn spawn(
                     let _ = reply.send(Err(ApiError::NotFound));
                 }
                 break;
+            }
+            // Along with the messages queued behind it already, without
+            // waiting for more
+            let mut batch = Vec::new();
+            let is_forum = state.forum_text_channels.contains(&text_channel_id);
+            while creates
+                && !reopens
+                && !is_forum
+                && batch.len() < MAX_BATCH - 1
+            {
+                match inbox.try_recv() {
+                    Ok(envelope)
+                        if matches!(envelope.op, ChannelOp::Create(_)) =>
+                    {
+                        batch.push(envelope);
+                    }
+                    envelope => {
+                        next = envelope.ok();
+                        break;
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                batch.insert(0, Envelope { op, auth, reply });
+                send_all(
+                    &ctx,
+                    owner,
+                    text_channel_id,
+                    &state,
+                    &mut clock,
+                    batch,
+                )
+                .await;
+                continue;
             }
             let result = execute(
                 &ctx,
@@ -136,6 +185,100 @@ impl Deref for Guard<'_> {
             Self::Write(guard) => guard,
         }
     }
+}
+
+/// Send messages that were queued together with one statement, telling
+/// clients before the senders. Any it doesn't insert are then sent alone, which
+/// finds out why.
+async fn send_all(
+    ctx: &ActorCtx,
+    owner: TextChannelOwner,
+    text_channel_id: TextChannelId,
+    state: &OwnerState,
+    clock: &mut Clock,
+    batch: Vec<Envelope<ChannelOp, Message>>,
+) {
+    let batch = batch
+        .into_iter()
+        .map(|envelope| (MessageId::new(), envelope))
+        .collect::<Vec<_>>();
+    let inserted =
+        insert_all(ctx, owner, text_channel_id, state, clock, &batch).await;
+    let mut inserted = match inserted {
+        Ok(inserted) => inserted,
+        // The database refused one, such as because its author was just
+        // deleted, so it inserted none
+        Err(
+            ApiError::DatabaseError(_)
+            | ApiError::ForeignKeyViolation
+            | ApiError::UniqueViolation,
+        ) => HashMap::new(),
+        // They may have been inserted, so trying again could send them twice
+        Err(error) => {
+            let error = error.to_string();
+            for (_, Envelope { reply, .. }) in batch {
+                let _ = reply.send(Err(ApiError::Unknown(error.clone())));
+            }
+            return;
+        }
+    };
+    let mut updates = Vec::new();
+    let mut sent = Vec::new();
+    let mut rest = Vec::new();
+    for (id, envelope) in batch {
+        if let Some(message) = inserted.remove(&id) {
+            updates.push(message_upserted(owner, message.clone()));
+            sent.push((envelope.reply, message));
+        } else {
+            rest.push(envelope);
+        }
+    }
+    let targets = state.targets(&ctx.config);
+    ctx.fanout(&targets, updates).await;
+    for (reply, message) in sent {
+        let _ = reply.send(Ok(message));
+    }
+    for Envelope { op, auth, reply } in rest {
+        let result =
+            execute(ctx, owner, text_channel_id, state, clock, op, auth).await;
+        let result = match result {
+            Ok((message, updates)) => {
+                ctx.fanout(&targets, updates).await;
+                Ok(message)
+            }
+            Err(error) => Err(error),
+        };
+        let _ = reply.send(result);
+    }
+}
+
+/// Insert the messages of a batch that are allowed, with the given IDs.
+async fn insert_all(
+    ctx: &ActorCtx,
+    owner: TextChannelOwner,
+    text_channel_id: TextChannelId,
+    state: &OwnerState,
+    clock: &mut Clock,
+    batch: &[(MessageId, Envelope<ChannelOp, Message>)],
+) -> ApiResult<HashMap<MessageId, Message>> {
+    let mut conn = ctx.db_pool.acquire().await?;
+    let mut new_messages = Vec::new();
+    for (id, Envelope { op, auth, .. }) in batch {
+        if let ChannelOp::Create(new_message) = op
+            && check_auth(ctx, owner, state, auth, &mut conn).await.is_ok()
+        {
+            let now = clock.next(&mut conn, text_channel_id).await?;
+            new_messages.push((*id, now, new_message));
+        }
+    }
+    let host = ctx.config.public_host();
+    queries::messages::insert_all(
+        &mut conn,
+        host,
+        text_channel_id,
+        &new_messages,
+    )
+    .await
 }
 
 /// Run one operation, returning the message and the updates that tell clients
