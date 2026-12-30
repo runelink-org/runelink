@@ -76,17 +76,20 @@ pub struct UserGetArgs {
 }
 
 #[derive(clap::Args, Debug)]
+#[group(required = true, multiple = true)]
 pub struct UserEditArgs {
     /// The new display name, shown instead of your username
-    #[clap(
-        long,
-        conflicts_with = "clear_display_name",
-        required_unless_present = "clear_display_name"
-    )]
+    #[clap(long, conflicts_with = "clear_display_name")]
     pub display_name: Option<String>,
     /// Remove the display name
     #[clap(long)]
     pub clear_display_name: bool,
+    /// The new bio, which anyone can see
+    #[clap(long, conflicts_with = "clear_bio")]
+    pub bio: Option<String>,
+    /// Remove the bio
+    #[clap(long)]
+    pub clear_bio: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -97,6 +100,11 @@ pub struct UserListArgs {
     /// The ID of the server
     #[clap(long)]
     pub server_id: Option<ServerId>,
+}
+
+/// An edit of text that a flag of its own clears.
+fn text_patch(text: &Option<String>, clear: bool) -> Option<Option<String>> {
+    (clear || text.is_some()).then(|| text.clone())
 }
 
 pub async fn handle_user_commands(
@@ -134,18 +142,25 @@ pub async fn handle_user_commands(
             let account = ctx.account.ok_or(CliError::MissingAccount)?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
-            let user = requests::users::update(
+            let profile = requests::users::update(
                 ctx.client,
                 &api_url,
                 &access_token,
                 &account.user_ref,
                 &UserUpdate {
-                    display_name: Some(edit_args.display_name.clone()),
+                    display_name: text_patch(
+                        &edit_args.display_name,
+                        edit_args.clear_display_name,
+                    ),
+                    bio: text_patch(&edit_args.bio, edit_args.clear_bio),
                 },
             )
             .await?;
-            ctx.output(&user, || {
-                println!("Updated user: {}", ctx.user_names().full(&user))
+            ctx.output(&profile, || {
+                println!(
+                    "Updated user: {}",
+                    ctx.user_names().full(&profile.user)
+                )
             })?;
         }
 
@@ -173,7 +188,7 @@ pub async fn handle_user_commands(
                 account.user_ref.clone(),
             )
             .await?;
-            if !me.is_admin() {
+            if !me.user.is_admin() {
                 return Err(CliError::NoActionPossible(format!(
                     "Only host admins can delete other users. \
                      {own_account_hint}"
@@ -247,10 +262,11 @@ pub async fn handle_user_commands(
                     .clone(),
             };
             let api_url = ctx.home_api_url().await?;
-            let user =
+            let profile =
                 requests::users::fetch_by_ref(ctx.client, &api_url, user_ref)
                     .await?;
-            ctx.output(&user, || {
+            ctx.output(&profile, || {
+                let user = &profile.user;
                 println!("User: {}", user.as_ref());
                 if let Some(display_name) = &user.display_name {
                     println!("Display name: {display_name}");
@@ -263,6 +279,9 @@ pub async fn handle_user_commands(
                 println!("Created: {}", format_timestamp(user.created_at));
                 if user.updated_at != user.created_at {
                     println!("Updated: {}", format_timestamp(user.updated_at));
+                }
+                if let Some(bio) = &profile.bio {
+                    println!("Bio:\n{bio}");
                 }
             })?;
         }

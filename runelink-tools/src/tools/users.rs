@@ -1,5 +1,7 @@
 use runelink_client::requests;
-use runelink_types::{NewUser, User, UserRef, UserRole, UserUpdate};
+use runelink_types::{
+    NewUser, User, UserRef, UserRole, UserUpdate, user::UserProfile,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +16,30 @@ pub struct GetUser {
 }
 
 #[derive(Serialize)]
-pub struct Profile {
+pub struct HostUser {
     #[serde(flatten)]
     user: UserView,
     is_host_admin: bool,
 }
 
-impl From<User> for Profile {
+#[derive(Serialize)]
+pub struct Profile {
+    #[serde(flatten)]
+    user: HostUser,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bio: Option<String>,
+}
+
+impl From<UserProfile> for Profile {
+    fn from(profile: UserProfile) -> Self {
+        Self {
+            user: profile.user.into(),
+            bio: profile.bio,
+        }
+    }
+}
+
+impl From<User> for HostUser {
     fn from(user: User) -> Self {
         Self {
             is_host_admin: user.is_admin(),
@@ -56,9 +75,9 @@ pub struct ListUsers {}
 impl Tool for ListUsers {
     const NAME: &'static str = "list_users";
     const EFFECT: Effect = Effect::Read;
-    type Output = Vec<Profile>;
+    type Output = Vec<HostUser>;
 
-    async fn run(self, session: &Session) -> Result<Vec<Profile>> {
+    async fn run(self, session: &Session) -> Result<Vec<HostUser>> {
         let users = requests::users::fetch_all(
             &session.client,
             &session.api_url,
@@ -69,16 +88,18 @@ impl Tool for ListUsers {
     }
 }
 
-/// Set your display name.
+/// Change your profile, which anyone can see. What you leave out stays as it
+/// is, and empty text removes it.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SetDisplayName {
-    /// Empty to remove it.
-    display_name: String,
+pub struct UpdateProfile {
+    display_name: Option<String>,
+    /// Plain text about yourself, up to 500 characters.
+    bio: Option<String>,
 }
 
-impl Tool for SetDisplayName {
-    const NAME: &'static str = "set_display_name";
+impl Tool for UpdateProfile {
+    const NAME: &'static str = "update_profile";
     const EFFECT: Effect = Effect::Destroy;
     type Output = Profile;
 
@@ -89,7 +110,8 @@ impl Tool for SetDisplayName {
             &session.access_token,
             &session.user_ref,
             &UserUpdate {
-                display_name: text_patch(Some(self.display_name)),
+                display_name: text_patch(self.display_name),
+                bio: text_patch(self.bio),
             },
         )
         .await?;
@@ -112,9 +134,9 @@ pub struct CreateUser {
 impl Tool for CreateUser {
     const NAME: &'static str = "create_user";
     const EFFECT: Effect = Effect::Create;
-    type Output = Profile;
+    type Output = HostUser;
 
-    async fn run(self, session: &Session) -> Result<Profile> {
+    async fn run(self, session: &Session) -> Result<HostUser> {
         let user = requests::users::create(
             &session.client,
             &session.api_url,

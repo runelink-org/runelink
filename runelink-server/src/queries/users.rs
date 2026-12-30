@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use runelink_types::{
     Host, NewUser, User, UserRef, UserRole,
     invite::Timestamp,
-    user::{UserAccount, UserUpdate},
+    user::{UserAccount, UserProfile, UserUpdate},
 };
 use sqlx::{PgConnection, PgExecutor};
+use time::OffsetDateTime;
 use unicode_properties::{
     GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory,
 };
@@ -207,25 +208,52 @@ fn normalize_display_name(name: &str) -> ApiResult<String> {
     Err(ApiError::BadRequest(error))
 }
 
+/// The most characters a bio can have.
+const MAX_BIO_CHARS: usize = 500;
+
+/// A bio, trimmed, or `None` if nothing is left. Refuses control characters
+/// other than line breaks, which become `\n`.
+fn normalize_bio(bio: &str) -> ApiResult<Option<String>> {
+    let bio = bio.trim().replace("\r\n", "\n");
+    if bio.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(ApiError::BadRequest(
+            "Bio cannot have control characters".into(),
+        ));
+    }
+    if bio.chars().count() > MAX_BIO_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "Bio cannot be longer than {MAX_BIO_CHARS} characters"
+        )));
+    }
+    Ok((!bio.is_empty()).then_some(bio))
+}
+
 /// Change a home user.
 pub async fn update(
     pool: &DbPool,
     user_ref: &UserRef,
     update: UserUpdate,
-) -> ApiResult<User> {
-    let Some(display_name) = update.display_name else {
-        return get_by_ref(pool, user_ref.clone()).await;
-    };
-    let display_name = display_name
-        .as_deref()
+) -> ApiResult<UserProfile> {
+    if update == UserUpdate::default() {
+        return get_profile(pool, user_ref.clone()).await;
+    }
+    let display_name = update
+        .display_name
+        .as_ref()
+        .and_then(Option::as_deref)
         .map(normalize_display_name)
         .transpose()?;
+    let bio = match update.bio.as_ref().and_then(Option::as_deref) {
+        Some(bio) => normalize_bio(bio)?,
+        None => None,
+    };
     // Later than before even if the clock went back, so that peers keep it.
-    let user = sqlx::query_as!(
-        User,
+    let row = sqlx::query_as!(
+        ProfileRow,
         r#"
         UPDATE users
-        SET display_name = $3,
+        SET display_name = CASE WHEN $3 THEN $4 ELSE display_name END,
+            bio = CASE WHEN $5 THEN $6 ELSE bio END,
             updated_at =
                 GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')
         WHERE name = $1 AND host = $2
@@ -233,6 +261,7 @@ pub async fn update(
             name,
             host AS "host: Host",
             display_name,
+            bio,
             role AS "role: UserRole",
             created_at,
             updated_at,
@@ -240,11 +269,70 @@ pub async fn update(
         "#,
         user_ref.name,
         user_ref.host.as_str(),
+        update.display_name.is_some(),
         display_name,
+        update.bio.is_some(),
+        bio,
     )
     .fetch_one(pool)
     .await?;
-    Ok(user)
+    Ok(row.into())
+}
+
+struct ProfileRow {
+    name: String,
+    host: Host,
+    display_name: Option<String>,
+    bio: Option<String>,
+    role: UserRole,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+    synced_at: Option<OffsetDateTime>,
+}
+
+impl From<ProfileRow> for UserProfile {
+    fn from(row: ProfileRow) -> Self {
+        Self {
+            user: User {
+                name: row.name,
+                host: row.host,
+                display_name: row.display_name,
+                role: row.role,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                synced_at: row.synced_at,
+            },
+            bio: row.bio,
+        }
+    }
+}
+
+/// A home user with their profile. Records of remote users have no bio.
+pub async fn get_profile(
+    executor: impl PgExecutor<'_>,
+    user_ref: UserRef,
+) -> ApiResult<UserProfile> {
+    let row = sqlx::query_as!(
+        ProfileRow,
+        r#"
+        SELECT
+            name,
+            host AS "host: Host",
+            display_name,
+            bio,
+            role AS "role: UserRole",
+            created_at,
+            updated_at,
+            synced_at
+        FROM users
+        WHERE name = $1 AND host = $2;
+        "#,
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(row.into())
 }
 
 pub async fn get_all(pool: &DbPool) -> ApiResult<Vec<User>> {
@@ -433,6 +521,20 @@ async fn insert_deleted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bios_are_plain_text_with_line_breaks() {
+        for (bio, expected) in [
+            (" Hi!\r\n\nI like trains.\n", Some("Hi!\n\nI like trains.")),
+            (" \n ", None),
+        ] {
+            assert_eq!(normalize_bio(bio).unwrap().as_deref(), expected);
+        }
+        assert!(normalize_bio(&"é".repeat(MAX_BIO_CHARS)).is_ok());
+        for bio in ["é".repeat(MAX_BIO_CHARS + 1), "a\0b".into()] {
+            assert!(normalize_bio(&bio).is_err(), "{bio:?}");
+        }
+    }
 
     #[test]
     fn display_names_are_one_visible_line() {

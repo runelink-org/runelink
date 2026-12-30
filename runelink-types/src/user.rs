@@ -34,6 +34,18 @@ pub struct User {
     pub synced_at: Option<OffsetDateTime>,
 }
 
+/// A user with what is only shown where they are looked at on their own.
+/// Their home host has it, and other hosts ask for it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserProfile {
+    #[serde(flatten)]
+    pub user: User,
+    /// What the user says about themselves, as plain text that can have
+    /// several lines. Anyone can see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+}
+
 /// User identity: (name, host) pair used for identification and authorization.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct UserRef {
@@ -69,9 +81,9 @@ pub struct NewUser {
     pub role: UserRole,
 }
 
-/// Changes to a user. An omitted display name is unchanged, and an explicit
-/// null clears it.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// Changes to a user. Omitted fields are unchanged, and an explicit null clears
+/// one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UserUpdate {
     #[serde(
@@ -80,6 +92,12 @@ pub struct UserUpdate {
         skip_serializing_if = "Option::is_none"
     )]
     pub display_name: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::edit::nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bio: Option<Option<String>>,
 }
 
 impl User {

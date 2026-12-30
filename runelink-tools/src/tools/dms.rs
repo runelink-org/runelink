@@ -78,7 +78,7 @@ async fn fetch_users(
                     user_ref: Text(user_ref.clone()),
                     display_name: None,
                 },
-                Into::into,
+                |profile| profile.user.into(),
             );
             (Some(vec![user]), Vec::new())
         }
