@@ -181,6 +181,18 @@ pub mod profiles {
     pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
 }
 
+pub mod reactions {
+    use crate::capability::CapabilityVersion;
+
+    pub const EVENTS_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 31);
+    pub const WRITE_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 31);
+
+    pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
+    pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
+}
+
 pub mod read_positions {
     use crate::capability::CapabilityVersion;
 

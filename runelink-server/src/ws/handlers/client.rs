@@ -1182,6 +1182,26 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::MessagesDelete(message))
         }
 
+        ClientWsRequest::ReactionsCreate { message_ref, emoji } => {
+            let target = ops::messages::locate(state, &message_ref).await?;
+            let requirement = ops::reactions::auth::set(&target);
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let reactions =
+                ops::reactions::set(state, &session, target, emoji, true)
+                    .await?;
+            Ok(ClientWsReply::ReactionsCreate(reactions))
+        }
+
+        ClientWsRequest::ReactionsDelete { message_ref, emoji } => {
+            let target = ops::messages::locate(state, &message_ref).await?;
+            let requirement = ops::reactions::auth::set(&target);
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let reactions =
+                ops::reactions::set(state, &session, target, emoji, false)
+                    .await?;
+            Ok(ClientWsReply::ReactionsDelete(reactions))
+        }
+
         ClientWsRequest::ReadPositionsGetAll => {
             let session = authorize_client(
                 state,

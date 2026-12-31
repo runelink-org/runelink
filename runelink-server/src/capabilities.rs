@@ -3,8 +3,8 @@ use runelink_types::capability::{
     SupportedCapabilities,
     versions::{
         assets, auth, channels, dm_channels, dm_memberships, logins,
-        memberships, messages, presence, profiles, read_positions, server_bans,
-        server_invites, servers, system, threads, users,
+        memberships, messages, presence, profiles, reactions, read_positions,
+        server_bans, server_invites, servers, system, threads, users,
     },
 };
 
@@ -51,6 +51,8 @@ pub const fn client_websocket(
         Capability::ProfilesEvents => profiles::EVENTS_VERSIONS,
         Capability::ProfilesRead => profiles::READ_VERSIONS,
         Capability::ProfilesWrite => profiles::WRITE_VERSIONS,
+        Capability::ReactionsEvents => reactions::EVENTS_VERSIONS,
+        Capability::ReactionsWrite => reactions::WRITE_VERSIONS,
         Capability::ReadPositionsEvents => read_positions::EVENTS_VERSIONS,
         Capability::ReadPositionsRead => read_positions::READ_VERSIONS,
         Capability::ReadPositionsWrite => read_positions::WRITE_VERSIONS,
@@ -125,6 +127,8 @@ pub const fn federation_websocket(
         Capability::ProfilesEvents => profiles::EVENTS_VERSIONS,
         Capability::ProfilesRead => profiles::READ_VERSIONS,
         Capability::ProfilesWrite => profiles::WRITE_VERSIONS,
+        Capability::ReactionsEvents => reactions::EVENTS_VERSIONS,
+        Capability::ReactionsWrite => reactions::WRITE_VERSIONS,
         Capability::ReadPositionsEvents => read_positions::EVENTS_VERSIONS,
         Capability::ReadPositionsRead => read_positions::READ_VERSIONS,
         Capability::ReadPositionsWrite => &[],
@@ -195,6 +199,8 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::ProfilesEvents => &[],
         Capability::ProfilesRead => profiles::READ_VERSIONS,
         Capability::ProfilesWrite => profiles::WRITE_VERSIONS,
+        Capability::ReactionsEvents => &[],
+        Capability::ReactionsWrite => reactions::WRITE_VERSIONS,
         Capability::ReadPositionsEvents => &[],
         Capability::ReadPositionsRead => read_positions::READ_VERSIONS,
         Capability::ReadPositionsWrite => read_positions::WRITE_VERSIONS,

@@ -6,6 +6,7 @@ mod host;
 mod user;
 mod assets;
 mod profiles;
+mod reactions;
 mod state_sync;
 
 use std::time::Duration;

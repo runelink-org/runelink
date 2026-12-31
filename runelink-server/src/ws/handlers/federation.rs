@@ -6,6 +6,7 @@ use runelink_types::{
     },
     host::Host,
     presence::OwnedChannelTyping,
+    reaction::OwnedReactionsUpdate,
     read_position::ReadPosition,
     server::{FullServerMembership, ServerRef},
     user::UserRef,
@@ -323,6 +324,25 @@ pub(super) async fn handle_federation_update(
                     .await?;
                 }
             }
+        }
+
+        FederationWsUpdate::ReactionsUpdated(OwnedReactionsUpdate {
+            owner,
+            update,
+        }) => {
+            let host = update.text_channel_ref.host.clone();
+            let members = queries::memberships::get_remote_members_of(
+                &state.db_pool,
+                &TextChannelOwnerRef::new(host, owner),
+            )
+            .await?;
+            state
+                .client_ws_manager
+                .send_update_to_users(
+                    members,
+                    ClientWsUpdate::ReactionsUpdated(update),
+                )
+                .await;
         }
 
         FederationWsUpdate::AssetUrlsUpdated {
@@ -1422,6 +1442,56 @@ pub(super) async fn handle_federation_request(
             )
             .await?;
             Ok(FederationWsReply::MessagesDelete(message))
+        }
+
+        FederationWsRequest::ReactionsCreate { message_id, emoji } => {
+            let location = queries::messages::get_location(
+                &state.db_pool,
+                state.config.public_host(),
+                message_id,
+            )
+            .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::reactions::auth::federated::set(&location),
+            )
+            .await?;
+            let reactions = ops::reactions::set(
+                state,
+                &session,
+                ops::messages::MessageTarget::Local(location),
+                emoji,
+                true,
+            )
+            .await?;
+            Ok(FederationWsReply::ReactionsCreate(reactions))
+        }
+
+        FederationWsRequest::ReactionsDelete { message_id, emoji } => {
+            let location = queries::messages::get_location(
+                &state.db_pool,
+                state.config.public_host(),
+                message_id,
+            )
+            .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                ops::reactions::auth::federated::set(&location),
+            )
+            .await?;
+            let reactions = ops::reactions::set(
+                state,
+                &session,
+                ops::messages::MessageTarget::Local(location),
+                emoji,
+                false,
+            )
+            .await?;
+            Ok(FederationWsReply::ReactionsDelete(reactions))
         }
 
         FederationWsRequest::DmChannelsCreate(new_dm_channel) => {

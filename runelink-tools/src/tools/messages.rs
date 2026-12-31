@@ -6,6 +6,7 @@ use runelink_types::{
     message::MessageIdempotencyKey,
     metadata::Metadata,
     profile::ProfileRef,
+    reaction::{MessageReactions, ReactionCount},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,8 @@ pub struct MessageView {
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<ReactionView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Text<MessageRef>>,
     /// The thread started from the message.
@@ -85,6 +88,14 @@ pub struct MessageView {
         skip_serializing_if = "Option::is_none"
     )]
     pub updated_at: Option<OffsetDateTime>,
+}
+
+#[derive(Serialize)]
+pub struct ReactionView {
+    #[serde(flatten)]
+    count: ReactionCount,
+    /// Whether you are one of them.
+    is_own: bool,
 }
 
 impl MessageView {
@@ -109,6 +120,10 @@ impl MessageView {
                 .into_iter()
                 .map(|asset| AttachmentView::new(host, asset, urls))
                 .collect(),
+            reactions: message
+                .reactions
+                .map(reaction_views)
+                .unwrap_or_default(),
             metadata: message.metadata,
             created_at: message.created_at,
             displayed_created_at: message.displayed_created_at,
@@ -116,6 +131,17 @@ impl MessageView {
                 .filter(|updated_at| *updated_at != message.created_at),
         }
     }
+}
+
+fn reaction_views(reactions: MessageReactions) -> Vec<ReactionView> {
+    let MessageReactions { counts, own, .. } = reactions;
+    counts
+        .into_iter()
+        .map(|count| ReactionView {
+            is_own: own.contains(&count.emoji),
+            count,
+        })
+        .collect()
 }
 
 impl Tool for ReadMessages {
@@ -384,6 +410,59 @@ impl Tool for DeleteMessage {
             &session.api_url,
             &session.access_token,
             &self.message_ref.0,
+        )
+        .await?;
+        Ok(Done { done: true })
+    }
+}
+
+/// React to a message with an emoji.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddReaction {
+    message_ref: Text<MessageRef>,
+    /// One Unicode emoji.
+    emoji: String,
+}
+
+impl Tool for AddReaction {
+    const NAME: &'static str = "add_reaction";
+    const EFFECT: Effect = Effect::Update;
+    type Output = Done;
+
+    async fn run(self, session: &Session) -> Result<Done> {
+        requests::reactions::create(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.message_ref.0,
+            &self.emoji,
+        )
+        .await?;
+        Ok(Done { done: true })
+    }
+}
+
+/// Take back your reaction to a message.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveReaction {
+    message_ref: Text<MessageRef>,
+    emoji: String,
+}
+
+impl Tool for RemoveReaction {
+    const NAME: &'static str = "remove_reaction";
+    const EFFECT: Effect = Effect::Update;
+    type Output = Done;
+
+    async fn run(self, session: &Session) -> Result<Done> {
+        requests::reactions::delete(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.message_ref.0,
+            &self.emoji,
         )
         .await?;
         Ok(Done { done: true })

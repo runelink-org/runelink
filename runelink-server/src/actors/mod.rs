@@ -4,7 +4,7 @@
 //! Each local server has a server actor for the server itself, its channel
 //! tree, and its memberships, and each local DM channel has a DM channel actor
 //! for the DM channel and its memberships. Each text channel has a channel
-//! actor for that channel's messages, which belongs to the server or DM
+//! actor for that channel's messages and reactions, which belongs to the server or DM
 //! channel that owns the text channel (its owner). Every actor runs one
 //! operation at a time, so its changes commit and fan out in the same order.
 //!
@@ -32,6 +32,7 @@
 
 mod channel;
 mod dm_channel;
+mod reactions;
 mod server;
 mod user;
 
@@ -56,6 +57,7 @@ use runelink_types::{
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate},
     message::{Message, MessageId, MessageUpdate, NewMessage},
     profile::{FullProfile, OwnedProfile, Profile, ProfileId, ProfileUpdate},
+    reaction::{MessageReactions, ReactionChange},
     server::{
         FullServerMembership, NewServer, NewServerMembership, Server, ServerId,
         ServerMembershipUpdate, ServerMove, ServerRef, ServerUpdate,
@@ -80,7 +82,7 @@ use crate::{
     ws::{ClientWsManager, FederationWsManager},
 };
 
-use channel::ChannelOp;
+use channel::{ChannelOp, ChannelOutput, MessageOp};
 use dm_channel::{DmChannelActor, DmChannelOp, DmChannelOutput};
 use server::{ServerActor, ServerOp, ServerOutput};
 pub use user::FirstLogin;
@@ -699,7 +701,7 @@ async fn check_auth(
 
 type ServerMailbox = OwnerSender<ServerActor>;
 type DmChannelMailbox = OwnerSender<DmChannelActor>;
-type ChannelMailbox = mpsc::Sender<Envelope<ChannelOp, Message>>;
+type ChannelMailbox = mpsc::Sender<Envelope<ChannelOp, ChannelOutput>>;
 type UserMailbox = mpsc::Sender<Envelope<UserOp, UserOutput>>;
 
 #[derive(Clone, Debug)]
@@ -1193,8 +1195,8 @@ impl Actors {
         new_message: NewMessage,
         auth: Authorization,
     ) -> ApiResult<Message> {
-        let mailbox = self.channel(text_channel_id).await?;
-        send(mailbox, ChannelOp::Create(new_message), auth).await
+        let op = MessageOp::Create(new_message);
+        self.message_op(text_channel_id, op, auth).await
     }
 
     pub async fn update_message(
@@ -1204,9 +1206,8 @@ impl Actors {
         update: MessageUpdate,
         auth: Authorization,
     ) -> ApiResult<Message> {
-        let mailbox = self.channel(text_channel_id).await?;
-        let op = ChannelOp::Update { message_id, update };
-        send(mailbox, op, auth).await
+        let op = MessageOp::Update { message_id, update };
+        self.message_op(text_channel_id, op, auth).await
     }
 
     pub async fn delete_message(
@@ -1215,8 +1216,25 @@ impl Actors {
         message_id: MessageId,
         auth: Authorization,
     ) -> ApiResult<Message> {
+        let op = MessageOp::Delete(message_id);
+        self.message_op(text_channel_id, op, auth).await
+    }
+
+    /// Add or remove a user's reaction. Returns the message's reactions with
+    /// the user's own.
+    pub async fn set_reaction(
+        &self,
+        text_channel_id: TextChannelId,
+        message_id: MessageId,
+        change: ReactionChange,
+        auth: Authorization,
+    ) -> ApiResult<MessageReactions> {
+        let op = ChannelOp::SetReaction { message_id, change };
         let mailbox = self.channel(text_channel_id).await?;
-        send(mailbox, ChannelOp::Delete(message_id), auth).await
+        match send(mailbox, op, auth).await? {
+            ChannelOutput::Reactions(reactions) => Ok(reactions),
+            output => Err(unexpected(output)),
+        }
     }
 
     /// Create a home user, who can't log in without a first login.
@@ -1306,6 +1324,21 @@ impl Actors {
         let op = UserOp::DeleteRemote(account);
         match self.user_op(user_ref, op, auth).await? {
             UserOutput::Done => Ok(()),
+            output => Err(unexpected(output)),
+        }
+    }
+
+    /// Queue an operation on a text channel's actor that gives a message.
+    async fn message_op(
+        &self,
+        text_channel_id: TextChannelId,
+        op: MessageOp,
+        auth: Authorization,
+    ) -> ApiResult<Message> {
+        let mailbox = self.channel(text_channel_id).await?;
+        let op = ChannelOp::Message(op);
+        match send(mailbox, op, auth).await? {
+            ChannelOutput::Message(message) => Ok(message),
             output => Err(unexpected(output)),
         }
     }
@@ -3230,7 +3263,9 @@ mod tests {
             let (reply, result) = oneshot::channel();
             old_channel
                 .try_send(Envelope {
-                    op: ChannelOp::Create(f.message(body.into())),
+                    op: ChannelOp::Message(MessageOp::Create(
+                        f.message(body.into()),
+                    )),
                     auth: Authorization::host(),
                     reply,
                 })

@@ -144,6 +144,8 @@ tools![
     messages::SendMessage,
     messages::EditMessage,
     messages::DeleteMessage,
+    messages::AddReaction,
+    messages::RemoveReaction,
     attachments::UploadAttachment,
     attachments::FinishUpload,
     attachments::ReadAttachment,

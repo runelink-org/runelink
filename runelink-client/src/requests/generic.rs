@@ -197,6 +197,17 @@ pub async fn post_empty_authed(
     send_empty_authed(client.post(url), access_token, capability).await
 }
 
+/// Helper to put without a body, ignoring the reply, with client access token.
+pub async fn put_empty_authed(
+    client: &Client,
+    url: &str,
+    access_token: &str,
+    capability: Capability,
+) -> Result<()> {
+    debug!("putting (authenticated): {url}");
+    send_empty_authed(client.put(url), access_token, capability).await
+}
+
 async fn send_empty_authed(
     request: reqwest::RequestBuilder,
     access_token: &str,
