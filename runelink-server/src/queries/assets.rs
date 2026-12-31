@@ -364,8 +364,8 @@ pub async fn attach(
     // Also fewer if one is repeated
     if result.rows_affected() != asset_ids.len() as u64 {
         return Err(ApiError::BadRequest(
-            "Attachments must be different files that were uploaded to this \
-             channel and still exist"
+            "Attachments must be different files whose uploads to this \
+             channel were finished and that still exist"
                 .into(),
         ));
     }

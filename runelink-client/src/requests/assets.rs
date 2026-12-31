@@ -19,6 +19,9 @@ use super::{
     user_path,
 };
 
+/// The most to read of why a file couldn't be sent or downloaded.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
+
 /// Start uploading a file to the asset store that a text channel's messages
 /// use, so that messages there can have it as an attachment. Then [`send_file`]
 /// sends it to the returned URL, and [`complete`] finishes the upload. If one of
@@ -194,11 +197,18 @@ fn without_url(error: reqwest::Error) -> Error {
     error.without_url().into()
 }
 
-async fn check_status(response: Response) -> Result<Response> {
+async fn check_status(mut response: Response) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
-    let message = response.text().await.unwrap_or_default();
+    // Whoever has the file chooses how much to reply with
+    let mut message = Vec::new();
+    while message.len() < MAX_ERROR_BYTES
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        message.extend_from_slice(&chunk);
+    }
+    let message = String::from_utf8_lossy(&message).into_owned();
     Err(Error::from_status(status, message))
 }

@@ -9,7 +9,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::{Done, UserView, is_empty, metadata_patch, profiles::ProfileView};
+use super::{
+    Done, UserView,
+    attachments::{AttachmentView, asset_ids},
+    is_empty, metadata_patch,
+    profiles::ProfileView,
+};
 use crate::{
     Effect, Error, Result, Session, Tool,
     text::{Position, Text, id_on},
@@ -78,14 +83,6 @@ pub struct MessageView {
     pub updated_at: Option<OffsetDateTime>,
 }
 
-#[derive(Serialize)]
-pub struct AttachmentView {
-    asset_ref: Text<AssetRef>,
-    name: String,
-    content_type: String,
-    size: u64,
-}
-
 impl From<Message> for MessageView {
     fn from(message: Message) -> Self {
         let host = &message.host;
@@ -105,12 +102,7 @@ impl From<Message> for MessageView {
             attachments: message
                 .attachments
                 .into_iter()
-                .map(|asset| AttachmentView {
-                    asset_ref: Text(AssetRef::new(host.clone(), asset.id)),
-                    name: asset.name,
-                    content_type: asset.content_type,
-                    size: asset.size,
-                })
+                .map(|asset| AttachmentView::new(host, asset))
                 .collect(),
             metadata: message.metadata,
             created_at: message.created_at,
@@ -257,7 +249,11 @@ impl Tool for MarkRead {
 pub struct SendMessage {
     /// From `list_channels`, `get_thread`, `list_dms`, or `list_unread`.
     text_channel_ref: Text<TextChannelRef>,
+    /// Can be empty, such as for only attachments.
     body: String,
+    /// The `asset_ref`s of files from `upload_attachment`, in order.
+    #[serde(default)]
+    attachments: Vec<Text<AssetRef>>,
     /// A message in the same text channel.
     reply_to: Option<Text<MessageRef>>,
     /// Data for apps.
@@ -298,6 +294,7 @@ impl Tool for SendMessage {
                 displayed_created_at: self.displayed_created_at,
                 ..session.new_message(
                     self.body,
+                    asset_ids(host, self.attachments)?,
                     self.metadata,
                     self.idempotency_key,
                 )
@@ -321,8 +318,8 @@ pub struct EditMessage {
     body: Option<String>,
     /// Replaces all of it. Empty to remove it.
     metadata: Option<Metadata>,
-    /// The `asset_ref`s of those to keep, in order. Others are deleted. Left
-    /// out, all are kept.
+    /// The `asset_ref`s of those to keep and of new ones, in order. Others are
+    /// deleted. Left out, all are kept.
     attachments: Option<Vec<Text<AssetRef>>>,
 }
 
@@ -334,14 +331,7 @@ impl Tool for EditMessage {
     async fn run(self, session: &Session) -> Result<MessageView> {
         let attachments = self
             .attachments
-            .map(|assets| {
-                assets
-                    .into_iter()
-                    .map(|Text(asset)| {
-                        id_on(&self.message_ref.0.host, "attachments", asset)
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })
+            .map(|assets| asset_ids(&self.message_ref.0.host, assets))
             .transpose()?;
         let message = requests::messages::update(
             &session.client,

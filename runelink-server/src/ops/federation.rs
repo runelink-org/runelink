@@ -7,6 +7,7 @@ use runelink_types::{
     ws::{FederationWsReply, FederationWsRequest, FederationWsUpdate},
 };
 use sqlx::PgConnection;
+use url::Url;
 
 use crate::{
     auth::Session,
@@ -300,11 +301,14 @@ pub(super) async fn send(
 /// with hosts of the same scheme (HTTPS or plain HTTP), so this explains why
 /// it can't be reached.
 async fn answers_over_other_scheme(state: &AppState, host: &Host) -> bool {
+    let url = format!("{}/ping", host.api_url(!state.config.secure));
+    let Ok(url) = Url::parse(&url) else {
+        return false;
+    };
     // The HTTP client's resolver checks host names, but not literal IPs.
-    if !state.peer_policy.allows_literal(host) {
+    if !state.peer_policy.allows_literal(&url) {
         return false;
     }
-    let url = format!("{}/ping", host.api_url(!state.config.secure));
     let Ok(response) = state
         .http_client
         .get(url)

@@ -3,9 +3,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    Error, Result, Session, Tool, ToolDefinition, define, run, text::Text,
+    Content, Error, Result, Session, Tool, ToolDefinition, define, run,
+    text::Text,
 };
 
+mod attachments;
 mod bans;
 mod channels;
 mod dms;
@@ -67,12 +69,12 @@ macro_rules! tools {
             vec![$(define::<$tool>()),+]
         }
 
-        /// Call a tool by name, returning its result as JSON.
+        /// Call a tool by name.
         pub async fn call(
             session: &Session,
             name: &str,
             arguments: Map<String, Value>,
-        ) -> Result<String> {
+        ) -> Result<Vec<Content>> {
             match name {
                 $(<$tool as Tool>::NAME => {
                     run::<$tool>(session, arguments).await
@@ -142,6 +144,9 @@ tools![
     messages::SendMessage,
     messages::EditMessage,
     messages::DeleteMessage,
+    attachments::UploadAttachment,
+    attachments::FinishUpload,
+    attachments::ReadAttachment,
     logins::ListLogins,
     logins::CreatePassword,
     logins::CreateApiToken,
