@@ -6,8 +6,8 @@ use runelink_types::{
     MessageRef, NewMessage, NewServerThread, ServerChannelRef, ServerRef,
     ServerThread, ServerThreadPageCursor, ServerThreadPageQuery,
     ServerThreadRef, ServerThreadSort, ServerThreadUpdate, SortDirection,
-    TextChannelRef, message::MessageIdempotencyKey, metadata::Metadata,
-    profile::ProfileRef,
+    TextChannelRef, asset::AssetRef, message::MessageIdempotencyKey,
+    metadata::Metadata, profile::ProfileRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
 use super::{
-    Done, UserView, is_empty, metadata_patch, profiles::ProfileView, text_patch,
+    Done, UserView, attachments::asset_ids, is_empty, metadata_patch,
+    profiles::ProfileView, text_patch,
 };
 use crate::{
     Effect, Error, Result, Session, Tool,
@@ -23,7 +24,8 @@ use crate::{
 };
 
 /// List the threads in a text channel or the posts in a forum, most recently
-/// active first by default.
+/// active first by default. `get_message` gives any attachments of a
+/// `starter_message`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListThreads {
@@ -230,7 +232,8 @@ impl Tool for ListJoinedThreads {
     }
 }
 
-/// Get a thread or post. Its messages are in its `text_channel_ref`.
+/// Get a thread or post. Its messages are in its `text_channel_ref`, and
+/// `get_message` gives any attachments of its `starter_message`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetThread {
@@ -266,6 +269,10 @@ pub struct CreateThread {
     title: Option<String>,
     /// The post, or the first message in the thread, as Markdown.
     body: Option<String>,
+    /// The `asset_ref`s of files from `upload_attachment`, in order, for the
+    /// message that `body` sends.
+    #[serde(default)]
+    attachments: Vec<Text<AssetRef>>,
     /// Data for apps.
     metadata: Option<Metadata>,
     /// Data for apps on the message that `body` sends.
@@ -289,14 +296,15 @@ impl Tool for CreateThread {
 
     async fn run(self, session: &Session) -> Result<ThreadView> {
         if self.body.is_none()
-            && (self.message_metadata.is_some()
+            && (!self.attachments.is_empty()
+                || self.message_metadata.is_some()
                 || self.idempotency_key.is_some()
                 || self.profile_ref.is_some()
                 || self.displayed_created_at.is_some())
         {
             return Err(Error::InvalidArguments(
-                "message_metadata, idempotency_key, profile_ref, and \
-                 displayed_created_at need a body"
+                "attachments, message_metadata, idempotency_key, profile_ref, \
+                 and displayed_created_at need a body"
                     .into(),
             ));
         }
@@ -305,11 +313,13 @@ impl Tool for CreateThread {
             .profile_ref
             .map(|Text(profile_ref)| id_on(host, "profile_ref", profile_ref))
             .transpose()?;
+        let attachments = asset_ids(host, self.attachments)?;
         let message = self.body.map(|body| NewMessage {
             profile_id,
             displayed_created_at: self.displayed_created_at,
             ..session.new_message(
                 body,
+                attachments,
                 self.message_metadata,
                 self.idempotency_key,
             )

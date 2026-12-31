@@ -175,14 +175,20 @@ pub async fn update_store_limits(
     get_store_limits(state, text_channel_ref).await
 }
 
-/// Clients send files to, or show files from, the URLs a host gives them,
-/// which must be as secure as the host. They may be of another host, such as
-/// of a storage service.
+/// Clients and this host's tools send files to, or read files from, the URLs a
+/// host gives them, which must be as secure as the host. They may be of another
+/// host, such as of a storage service.
 fn check_remote_url(state: &AppState, host: &Host, url: &str) -> ApiResult<()> {
-    let is_valid = url::Url::parse(url).is_ok_and(|url| {
-        url.scheme() == "https"
-            || !state.config.secure && url.scheme() == "http"
-    });
+    // AI models put them in quotes in shell commands
+    let is_plain = url
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]@!&*+,=%".contains(c));
+    let is_valid = is_plain
+        // Clients may not parse a scheme in uppercase
+        && (url.starts_with("https://")
+            || !state.config.secure && url.starts_with("http://"))
+        && url::Url::parse(url)
+            .is_ok_and(|url| state.peer_policy.allows_literal(&url));
     if !is_valid {
         return Err(ApiError::Internal(format!(
             "{host} replied with an invalid file URL"

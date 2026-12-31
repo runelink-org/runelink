@@ -6,6 +6,7 @@ use std::{
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use runelink_types::Host;
 use tokio::net::{ToSocketAddrs, lookup_host};
+use url::Url;
 
 /// Which addresses this host connects to federation peers at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +48,14 @@ impl PeerPolicy {
         self == Self::AnyAddress || is_public(ip)
     }
 
-    /// Whether `host` is allowed, if it is a literal IP address. Those aren't
-    /// resolved, so the HTTP client's resolver never sees them.
-    pub fn allows_literal(self, host: &Host) -> bool {
-        match host.authority().parse::<SocketAddr>() {
-            Ok(addr) => self.allows(addr.ip()),
-            Err(_) => true,
+    /// Whether a URL's host is allowed, if it is a literal IP address. Those
+    /// aren't resolved, so the HTTP client's resolver never sees them.
+    pub fn allows_literal(self, url: &Url) -> bool {
+        match url.host() {
+            Some(url::Host::Ipv4(ip)) => self.allows(ip.into()),
+            Some(url::Host::Ipv6(ip)) => self.allows(ip.into()),
+            Some(url::Host::Domain(_)) => true,
+            None => false,
         }
     }
 
@@ -121,6 +124,7 @@ fn is_public(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use runelink_types::Host;
+    use url::Url;
 
     use super::PeerPolicy;
 
@@ -163,9 +167,9 @@ mod tests {
             ("127.0.0.1", false),
             ("[::1]:7001", false),
         ] {
-            let host = Host::parse(host).unwrap();
+            let url = Url::parse(&format!("http://{host}/ping")).unwrap();
             assert_eq!(
-                PeerPolicy::PublicOnly.allows_literal(&host),
+                PeerPolicy::PublicOnly.allows_literal(&url),
                 allowed,
                 "{host}"
             );

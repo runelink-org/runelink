@@ -374,6 +374,8 @@ mod tests {
             client: reqwest::Client::new(),
             api_url: "http://127.0.0.1:7000".into(),
             public_url: "https://chat.example.com".into(),
+            public_api_url: "https://example.com".into(),
+            file_client: reqwest::Client::new(),
             access_token: String::new(),
             user_ref: "alice@example.com".parse().expect("valid"),
         };

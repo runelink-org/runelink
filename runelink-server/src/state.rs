@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use runelink_types::Host;
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -44,12 +43,7 @@ impl AppState {
         &self,
         url: Url,
     ) -> Result<T, String> {
-        // The HTTP client's resolver checks host names, but not literal IPs.
-        let is_allowed = url
-            .host_str()
-            .and_then(|host| Host::parse(host).ok())
-            .is_some_and(|host| self.peer_policy.allows_literal(&host));
-        if !is_allowed {
+        if !self.peer_policy.allows_literal(&url) {
             return Err("the peer policy refuses its address".into());
         }
         let mut response = self

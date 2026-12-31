@@ -114,10 +114,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app_state = AppState {
             config: config.clone(),
             db_pool: db_pool.clone(),
-            // Signing keys and app metadata are fetched from their exact
-            // URL, never from where it redirects or through a proxy, and only
-            // at addresses the peer policy allows. A stalled peer can't hold
-            // a request.
+            // Signing keys, app metadata, and files for tools are fetched
+            // from their exact URL, never from where it redirects or through
+            // a proxy, and only at addresses the peer policy allows. A
+            // stalled peer can't hold a request.
             http_client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
