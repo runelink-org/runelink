@@ -439,10 +439,15 @@ impl TestUser {
         &self,
         host: &Host,
         asset_ids: Vec<AssetId>,
+        download: bool,
     ) -> Result<Vec<AssetUrl>, Error> {
         let host = host.clone();
         let reply = self
-            .request(ClientWsRequest::AssetsGetUrls { host, asset_ids })
+            .request(ClientWsRequest::AssetsGetUrls {
+                host,
+                asset_ids,
+                download,
+            })
             .await?;
         let ClientWsReply::AssetsGetUrls(urls) = reply else {
             panic!("unexpected reply: {reply:?}");

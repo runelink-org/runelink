@@ -63,18 +63,20 @@ pub trait AssetStorage: Debug + Send + Sync {
     /// Delete the file of an asset, if it is stored.
     async fn delete(&self, asset_id: AssetId) -> ApiResult<()>;
 
-    /// Sign a URL for each asset, which anyone who has it can download the file
-    /// with for a few minutes. If the host is secure, they must use HTTPS.
+    /// Sign a URL for each asset, which anyone who has it can get the file with
+    /// for a few minutes. If the host is secure, they must use HTTPS.
     ///
-    /// Downloads must have the [`content_disposition`] and content type of the
-    /// asset, so that browsers never show a file as a page. URLs last for
+    /// Responses must have the asset's [`content_type`] and
+    /// [`content_disposition`], so that browsers never show a file as a page
+    /// that can run scripts. URLs last for
     /// [`URL_LIFETIME`](crate::asset_urls::URL_LIFETIME). They can name the
     /// `user` they are for, so that their use can be traced, unless they are
     /// for several users.
     fn sign_urls(
         &self,
-        asset_ids: Vec<AssetId>,
+        assets: Vec<Asset>,
         user: Option<&UserRef>,
+        download: bool,
     ) -> SignedUrls;
 
     /// Respond to the download of a file with one of the host's own URLs, from
@@ -218,14 +220,89 @@ pub async fn remove_file(path: &Path) -> ApiResult<()> {
     }
 }
 
-/// Makes browsers download a file under its name, and never show it as a page.
-fn content_disposition(asset: &Asset) -> String {
+/// The content types of files that browsers may show, which can't run scripts.
+/// Uploaders choose the content type, so it must be exactly one of these. For
+/// example, browsers take "image/png;,text/html" for a page. Nothing else stops
+/// scripts in files from a bucket.
+const SHOWN_TYPES: &[&str] = &[
+    "application/pdf",
+    "audio/aac",
+    "audio/flac",
+    "audio/m4a",
+    "audio/mp4",
+    "audio/mpeg",
+    "audio/ogg",
+    "audio/wav",
+    "audio/webm",
+    "audio/x-m4a",
+    "audio/x-wav",
+    "image/avif",
+    "image/bmp",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "text/plain",
+    "video/mp4",
+    "video/ogg",
+    "video/quicktime",
+    "video/webm",
+];
+
+/// The content type to send a file with. Browsers don't take text for UTF-8
+/// otherwise.
+fn content_type(asset: &Asset) -> &str {
+    match asset.content_type.as_str() {
+        "text/plain" => "text/plain; charset=utf-8",
+        content_type => content_type,
+    }
+}
+
+/// Makes browsers save a file under its name, if it is a `download` or could be
+/// unsafe to show, and show it otherwise.
+fn content_disposition(asset: &Asset, download: bool) -> String {
+    let is_shown =
+        !download && SHOWN_TYPES.contains(&asset.content_type.as_str());
+    let kind = if is_shown { "inline" } else { "attachment" };
     let file_name = utf8_percent_encode(&asset.name, NON_ALPHANUMERIC);
-    format!("attachment; filename*=UTF-8''{file_name}")
+    format!("{kind}; filename*=UTF-8''{file_name}")
 }
 
 /// Logs why storing, reading, or deleting a file failed, without telling clients.
 pub fn storage_error(reason: impl Display) -> ApiError {
     log::error!("Asset storage failed: {reason}");
     ApiError::Internal("Asset storage failed".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browsers_only_show_files_that_cannot_run_scripts() {
+        let disposition = |content_type: &str, download| {
+            let asset = Asset {
+                id: AssetId::new(),
+                name: "a b".into(),
+                content_type: content_type.into(),
+                size: 1,
+            };
+            content_disposition(&asset, download)
+        };
+        let shown = "inline; filename*=UTF-8''a%20b";
+        let saved = "attachment; filename*=UTF-8''a%20b";
+        for content_type in ["image/png", "application/pdf"] {
+            assert_eq!(disposition(content_type, false), shown);
+            assert_eq!(disposition(content_type, true), saved);
+        }
+        for content_type in [
+            "text/html",
+            "image/svg+xml",
+            "video/a+xml",
+            "image/png;,text/html",
+            "application/octet-stream",
+        ] {
+            assert_eq!(disposition(content_type, false), saved);
+        }
+    }
 }

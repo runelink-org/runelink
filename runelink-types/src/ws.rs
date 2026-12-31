@@ -344,6 +344,9 @@ pub enum ClientWsRequest {
     AssetsGetUrls {
         host: Host,
         asset_ids: Vec<AssetId>,
+        /// Whether browsers save the files, rather than show those they can.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        download: bool,
     },
     // Only host admins get and change limits, of their own host
     /// Get how much a user of any host can upload to this host.
@@ -1103,6 +1106,8 @@ pub enum FederationWsRequest {
     },
     AssetsGetUrls {
         asset_ids: Vec<AssetId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        download: bool,
     },
     /// Create a DM channel on this host with the delegated user.
     DmChannelsCreate(NewDmChannel),

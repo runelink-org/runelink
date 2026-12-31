@@ -149,9 +149,9 @@ impl ActorCtx {
         message: &Message,
     ) {
         let host = message.host.clone();
-        let asset_ids: Vec<_> =
-            message.attachments.iter().map(|asset| asset.id).collect();
-        let urls = match self.asset_storage.sign_urls(asset_ids.clone(), None) {
+        let assets = message.attachments.clone();
+        let asset_ids: Vec<_> = assets.iter().map(|asset| asset.id).collect();
+        let urls = match self.asset_storage.sign_urls(assets, None, false) {
             SignedUrls::Ready(urls) => urls_or_none(urls),
             SignedUrls::Deferred(urls) => {
                 let promise = AssetUrls {
@@ -1569,8 +1569,9 @@ mod tests {
 
         fn sign_urls(
             &self,
-            _: Vec<AssetId>,
+            _: Vec<Asset>,
             _: Option<&UserRef>,
+            _: bool,
         ) -> SignedUrls {
             unimplemented!()
         }

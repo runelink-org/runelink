@@ -216,6 +216,7 @@ impl Tool for ReadAttachment {
             &session.access_token,
             &host,
             &[id],
+            false,
         )
         .await?
         .into_iter()

@@ -295,14 +295,14 @@ pub async fn complete(
 
 /// The given assets that can be downloaded, with the server or DM channel that
 /// owns the channel of each.
-pub async fn get_owners_of_complete(
+pub async fn get_complete_with_owners(
     pool: &DbPool,
     asset_ids: &[AssetId],
-) -> ApiResult<Vec<(AssetId, TextChannelOwner)>> {
+) -> ApiResult<Vec<(Asset, TextChannelOwner)>> {
     let rows = sqlx::query!(
         r#"
-        SELECT a.id AS "id: AssetId", c.server_id AS "server_id?",
-            s.dm_channel_id
+        SELECT a.id AS "id: AssetId", a.name, a.content_type, a.size,
+            c.server_id AS "server_id?", s.dm_channel_id
         FROM assets a
         JOIN asset_stores s ON s.id = a.asset_store_id
         LEFT JOIN server_channels c ON c.id = s.server_channel_id
@@ -314,8 +314,15 @@ pub async fn get_owners_of_complete(
     .await?;
     rows.into_iter()
         .map(|row| {
-            super::channels::owner(row.server_id, row.dm_channel_id)
-                .map(|owner| (row.id, owner))
+            let owner =
+                super::channels::owner(row.server_id, row.dm_channel_id)?;
+            let asset = Asset {
+                id: row.id,
+                name: row.name,
+                content_type: row.content_type,
+                size: row.size.unsigned_abs(),
+            };
+            Ok((asset, owner))
         })
         .collect()
 }
