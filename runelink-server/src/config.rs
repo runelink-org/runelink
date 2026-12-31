@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
@@ -88,6 +89,16 @@ pub struct HostConfig {
     pub public_url: String,
     /// The page of a web client where users log in to connect an app.
     pub login_page: Url,
+    /// Where calls' media is received, if this host has calls.
+    pub call_addrs: Option<CallAddrs>,
+}
+
+/// Where calls' media is received, over both UDP and TCP.
+#[derive(Clone, Copy, Debug)]
+pub struct CallAddrs {
+    pub bind: SocketAddr,
+    /// Where clients reach `bind`
+    pub public: SocketAddr,
 }
 
 impl HostConfig {
@@ -156,6 +167,7 @@ impl HostConfig {
             min_free_disk_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
             public_url: "http://localhost:7000".into(),
             login_page: default_login_page(),
+            call_addrs: None,
         }
     }
 
@@ -275,6 +287,8 @@ struct RawHostConfig {
     public_url: Option<Url>,
     #[serde(default = "default_login_page")]
     login_page: Url,
+    call_bind_addr: Option<SocketAddr>,
+    call_public_addr: Option<SocketAddr>,
 }
 
 impl RawHostConfig {
@@ -336,6 +350,29 @@ impl RawHostConfig {
                     .into(),
             ));
         }
+        let call_addrs = match (self.call_bind_addr, self.call_public_addr) {
+            (None, None) => None,
+            (Some(bind), public) => Some(CallAddrs {
+                bind,
+                public: public.unwrap_or(bind),
+            }),
+            (None, Some(_)) => {
+                return Err(invalid(
+                    "call_public_addr needs call_bind_addr".into(),
+                ));
+            }
+        };
+        if call_addrs.is_some_and(|addrs| {
+            addrs.public.ip().is_unspecified()
+                || addrs.public.port() == 0
+                || addrs.bind.port() == 0
+        }) {
+            return Err(invalid(
+                "call_public_addr must be the IP address and port that \
+                 clients reach call_bind_addr at, whose port can't be 0"
+                    .into(),
+            ));
+        }
         let bind_port = self.bind_port.unwrap_or(self.public_port);
         let key_dir = self
             .key_dir
@@ -359,6 +396,7 @@ impl RawHostConfig {
             min_free_disk_bytes: self.min_free_disk_bytes,
             public_url: public_origin,
             login_page: self.login_page,
+            call_addrs,
         })
     }
 }

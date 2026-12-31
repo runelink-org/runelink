@@ -1,6 +1,7 @@
 use crate::{
     auth::{Principal, Requirement, Session, authorize},
     error::ApiResult,
+    sfu,
     state::AppState,
     ws,
 };
@@ -67,6 +68,7 @@ pub fn router() -> Router<AppState> {
         // Mount websocket routers
         .route("/ws/client", get(ws::client_ws))
         .route("/ws/federation", get(ws::federation_ws))
+        .route("/internal/sfu", get(sfu::connect))
         // API routes
         .route("/ping", get(ping))
         .route("/logins", get(logins::get_all))
