@@ -208,7 +208,12 @@ async fn send(request: RequestBuilder) -> ApiResult<Option<Response>> {
         return Ok(None);
     }
     let reason = format_args!("{status} {code:?}");
-    Err(if status.is_server_error() {
+    let may_work_later = status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
+        );
+    Err(if may_work_later {
         unavailable(reason)
     } else {
         storage_error(reason)

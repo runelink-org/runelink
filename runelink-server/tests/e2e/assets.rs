@@ -693,7 +693,8 @@ async fn files_can_be_stored_in_a_bucket() {
 
     let stored = files.lock().unwrap().take();
     let upload = alice.start_upload(&text_channel, 4).await.unwrap();
-    assert!(put(&upload.url, "file").await.is_err());
+    let refused = put(&upload.url, "file").await;
+    assert_refused(refused, HostErrorKind::Unavailable);
     *files.lock().unwrap() = stored;
     // The service still stores a file after its client disconnects, so it must
     // not replace a later one
