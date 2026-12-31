@@ -64,14 +64,14 @@ pub trait AssetStorage: Debug + Send + Sync {
     async fn delete(&self, asset_id: AssetId) -> ApiResult<()>;
 
     /// Sign a URL for each asset, which anyone who has it can get the file with
-    /// for a few minutes. If the host is secure, they must use HTTPS.
+    /// for a day. If the host is secure, they must use HTTPS.
     ///
     /// Responses must have the asset's [`content_type`] and
     /// [`content_disposition`], so that browsers never show a file as a page
     /// that can run scripts. URLs last for
-    /// [`URL_LIFETIME`](crate::asset_urls::URL_LIFETIME). They can name the
-    /// `user` they are for, so that their use can be traced, unless they are
-    /// for several users.
+    /// [`DOWNLOAD_URL_LIFETIME`](crate::asset_urls::DOWNLOAD_URL_LIFETIME).
+    /// They can name the `user` they are for, so that their use can be traced,
+    /// unless they are for several users.
     fn sign_urls(
         &self,
         assets: Vec<Asset>,

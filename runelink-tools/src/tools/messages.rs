@@ -25,7 +25,7 @@ use crate::{
 /// Read messages in a text channel, thread, or DM, the newest ones by default,
 /// without marking them as read. Deleted ones have no body. Read
 /// attachments with `read_attachment`, or download them from their `url`, which
-/// works for a few minutes, for anyone who has it.
+/// works for a day, for anyone who has it.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadMessages {

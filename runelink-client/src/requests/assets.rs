@@ -96,7 +96,7 @@ pub async fn delete(
     delete_authed(client, &url, access_token, Capability::AssetsWrite).await
 }
 
-/// Get URLs to download assets of one host, which only work for a few minutes.
+/// Get URLs to download assets of one host, which only work for a day.
 /// Assets that no longer exist are left out. With `download`, browsers save the
 /// files, rather than show those they can.
 pub async fn fetch_urls(
