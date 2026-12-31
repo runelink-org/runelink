@@ -3,7 +3,7 @@ CREATE TABLE message_reactions (
     emoji TEXT NOT NULL,
     user_name TEXT NOT NULL,
     user_host TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (message_id, emoji, user_name, user_host),
     FOREIGN KEY (user_name, user_host)
         REFERENCES users (name, host)
