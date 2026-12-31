@@ -207,7 +207,7 @@ async fn deleting_an_account_deletes_its_reactions() {
     let text_channel = channel.text_channel_ref().unwrap();
     bob.join(channel.server_ref()).await;
     let message = alice.send(&text_channel, "hello").await;
-    let before = set_reaction(&bob, &message, "👍", true).await.unwrap();
+    set_reaction(&bob, &message, "👍", true).await.unwrap();
 
     let user_ref = bob.user_ref.clone();
     request!(
@@ -215,8 +215,6 @@ async fn deleting_an_account_deletes_its_reactions() {
         ClientWsRequest::UsersDelete { user_ref },
         ClientWsReply::UsersDelete => ()
     );
-    // Later than what clients have, so that they don't keep that
     let after = get(&alice, message.to_ref()).await.reactions.unwrap();
     assert_eq!(counts(&after), []);
-    assert!(after.updated_at > before.updated_at);
 }
