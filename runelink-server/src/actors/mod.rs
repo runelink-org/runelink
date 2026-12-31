@@ -73,6 +73,7 @@ use tokio::sync::{Mutex, RwLock, RwLockWriteGuard, mpsc, oneshot};
 use crate::{
     asset_storage::{AssetStorage, SignedUrls, urls_or_none},
     auth::{Authorization, Facts, Role},
+    calls::Calls,
     config::HostConfig,
     db::{self, DbPool},
     error::{ApiError, ApiResult},
@@ -97,6 +98,7 @@ pub struct ActorCtx {
     asset_storage: Arc<dyn AssetStorage>,
     client_ws_manager: ClientWsManager,
     federation_ws_manager: FederationWsManager,
+    calls: Calls,
 }
 
 impl ActorCtx {
@@ -106,6 +108,7 @@ impl ActorCtx {
         asset_storage: Arc<dyn AssetStorage>,
         client_ws_manager: ClientWsManager,
         federation_ws_manager: FederationWsManager,
+        calls: Calls,
     ) -> Self {
         Self {
             db_pool,
@@ -113,6 +116,7 @@ impl ActorCtx {
             asset_storage,
             client_ws_manager,
             federation_ws_manager,
+            calls,
         }
     }
 
@@ -131,6 +135,7 @@ impl ActorCtx {
     }
 
     async fn send(&self, targets: &Targets, update: Update) {
+        self.calls.update_access(&update.client);
         let _ = self
             .client_ws_manager
             .send_update_to_users(&targets.local_users, update.client)
@@ -557,6 +562,11 @@ async fn run_owner<A: OwnerActor>(
             Ok((tx, outcome)) => match tx.commit().await {
                 Ok(()) => Ok(outcome),
                 Err(error) => {
+                    // Someone may have lost access to a call. Those who didn't
+                    // can join again.
+                    if let TextChannelOwner::Server(server_id) = owner {
+                        ctx.calls.end_all(server_id);
+                    }
                     // The commit may have gone through anyway, so the state
                     // is reloaded rather than trusted. If that fails too, the
                     // owner's actors stop and start again from the database.
@@ -1547,7 +1557,7 @@ mod tests {
     use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
     use super::*;
-    use crate::{auth::Requirement, bearer_auth::ClientAuth};
+    use crate::{auth::Requirement, bearer_auth::ClientAuth, sfu::SfuLink};
 
     /// None of the tests have messages with files.
     #[derive(Debug)]
@@ -1642,6 +1652,7 @@ mod tests {
             Arc::new(NoFiles),
             clients,
             FederationWsManager::new(),
+            Calls::new(SfuLink::new().0),
         ));
         Fixture {
             actors,

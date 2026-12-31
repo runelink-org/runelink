@@ -5,7 +5,7 @@ use url::Url;
 
 use crate::{
     actors::Actors, asset_storage::AssetStorage, asset_uploads::AssetUploads,
-    asset_urls::HostUrls, config::HostConfig, db::DbPool,
+    asset_urls::HostUrls, calls::Calls, config::HostConfig, db::DbPool,
     key_manager::KeyManager, oauth::AuthorizationCodes,
     peer_policy::PeerPolicy, presence::Presence, sfu::SfuLink, ws,
 };
@@ -33,6 +33,7 @@ pub struct AppState {
     pub actors: Actors,
     pub presence: Presence,
     pub authorization_codes: AuthorizationCodes,
+    pub calls: Calls,
     pub sfu: SfuLink,
 }
 

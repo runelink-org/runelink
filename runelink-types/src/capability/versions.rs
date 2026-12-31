@@ -47,6 +47,15 @@ pub mod auth {
     pub const TOKEN_VERSIONS: &[CapabilityVersion] = &[TOKEN_VERSION];
 }
 
+pub mod calls {
+    use crate::capability::CapabilityVersion;
+
+    pub const CALLS_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 31);
+
+    pub const CALLS_VERSIONS: &[CapabilityVersion] = &[CALLS_VERSION];
+}
+
 pub mod channels {
     use crate::capability::CapabilityVersion;
     pub const UPDATE_VERSION: CapabilityVersion =

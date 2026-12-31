@@ -129,6 +129,17 @@ impl TestUser {
 
     /// Creates a public server on the user's home host, with a text channel.
     pub async fn create_channel(&self) -> ServerChannel {
+        self.create_channel_of(ServerChannelKind::Text)
+            .await
+            .unwrap()
+    }
+
+    /// Creates a public server on the user's home host, with a channel of this
+    /// kind.
+    pub async fn create_channel_of(
+        &self,
+        kind: ServerChannelKind,
+    ) -> Result<ServerChannel, Error> {
         let new_server = NewServer {
             title: "Test server".into(),
             description: None,
@@ -145,20 +156,22 @@ impl TestUser {
             ClientWsReply::ServersCreate(server) => server
         );
         let new_channel = NewServerChannel {
-            kind: ServerChannelKind::Text,
+            kind,
             title: "general".into(),
             description: None,
             metadata: None,
             parent_channel_id: None,
         };
-        request!(
-            self,
-            ClientWsRequest::ChannelsCreate {
+        let reply = self
+            .request(ClientWsRequest::ChannelsCreate {
                 server_ref: server.to_ref(),
                 new_channel,
-            },
-            ClientWsReply::ChannelsCreate(channel) => channel
-        )
+            })
+            .await?;
+        let ClientWsReply::ChannelsCreate(channel) = reply else {
+            panic!("unexpected reply: {reply:?}");
+        };
+        Ok(channel)
     }
 
     pub async fn join(&self, server_ref: ServerRef) {

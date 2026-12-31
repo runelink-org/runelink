@@ -43,6 +43,7 @@ use crate::{
     auth::Principal,
     auth_service,
     bearer_auth::FederationAuth,
+    calls,
     capabilities::{
         client_websocket, federation_websocket, log_version_mismatches,
     },
@@ -534,6 +535,7 @@ pub async fn federation_socket_loop(
     mut outbound_rx: mpsc::UnboundedReceiver<FederationWsEnvelope>,
 ) {
     state.presence.peer_connected(host.clone());
+    calls::peer_changed(&state, &host);
     let mut handling: Option<Handling<'_>> = None;
     let mut pings = ping_interval();
     let mut receive_deadline = Instant::now() + RECEIVE_TIMEOUT;
@@ -606,6 +608,7 @@ pub async fn federation_socket_loop(
         .federation_ws_manager
         .deregister_connection(conn_id)
         .await;
+    calls::peer_changed(&state, &host);
     state.presence.peer_disconnected(host);
 }
 

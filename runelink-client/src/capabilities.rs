@@ -1,7 +1,7 @@
 use runelink_types::capability::{
     Capability, CapabilityVersion, preferred_version,
     versions::{
-        assets, auth, channels, dm_channels, dm_memberships, logins,
+        assets, auth, calls, channels, dm_channels, dm_memberships, logins,
         memberships, messages, presence, profiles, read_positions, server_bans,
         server_invites, servers, system, threads, users,
     },
@@ -20,6 +20,7 @@ pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
         Capability::AuthSignup => auth::SIGNUP_VERSIONS,
         Capability::AuthToken => auth::TOKEN_VERSIONS,
         Capability::AuthUserinfo => &[],
+        Capability::Calls => &[],
         Capability::ChannelsUpdate => channels::UPDATE_VERSIONS,
         Capability::ChannelsCreate => channels::CREATE_VERSIONS,
         Capability::ChannelsDelete => channels::DELETE_VERSIONS,
@@ -95,6 +96,7 @@ pub const fn client_websocket(
         Capability::AuthSignup => auth::SIGNUP_VERSIONS,
         Capability::AuthToken => auth::TOKEN_VERSIONS,
         Capability::AuthUserinfo => &[],
+        Capability::Calls => calls::CALLS_VERSIONS,
         Capability::ChannelsUpdate => channels::UPDATE_VERSIONS,
         Capability::ChannelsCreate => channels::CREATE_VERSIONS,
         Capability::ChannelsDelete => channels::DELETE_VERSIONS,

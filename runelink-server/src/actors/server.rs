@@ -211,7 +211,9 @@ async fn apply(
         }
 
         ServerOp::CreateChannel(new_channel) => {
-            if new_channel.kind == ServerChannelKind::Voice {
+            if new_channel.kind == ServerChannelKind::Voice
+                && ctx.config.call_addrs.is_none()
+            {
                 return Err(bad_request("This host has no calls"));
             }
             if let Some(parent_id) = new_channel.parent_channel_id {

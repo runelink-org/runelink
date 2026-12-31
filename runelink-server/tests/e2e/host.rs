@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io::Write,
-    net::TcpListener,
+    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command},
     thread,
@@ -26,6 +26,8 @@ pub const MAX_DAILY_UPLOAD_BYTES: u64 = 100_000;
 pub struct TestHost {
     pub host: Host,
     database: String,
+    /// Where calls' media is received, if the host has calls
+    pub call_addr: Option<SocketAddr>,
     /// Holds the host's config, keys, and log.
     dir: PathBuf,
     process: Option<Child>,
@@ -33,6 +35,12 @@ pub struct TestHost {
 
 impl TestHost {
     pub async fn start() -> Self {
+        let mut host = Self::create().await;
+        host.run().await;
+        host
+    }
+
+    async fn create() -> Self {
         // The port is free again once this listener drops
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
@@ -41,9 +49,10 @@ impl TestHost {
         let database = format!("runelink_e2e_{}", Uuid::new_v4().simple());
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&database);
         // Created first, so that it cleans up if anything below panics
-        let mut host = Self {
+        let host = Self {
             host: Host::parse(&format!("127.0.0.1:{port}")).unwrap(),
             database,
+            call_addr: None,
             dir,
             process: None,
         };
@@ -71,8 +80,29 @@ impl TestHost {
             ),
         )
         .unwrap();
+        host
+    }
+
+    /// Starts a host that has calls.
+    pub async fn start_with_calls() -> Self {
+        let mut host = Self::create().await;
+        // Another address, so that no other test gets its port
+        let mut addr: SocketAddr = host.host.authority().parse().unwrap();
+        addr.set_ip([127, 0, 0, 2].into());
+        host.add_config(&format!("call_bind_addr = \"{addr}\"\n"));
+        host.call_addr = Some(addr);
         host.run().await;
         host
+    }
+
+    /// Kills the processes that the host's process started.
+    pub fn kill_children(&self) {
+        let parent = self.process.as_ref().unwrap().id().to_string();
+        let killed = Command::new("pkill")
+            .args(["-KILL", "-P", &parent])
+            .status()
+            .unwrap();
+        assert!(killed.success(), "the host has no child processes");
     }
 
     fn database_url(&self) -> Url {
