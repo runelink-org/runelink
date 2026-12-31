@@ -647,29 +647,21 @@ pub async fn handle_message_commands(
                 ctx.resource_host(args.host.as_deref())?,
                 args.message_id,
             );
-            let (client, emoji) = (ctx.client, &args.emoji);
+            requests::reactions::set(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &message_ref,
+                &args.emoji,
+                !args.remove,
+            )
+            .await?;
             let action = if args.remove {
-                requests::reactions::delete(
-                    client,
-                    &api_url,
-                    &access_token,
-                    &message_ref,
-                    emoji,
-                )
-                .await?;
                 "Removed"
             } else {
-                requests::reactions::create(
-                    client,
-                    &api_url,
-                    &access_token,
-                    &message_ref,
-                    emoji,
-                )
-                .await?;
                 "Reacted with"
             };
-            ctx.message(format!("{action} {emoji}"));
+            ctx.message(format!("{action} {}", args.emoji));
         }
 
         MessageCommands::MarkRead(mark_args) => {

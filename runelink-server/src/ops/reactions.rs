@@ -18,7 +18,7 @@ pub async fn set(
     emoji: String,
     reacted: bool,
 ) -> ApiResult<MessageReactions> {
-    let message_ref = match target {
+    match target {
         MessageTarget::Local(location) => {
             // Some emoji have several spellings, of which this gives one
             let emoji = emojis::get(&emoji).ok_or_else(|| {
@@ -29,7 +29,7 @@ pub async fn set(
                 emoji: emoji.as_str().into(),
                 reacted,
             };
-            return state
+            state
                 .actors
                 .set_reaction(
                     location.text_channel_id,
@@ -37,27 +37,19 @@ pub async fn set(
                     change,
                     session.authorization(),
                 )
-                .await;
+                .await
         }
-        MessageTarget::Remote(message_ref) => message_ref,
-    };
-    let (host, message_id) = (&message_ref.host, message_ref.id);
-    if reacted {
-        federation::request!(
+        MessageTarget::Remote(message_ref) => federation::request!(
             state,
-            host,
+            &message_ref.host,
             Some(session),
-            FederationWsRequest::ReactionsCreate { message_id, emoji },
-            FederationWsReply::ReactionsCreate(reactions) => reactions
-        )
-    } else {
-        federation::request!(
-            state,
-            host,
-            Some(session),
-            FederationWsRequest::ReactionsDelete { message_id, emoji },
-            FederationWsReply::ReactionsDelete(reactions) => reactions
-        )
+            FederationWsRequest::ReactionsSet {
+                message_id: message_ref.id,
+                emoji,
+                reacted,
+            },
+            FederationWsReply::ReactionsSet(reactions) => reactions
+        ),
     }
 }
 

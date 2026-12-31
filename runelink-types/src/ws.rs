@@ -52,7 +52,7 @@ use crate::{
         FullProfile, NewProfile, OwnedProfile, ProfileId, ProfileRef,
         ProfileUpdate,
     },
-    reaction::{MessageReactions, OwnedReactionsUpdate, ReactionsUpdate},
+    reaction::{MessageReactions, ReactionsUpdate},
     read_position::{OwnedReadPosition, ReadPosition, ReadPositionSummary},
     server::{
         FullServerMembership, JoinedServer, NewServer, NewServerMembership,
@@ -314,17 +314,13 @@ pub enum ClientWsRequest {
     MessagesDelete {
         message_ref: MessageRef,
     },
-    /// Reacts to a message as the authenticated user. Doing so again changes
-    /// nothing.
-    ReactionsCreate {
+    /// Reacts to a message as the authenticated user, or takes that back. Doing
+    /// so again changes nothing.
+    ReactionsSet {
         message_ref: MessageRef,
         /// One Unicode emoji, of any skin tone.
         emoji: String,
-    },
-    /// Takes a reaction of the authenticated user's back.
-    ReactionsDelete {
-        message_ref: MessageRef,
-        emoji: String,
+        reacted: bool,
     },
     /// Creates a message profile, which only admins of its server or group DM
     /// channel can.
@@ -570,9 +566,7 @@ impl ClientWsRequest {
             Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
-            Self::ReactionsCreate { .. } | Self::ReactionsDelete { .. } => {
-                Capability::ReactionsWrite
-            }
+            Self::ReactionsSet { .. } => Capability::ReactionsWrite,
             Self::ProfilesCreate { .. } | Self::ProfilesUpdate { .. } => {
                 Capability::ProfilesWrite
             }
@@ -775,11 +769,8 @@ impl ClientWsRequest {
             Self::MessagesDelete { .. } => {
                 matches!(reply, Reply::MessagesDelete(_))
             }
-            Self::ReactionsCreate { .. } => {
-                matches!(reply, Reply::ReactionsCreate(_))
-            }
-            Self::ReactionsDelete { .. } => {
-                matches!(reply, Reply::ReactionsDelete(_))
+            Self::ReactionsSet { .. } => {
+                matches!(reply, Reply::ReactionsSet(_))
             }
             Self::ProfilesCreate { .. } => {
                 matches!(reply, Reply::ProfilesCreate(_))
@@ -944,8 +935,7 @@ pub enum ClientWsReply {
     MessagesGetByTextChannel(WithAssetUrls<MessagePage>),
     MessagesGetById(WithAssetUrls<Message>),
     MessagesDelete(Message),
-    ReactionsCreate(MessageReactions),
-    ReactionsDelete(MessageReactions),
+    ReactionsSet(MessageReactions),
     ProfilesCreate(FullProfile),
     ProfilesGetByRef(FullProfile),
     ProfilesUpdate(FullProfile),
@@ -1116,13 +1106,10 @@ pub enum FederationWsRequest {
     MessagesDelete {
         message_id: MessageId,
     },
-    ReactionsCreate {
+    ReactionsSet {
         message_id: MessageId,
         emoji: String,
-    },
-    ReactionsDelete {
-        message_id: MessageId,
-        emoji: String,
+        reacted: bool,
     },
     ProfilesCreate {
         #[serde(flatten)]
@@ -1292,9 +1279,7 @@ impl FederationWsRequest {
             Self::MessagesGetByTextChannel { .. }
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
-            Self::ReactionsCreate { .. } | Self::ReactionsDelete { .. } => {
-                Capability::ReactionsWrite
-            }
+            Self::ReactionsSet { .. } => Capability::ReactionsWrite,
             Self::ProfilesCreate { .. } | Self::ProfilesUpdate { .. } => {
                 Capability::ProfilesWrite
             }
@@ -1371,8 +1356,7 @@ pub enum FederationWsReply {
     MessagesGetByTextChannel(MessagePage),
     MessagesGetById(Message),
     MessagesDelete(Message),
-    ReactionsCreate(MessageReactions),
-    ReactionsDelete(MessageReactions),
+    ReactionsSet(MessageReactions),
     ProfilesCreate(FullProfile),
     ProfilesGetById(FullProfile),
     ProfilesUpdate(FullProfile),
@@ -1497,8 +1481,7 @@ impl FederationWsReply {
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
-            | Self::ReactionsCreate(_)
-            | Self::ReactionsDelete(_)
+            | Self::ReactionsSet(_)
             | Self::ProfilesCreate(_)
             | Self::ProfilesGetById(_)
             | Self::ProfilesUpdate(_)
@@ -1702,7 +1685,12 @@ pub enum FederationWsUpdate {
         owner: TextChannelOwner,
         message: Message,
     },
-    ReactionsUpdated(OwnedReactionsUpdate),
+    ReactionsUpdated {
+        #[serde(flatten)]
+        owner: TextChannelOwner,
+        #[serde(flatten)]
+        update: ReactionsUpdate,
+    },
     ProfileUpserted(OwnedProfile),
     DmChannelUpserted(DmChannel),
     DmChannelDeleted {
@@ -1780,8 +1768,8 @@ impl FederationWsUpdate {
             Self::ThreadUpserted(thread) => &thread.host,
             Self::ChannelUpserted(channel) => &channel.host,
             Self::MessageUpserted { message, .. } => &message.host,
-            Self::ReactionsUpdated(reactions) => {
-                &reactions.update.text_channel_ref.host
+            Self::ReactionsUpdated { update, .. } => {
+                &update.text_channel_ref.host
             }
             Self::ProfileUpserted(profile) => &profile.host,
             Self::DmChannelUpserted(dm_channel) => &dm_channel.host,
@@ -1834,7 +1822,7 @@ impl FederationWsUpdate {
                 Capability::ChannelsEvents
             }
             Self::MessageUpserted { .. } => Capability::MessagesEvents,
-            Self::ReactionsUpdated(_) => Capability::ReactionsEvents,
+            Self::ReactionsUpdated { .. } => Capability::ReactionsEvents,
             Self::ProfileUpserted(_) => Capability::ProfilesEvents,
             Self::DmChannelUpserted(_) | Self::DmChannelDeleted { .. } => {
                 Capability::DmChannelsEvents

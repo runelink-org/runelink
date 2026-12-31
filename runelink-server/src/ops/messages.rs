@@ -158,7 +158,7 @@ pub async fn get_by_id(
     }
 }
 
-/// Where an edit or delete of a message goes.
+/// Where a change to a message goes.
 #[derive(Debug)]
 pub enum MessageTarget<'a> {
     /// A message on this host.
@@ -167,7 +167,7 @@ pub enum MessageTarget<'a> {
     Remote(&'a MessageRef),
 }
 
-/// Find where an edit or delete goes. A local message's location serves both
+/// Find where a change to a message goes. A local message's location serves both
 /// its permission check and its routing, so it is looked up once.
 pub async fn locate<'a>(
     state: &AppState,

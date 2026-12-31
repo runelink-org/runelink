@@ -1,11 +1,7 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::{
-    channel::{TextChannelOwner, TextChannelRef},
-    message::MessageId,
-    user::UserRef,
-};
+use crate::{channel::TextChannelRef, message::MessageId, user::UserRef};
 
 /// A message can have at most this many different emoji.
 pub const MAX_MESSAGE_EMOJI: u32 = 20;
@@ -21,9 +17,9 @@ pub struct MessageReactions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own: Vec<String>,
     /// When someone last reacted or took a reaction back. Replies and updates
-    /// may arrive out of order, so clients keep the later ones. Those of
-    /// deleted accounts go without changing this, so clients replace what they
-    /// have with others of the same time.
+    /// may arrive out of order, so clients keep the later ones. Deleting an
+    /// account removes its reactions without changing this, so on a tie, they
+    /// keep the one that arrived last.
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
@@ -58,13 +54,4 @@ pub struct ReactionChange {
     pub emoji: String,
     /// Whether the user now reacts with the emoji, or no longer does.
     pub reacted: bool,
-}
-
-/// Changed reactions, with the owner of the text channel on its host.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OwnedReactionsUpdate {
-    #[serde(flatten)]
-    pub owner: TextChannelOwner,
-    #[serde(flatten)]
-    pub update: ReactionsUpdate,
 }
