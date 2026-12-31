@@ -4,9 +4,10 @@
 //! Each local server has a server actor for the server itself, its channel
 //! tree, and its memberships, and each local DM channel has a DM channel actor
 //! for the DM channel and its memberships. Each text channel has a channel
-//! actor for that channel's messages and reactions, which belongs to the server or DM
-//! channel that owns the text channel (its owner). Every actor runs one
-//! operation at a time, so its changes commit and fan out in the same order.
+//! actor for that channel's messages and their reactions, which belongs to the
+//! server or DM channel that owns the text channel (its owner). Every actor
+//! runs one operation at a time, so its changes commit and fan out in the same
+//! order.
 //!
 //! An owner's actors share its [`OwnerState`] behind a read-write lock. The
 //! owner's actor holds the write side for each operation and channel actors
