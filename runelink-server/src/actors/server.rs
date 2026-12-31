@@ -211,6 +211,9 @@ async fn apply(
         }
 
         ServerOp::CreateChannel(new_channel) => {
+            if new_channel.kind == ServerChannelKind::Voice {
+                return Err(bad_request("This host has no calls"));
+            }
             if let Some(parent_id) = new_channel.parent_channel_id {
                 let parent =
                     queries::channels::get_by_id(&mut *conn, host, parent_id)
@@ -242,7 +245,8 @@ async fn apply(
                     ));
                 }
                 ServerChannelContent::Category
-                | ServerChannelContent::Document => {}
+                | ServerChannelContent::Document
+                | ServerChannelContent::Voice { .. } => {}
             }
             Ok(outcome)
         }
@@ -678,7 +682,9 @@ async fn create_thread(
             )
             .await;
         }
-        ServerChannelContent::Category | ServerChannelContent::Document => {
+        ServerChannelContent::Category
+        | ServerChannelContent::Document
+        | ServerChannelContent::Voice { .. } => {
             return Err(bad_request(
                 "Threads can only start in text channels or forums",
             ));

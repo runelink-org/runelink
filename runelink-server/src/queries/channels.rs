@@ -25,6 +25,7 @@ struct ServerChannelRow {
     description: Option<String>,
     metadata: Option<serde_json::Value>,
     text_channel_id: Option<Uuid>,
+    voice_channel_id: Option<Uuid>,
     parent_channel_id: Option<Uuid>,
     position: i32,
     created_at: time::OffsetDateTime,
@@ -33,14 +34,21 @@ struct ServerChannelRow {
 
 impl ServerChannelRow {
     fn into_channel(self, host: &Host) -> ApiResult<ServerChannel> {
-        let content = match (self.kind.as_str(), self.text_channel_id) {
-            ("text", Some(id)) => ServerChannelContent::Text {
+        let content = match (
+            self.kind.as_str(),
+            self.text_channel_id,
+            self.voice_channel_id,
+        ) {
+            ("text", Some(id), None) => ServerChannelContent::Text {
                 text_channel_id: id.into(),
             },
-            ("category", None) => ServerChannelContent::Category,
-            ("document", None) => ServerChannelContent::Document,
-            ("forum", Some(id)) => ServerChannelContent::Forum {
+            ("category", None, None) => ServerChannelContent::Category,
+            ("document", None, None) => ServerChannelContent::Document,
+            ("forum", Some(id), None) => ServerChannelContent::Forum {
                 text_channel_id: id.into(),
+            },
+            ("voice", None, Some(id)) => ServerChannelContent::Voice {
+                voice_channel_id: id.into(),
             },
             _ => {
                 return Err(ApiError::Internal(format!(
@@ -73,8 +81,8 @@ impl ServerChannelRow {
     }
 }
 
-/// Insert a server channel after its siblings, along with the text channel or
-/// empty document it holds, if any, and its asset store.
+/// Insert a server channel after its siblings, along with the text channel,
+/// voice channel, or empty document it holds, if any, and its asset store.
 pub async fn insert(
     conn: &mut PgConnection,
     host: &Host,
@@ -85,29 +93,40 @@ pub async fn insert(
         runelink_types::metadata::validate_metadata(metadata)
             .map_err(ApiError::BadRequest)?;
     }
-    let text_channel_id = match new_channel.kind {
-        ServerChannelKind::Text | ServerChannelKind::Forum => Some(
-            sqlx::query_scalar!(
+    let (text_channel_id, voice_channel_id) = match new_channel.kind {
+        ServerChannelKind::Text | ServerChannelKind::Forum => {
+            let id = sqlx::query_scalar!(
                 "INSERT INTO text_channels DEFAULT VALUES RETURNING id;"
             )
             .fetch_one(&mut *conn)
-            .await?,
-        ),
-        ServerChannelKind::Category | ServerChannelKind::Document => None,
+            .await?;
+            (Some(id), None)
+        }
+        ServerChannelKind::Voice => {
+            let id = sqlx::query_scalar!(
+                "INSERT INTO voice_channels DEFAULT VALUES RETURNING id;"
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            (None, Some(id))
+        }
+        ServerChannelKind::Category | ServerChannelKind::Document => {
+            (None, None)
+        }
     };
     let channel = sqlx::query_as!(
         ServerChannelRow,
         r#"
         INSERT INTO server_channels (
             server_id, kind, title, description, text_channel_id,
-            parent_channel_id, position, metadata
+            parent_channel_id, position, metadata, voice_channel_id
         )
         VALUES ($1, $2, $3, $4, $5, $6, (
             SELECT COALESCE(MAX(position) + 1, 0)
             FROM server_channels
             WHERE server_id = $1
                 AND parent_channel_id IS NOT DISTINCT FROM $6
-        ), $7)
+        ), $7, $8)
         RETURNING *;
         "#,
         server_id.as_uuid(),
@@ -117,6 +136,7 @@ pub async fn insert(
         text_channel_id,
         new_channel.parent_channel_id.map(|id| id.as_uuid()),
         new_channel.metadata.as_ref().map(sqlx::types::Json) as _,
+        voice_channel_id,
     )
     .fetch_one(&mut *conn)
     .await?;

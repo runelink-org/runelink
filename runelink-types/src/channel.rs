@@ -10,6 +10,7 @@ use crate::{
 
 pub use crate::ids::{
     ServerChannelId, ServerChannelRef, TextChannelId, TextChannelRef,
+    VoiceChannelId, VoiceChannelRef,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum ServerChannelKind {
     /// Holds a single [`Document`](crate::document::Document) and owns no
     /// underlying channel.
     Document,
+    /// Holds calls. Owns exactly one underlying voice channel.
+    Voice,
 }
 
 /// A channel in a server's category tree.
@@ -64,6 +67,7 @@ pub enum ServerChannelContent {
     Category,
     Forum { text_channel_id: TextChannelId },
     Document,
+    Voice { voice_channel_id: VoiceChannelId },
 }
 
 /// What owns a text channel on its host: a server channel of a server, or a
@@ -157,6 +161,7 @@ impl ServerChannel {
             ServerChannelContent::Category => ServerChannelKind::Category,
             ServerChannelContent::Forum { .. } => ServerChannelKind::Forum,
             ServerChannelContent::Document => ServerChannelKind::Document,
+            ServerChannelContent::Voice { .. } => ServerChannelKind::Voice,
         }
     }
 
@@ -181,9 +186,28 @@ impl ServerChannel {
             | ServerChannelContent::Forum { text_channel_id } => {
                 Some(text_channel_id)
             }
-            ServerChannelContent::Category | ServerChannelContent::Document => {
-                None
+            ServerChannelContent::Category
+            | ServerChannelContent::Document
+            | ServerChannelContent::Voice { .. } => None,
+        }
+    }
+
+    /// The voice channel this channel owns, if any.
+    pub fn voice_channel_ref(&self) -> Option<VoiceChannelRef> {
+        self.voice_channel_id()
+            .map(|id| VoiceChannelRef::new(self.host.clone(), id))
+    }
+
+    /// The ID of the voice channel this channel owns, if any.
+    pub fn voice_channel_id(&self) -> Option<VoiceChannelId> {
+        match self.content {
+            ServerChannelContent::Voice { voice_channel_id } => {
+                Some(voice_channel_id)
             }
+            ServerChannelContent::Text { .. }
+            | ServerChannelContent::Category
+            | ServerChannelContent::Forum { .. }
+            | ServerChannelContent::Document => None,
         }
     }
 
@@ -209,7 +233,9 @@ impl ServerChannel {
 
     /// The ID of the underlying channel this channel owns, if any.
     pub fn raw_id(&self) -> Option<String> {
-        self.text_channel_id().map(|id| format!("text:{id}"))
+        self.text_channel_id()
+            .map(|id| format!("text:{id}"))
+            .or_else(|| self.voice_channel_id().map(|id| format!("voice:{id}")))
     }
 }
 
@@ -220,7 +246,9 @@ impl fmt::Display for ServerChannel {
             | ServerChannelContent::Forum { .. } => {
                 write!(f, "#{}", self.title)
             }
-            ServerChannelContent::Category | ServerChannelContent::Document => {
+            ServerChannelContent::Category
+            | ServerChannelContent::Document
+            | ServerChannelContent::Voice { .. } => {
                 write!(f, "{}", self.title)
             }
         }
@@ -272,9 +300,10 @@ mod tests {
 
     #[test]
     fn content_is_flattened_and_round_trips() {
-        use ServerChannelContent::{Category, Document, Forum, Text};
+        use ServerChannelContent::{Category, Document, Forum, Text, Voice};
         use serde_json::json;
         let text_channel_id = TextChannelId::new();
+        let voice_channel_id = VoiceChannelId::new();
         for (content, expected) in [
             (
                 Text { text_channel_id },
@@ -286,28 +315,31 @@ mod tests {
                 Forum { text_channel_id },
                 json!({"kind": "forum", "text_channel_id": text_channel_id}),
             ),
+            (
+                Voice { voice_channel_id },
+                json!({"kind": "voice", "voice_channel_id": voice_channel_id}),
+            ),
         ] {
             assert_eq!(serde_json::to_value(content).unwrap(), expected);
             let channel = channel(content);
             let mut wire = serde_json::to_value(&channel).unwrap();
             assert_eq!(wire["kind"], expected["kind"]);
-            assert_eq!(
-                wire.get("text_channel_id"),
-                expected.get("text_channel_id")
-            );
             assert!(wire.get("content").is_none());
             assert_eq!(
                 serde_json::from_value::<ServerChannel>(wire.clone()).unwrap(),
                 channel
             );
-            if channel.text_channel_id().is_some() {
-                wire.as_object_mut().unwrap().remove("text_channel_id");
+            for id_field in ["text_channel_id", "voice_channel_id"] {
+                assert_eq!(wire.get(id_field), expected.get(id_field));
+                if wire.as_object_mut().unwrap().remove(id_field).is_none() {
+                    continue;
+                }
                 assert!(
                     serde_json::from_value::<ServerChannel>(wire.clone())
                         .is_err()
                 );
                 for id in [json!(null), json!("invalid")] {
-                    wire["text_channel_id"] = id;
+                    wire[id_field] = id;
                     assert!(
                         serde_json::from_value::<ServerChannel>(wire.clone())
                             .is_err()
@@ -318,6 +350,10 @@ mod tests {
         assert_eq!(
             channel(Text { text_channel_id }).raw_id(),
             Some(format!("text:{text_channel_id}"))
+        );
+        assert_eq!(
+            channel(Voice { voice_channel_id }).raw_id(),
+            Some(format!("voice:{voice_channel_id}"))
         );
         assert_eq!(channel(Category).raw_id(), None);
     }
