@@ -29,3 +29,14 @@ key_dir = "/home/your-user/.local/share/runelink/keys"
 # public_url = "https://example.com"
 # The page of a web client where users log in to connect an app
 # login_page = "https://app.runelink.chat/authorize"
+
+# Stores uploaded files in a bucket of an S3-compatible service, such as
+# Cloudflare R2, instead of in `asset_dir`. This has to come after the host's
+# other settings.
+# [hosts.asset_storage]
+# type = "s3"
+# endpoint = "https://<account ID>.r2.cloudflarestorage.com"
+# bucket = "runelink"
+# region = "auto"
+# access_key_id = "..."
+# secret_access_key = "..."

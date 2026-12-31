@@ -10,6 +10,8 @@ use runelink_types::{
 use serde::Deserialize;
 use url::Url;
 
+use crate::asset_storage::StorageConfig;
+
 pub type ConfigResult<T> = std::result::Result<T, ConfigError>;
 
 #[derive(thiserror::Error, Debug)]
@@ -17,8 +19,8 @@ pub enum ConfigError {
     #[error("Failed to read config file `{0}`: {1}")]
     ReadConfigFile(PathBuf, #[source] std::io::Error),
 
-    #[error("Failed to parse config file `{0}`: {1}")]
-    ParseConfigFile(PathBuf, #[source] toml::de::Error),
+    #[error("Failed to parse line {1} of config file `{0}`: {2}")]
+    ParseConfigFile(PathBuf, usize, String),
 
     #[error("Config file `{0}` must contain at least one [[hosts]] entry")]
     NoHosts(PathBuf),
@@ -72,8 +74,9 @@ pub struct HostConfig {
     pub max_group_dm_members: usize,
     /// The most messages a page of a text channel on this host may have.
     pub max_message_page_limit: u32,
-    /// Where uploaded files are stored.
+    /// Where uploads are received, and where the disk storage keeps files.
     pub asset_dir: PathBuf,
+    pub asset_storage: StorageConfig,
     /// The largest file that users can upload, unless they have their own limit.
     pub max_asset_bytes: u64,
     /// The most that users can upload each day, unless they have their own limit.
@@ -94,8 +97,17 @@ impl HostConfig {
     pub fn from_toml_file(path: &PathBuf) -> ConfigResult<Vec<Self>> {
         let file_contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadConfigFile(path.clone(), e))?;
-        let parsed: RootConfig = toml::from_str(&file_contents)
-            .map_err(|e| ConfigError::ParseConfigFile(path.clone(), e))?;
+        let parsed: RootConfig =
+            toml::from_str(&file_contents).map_err(|e| {
+                // Displaying it would show the line, which may have a secret
+                let start = e.span().map_or(0, |span| span.start);
+                let line = file_contents[..start].matches('\n').count() + 1;
+                ConfigError::ParseConfigFile(
+                    path.clone(),
+                    line,
+                    e.message().into(),
+                )
+            })?;
         let raw_configs = match (parsed.hosts, parsed.servers) {
             (Some(_), Some(_)) => {
                 return Err(ConfigError::HostsAndServers(path.clone()));
@@ -138,6 +150,7 @@ impl HostConfig {
             max_group_dm_members: DEFAULT_MAX_GROUP_DM_MEMBERS,
             max_message_page_limit: DEFAULT_MAX_MESSAGE_PAGE_LIMIT,
             asset_dir: PathBuf::new(),
+            asset_storage: StorageConfig::default(),
             max_asset_bytes: DEFAULT_MAX_ASSET_BYTES,
             max_daily_upload_bytes: DEFAULT_MAX_DAILY_UPLOAD_BYTES,
             min_free_disk_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
@@ -197,6 +210,16 @@ struct RootConfig {
     servers: Option<Vec<RawHostConfig>>,
 }
 
+/// A config file with `[[hosts]]` instead of `[[servers]]`, or none if that
+/// can't be read, since it wrote some of its tables in another way.
+fn with_hosts_name(contents: &str) -> Option<String> {
+    let renamed = contents
+        .replace("[[servers]]", "[[hosts]]")
+        .replace("[servers.", "[hosts.");
+    let config: RootConfig = toml::from_str(&renamed).ok()?;
+    config.servers.is_none().then_some(renamed)
+}
+
 /// Rewrites a config file that uses the old `[[servers]]` name to use
 /// `[[hosts]]`, keeping everything else, such as comments, as written. The
 /// old name still works for now, so failing to rewrite the file only warns.
@@ -209,11 +232,10 @@ fn migrate_servers_to_hosts(path: &Path, contents: &str) {
             path.display()
         );
     };
-    let migrated = contents.replace("[[servers]]", "[[hosts]]");
-    if migrated == contents {
-        warn("it doesn't contain `[[servers]]` as written");
+    let Some(migrated) = with_hosts_name(contents) else {
+        warn("its tables are written in another way");
         return;
-    }
+    };
     // Rewriting the file in place keeps its permissions, owner, and links.
     if let Err(error) = std::fs::write(path, migrated) {
         warn(&error.to_string());
@@ -242,6 +264,8 @@ struct RawHostConfig {
     #[serde(default = "default_max_message_page_limit")]
     max_message_page_limit: u32,
     asset_dir: Option<PathBuf>,
+    #[serde(default)]
+    asset_storage: StorageConfig,
     #[serde(default = "default_max_asset_bytes")]
     max_asset_bytes: u64,
     #[serde(default = "default_max_daily_upload_bytes")]
@@ -329,6 +353,7 @@ impl RawHostConfig {
             max_group_dm_members: self.max_group_dm_members,
             max_message_page_limit: self.max_message_page_limit,
             asset_dir,
+            asset_storage: self.asset_storage,
             max_asset_bytes: self.max_asset_bytes,
             max_daily_upload_bytes: self.max_daily_upload_bytes,
             min_free_disk_bytes: self.min_free_disk_bytes,
@@ -432,6 +457,31 @@ fn validate_unique_resources(configs: &[HostConfig]) -> ConfigResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_config_files_stay_valid() {
+        let old = r#"
+            [[servers]]
+            public_host = "example.com"
+            database_url = "postgres://localhost/example"
+            [servers.asset_storage]
+            type = "disk"
+        "#;
+        assert_eq!(with_hosts_name(old), Some(old.replace("servers", "hosts")));
+        for (written, other) in [
+            ("[[servers]]", "[[ servers ]]"),
+            ("[servers.asset_storage]", "[servers . asset_storage]"),
+        ] {
+            assert_eq!(with_hosts_name(&old.replace(written, other)), None);
+        }
+    }
+
+    #[test]
+    fn settings_of_storages_must_be_known() {
+        assert!(toml::from_str::<StorageConfig>("type = \"disk\"").is_ok());
+        let unknown = "type = \"disk\"\nmax_asset_bytes = 1";
+        assert!(toml::from_str::<StorageConfig>(unknown).is_err());
+    }
 
     #[test]
     fn public_urls_are_origins() {

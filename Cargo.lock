@@ -2571,6 +2571,7 @@ name = "runelink-server"
 version = "0.10.11"
 dependencies = [
  "argon2",
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "clap",
@@ -2589,6 +2590,7 @@ dependencies = [
  "runelink-client",
  "runelink-tools",
  "runelink-types",
+ "rusty-s3",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2742,6 +2744,20 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty-s3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
+dependencies = [
+ "hmac 0.13.0",
+ "jiff 1.1.1",
+ "percent-encoding",
+ "sha2 0.11.1",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "ryu"

@@ -7,7 +7,8 @@ use tokio::{net::TcpListener, sync::RwLock, task::JoinSet};
 
 use crate::{
     actors::{ActorCtx, Actors},
-    asset_storage::AssetStorage,
+    asset_uploads::AssetUploads,
+    asset_urls::HostUrls,
     config::HostConfig,
     key_manager::KeyManager,
     oauth::AuthorizationCodes,
@@ -19,6 +20,8 @@ mod actors;
 mod admission;
 mod api;
 mod asset_storage;
+mod asset_uploads;
+mod asset_urls;
 mod auth;
 mod auth_service;
 mod bearer_auth;
@@ -97,13 +100,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             federation_ws_manager.clone(),
         ));
         let key_manager = KeyManager::load_or_generate(config.key_dir.clone())?;
-        let asset_storage =
-            AssetStorage::open(&config, &key_manager).map_err(|error| {
-                format!(
-                    "couldn't open the asset directory {:?}: {error}",
-                    config.asset_dir
-                )
-            })?;
+        let asset_uploads = AssetUploads::open(&config).map_err(|error| {
+            format!(
+                "couldn't open the asset directory {:?}: {error}",
+                config.asset_dir
+            )
+        })?;
+        let asset_urls = HostUrls::new(&config, &key_manager);
+        let asset_storage = config
+            .asset_storage
+            .open(&config, asset_urls.clone())
+            .map_err(|error| format!("couldn't open asset_storage: {error}"))?;
         let app_state = AppState {
             config: config.clone(),
             db_pool: db_pool.clone(),
@@ -122,6 +129,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             federation_ws_manager,
             key_manager,
             asset_storage,
+            asset_uploads,
+            asset_urls,
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
             actors,
             presence,
@@ -133,9 +142,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         MIGRATOR.run(db_pool.as_ref()).await?;
         log::info!("Migrations are up to date for {}.", config.public_host());
 
+        asset_storage::move_from_disk(&app_state).await?;
+
         tokio::spawn(auth_service::run_expiry(app_state.clone()));
         tokio::spawn(ops::federation::run_cache_checks(app_state.clone()));
-        tokio::spawn(asset_storage::run_cleanup(app_state.clone()));
+        tokio::spawn(asset_uploads::run_cleanup(app_state.clone()));
         tokio::spawn(ops::profiles::run_cleanup(app_state.clone()));
 
         let bind_addr = config.bind_addr();

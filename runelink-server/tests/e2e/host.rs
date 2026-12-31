@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    io::Write,
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -88,6 +89,15 @@ impl TestHost {
     /// Where the host stores files.
     pub fn asset_dir(&self) -> PathBuf {
         self.dir.join("assets")
+    }
+
+    /// Adds to the host's config, for when it runs again.
+    pub fn add_config(&self, config: &str) {
+        let mut file = File::options()
+            .append(true)
+            .open(self.dir.join("config.toml"))
+            .unwrap();
+        file.write_all(config.as_bytes()).unwrap();
     }
 
     /// Runs the host's process, again if it was killed, until it is ready.

@@ -5,8 +5,9 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::{
-    actors::Actors, asset_storage::AssetStorage, config::HostConfig,
-    db::DbPool, key_manager::KeyManager, oauth::AuthorizationCodes,
+    actors::Actors, asset_storage::AssetStorage, asset_uploads::AssetUploads,
+    asset_urls::HostUrls, config::HostConfig, db::DbPool,
+    key_manager::KeyManager, oauth::AuthorizationCodes,
     peer_policy::PeerPolicy, presence::Presence, ws,
 };
 
@@ -26,7 +27,9 @@ pub struct AppState {
     pub client_ws_manager: ws::ClientWsManager,
     pub federation_ws_manager: ws::FederationWsManager,
     pub key_manager: KeyManager,
-    pub asset_storage: AssetStorage,
+    pub asset_storage: Arc<dyn AssetStorage>,
+    pub asset_uploads: AssetUploads,
+    pub asset_urls: HostUrls,
     pub jwks_cache: Arc<tokio::sync::RwLock<JwksCache>>,
     pub actors: Actors,
     pub presence: Presence,

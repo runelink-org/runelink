@@ -1,0 +1,219 @@
+//! Where the files of assets are stored, which the config of a host chooses.
+//!
+//! To add a storage, implement [`AssetStorage`] in a module here and add it to
+//! [`StorageConfig`], where the lowercase name of its variant is the `type` in
+//! the config. Its settings must not show secrets in their [`Debug`] output,
+//! which hosts log. Nothing else depends on which storage a host uses.
+//!
+//! A storage that keeps files on the disk needs its own directory. The host
+//! receives uploads in [`HostConfig::asset_dir`], and when it starts, it moves
+//! files from there that it stored before its config had another storage.
+
+use std::{
+    fmt::{Debug, Display},
+    io,
+    path::Path,
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use axum::{extract::Request, response::Response};
+use futures_util::{StreamExt, future::BoxFuture, stream};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use runelink_types::{
+    asset::{Asset, AssetId, AssetUrl},
+    user::UserRef,
+};
+use serde::Deserialize;
+use tokio::fs;
+
+use crate::{
+    asset_urls::HostUrls,
+    config::HostConfig,
+    error::{ApiError, ApiResult},
+    queries,
+    state::AppState,
+};
+
+mod disk;
+mod s3;
+
+/// How many files are moved or deleted at once.
+pub const MAX_CONCURRENT_FILES: usize = 8;
+
+/// How long clients keep files.
+const FILE_CACHE_CONTROL: &str = "private, max-age=3600";
+
+/// Stores the file of each asset, which never changes once its upload is
+/// complete. Clients upload files to the host, which stores them here, and
+/// download them with the URLs that this signs.
+///
+/// The host never stores or deletes the same file at the same time, and lets
+/// `store` and `delete` finish even if the client disconnects.
+#[async_trait]
+pub trait AssetStorage: Debug + Send + Sync {
+    /// Store the file at `path` for an asset, replacing any earlier one. This
+    /// may move it from there. Otherwise, it is deleted afterwards. Once this
+    /// returns, the file must survive a crash, and `size` must find it.
+    async fn store(&self, asset: &Asset, path: &Path) -> ApiResult<()>;
+
+    /// The size of an asset's file, or `None` if it isn't stored.
+    async fn size(&self, asset_id: AssetId) -> ApiResult<Option<u64>>;
+
+    /// Delete the file of an asset, if it is stored.
+    async fn delete(&self, asset_id: AssetId) -> ApiResult<()>;
+
+    /// Sign a URL for each asset, which anyone who has it can download the file
+    /// with for a few minutes. If the host is secure, they must use HTTPS.
+    ///
+    /// Downloads must have the [`content_disposition`] and content type of the
+    /// asset, so that browsers never show a file as a page. URLs last for
+    /// [`URL_LIFETIME`](crate::asset_urls::URL_LIFETIME). They can name the
+    /// `user` they are for, so that their use can be traced, unless they are
+    /// for several users.
+    fn sign_urls(
+        &self,
+        asset_ids: Vec<AssetId>,
+        user: Option<&UserRef>,
+    ) -> SignedUrls;
+
+    /// Respond to the download of a file with one of the host's own URLs, from
+    /// [`HostUrls`]. Storages that sign other URLs don't need this.
+    async fn serve(
+        &self,
+        _asset: &Asset,
+        _request: Request,
+    ) -> ApiResult<Response> {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// Signed URLs, which are `Ready` if signing is fast, or `Deferred` if callers
+/// shouldn't have to wait for it.
+pub enum SignedUrls {
+    Ready(ApiResult<Vec<AssetUrl>>),
+    Deferred(BoxFuture<'static, ApiResult<Vec<AssetUrl>>>),
+}
+
+impl SignedUrls {
+    pub async fn wait(self) -> ApiResult<Vec<AssetUrl>> {
+        match self {
+            Self::Ready(urls) => urls,
+            Self::Deferred(urls) => urls.await,
+        }
+    }
+}
+
+/// Which storage a host uses, with its settings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum StorageConfig {
+    /// The host's asset directory. The braces make it refuse unknown settings.
+    Disk {},
+    S3(s3::S3Config),
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self::Disk {}
+    }
+}
+
+impl StorageConfig {
+    pub fn open(
+        &self,
+        host: &HostConfig,
+        urls: HostUrls,
+    ) -> Result<Arc<dyn AssetStorage>, String> {
+        Ok(match self {
+            Self::Disk {} => {
+                Arc::new(disk::DiskStorage::new(host.asset_dir.clone(), urls))
+            }
+            Self::S3(config) => {
+                Arc::new(s3::S3Storage::new(config, host.secure)?)
+            }
+        })
+    }
+}
+
+/// Move the files that the host stored in its asset directory, before its
+/// config had another storage, to that one. Those that can't be moved are left
+/// for the next start.
+pub async fn move_from_disk(state: &AppState) -> ApiResult<()> {
+    if matches!(state.config.asset_storage, StorageConfig::Disk {}) {
+        return Ok(());
+    }
+    let dir = &state.config.asset_dir;
+    let mut asset_ids: Vec<AssetId> = Vec::new();
+    let mut files = fs::read_dir(dir).await.map_err(storage_error)?;
+    while let Some(file) = files.next_entry().await.map_err(storage_error)? {
+        // Others are of uploads
+        if let Some(id) = file.file_name().to_str().and_then(|n| n.parse().ok())
+        {
+            asset_ids.push(id);
+        }
+    }
+    if asset_ids.is_empty() {
+        return Ok(());
+    }
+    log::info!("Moving {} files to the asset storage", asset_ids.len());
+    stream::iter(asset_ids)
+        .for_each_concurrent(MAX_CONCURRENT_FILES, async |id| {
+            match move_file(state, id, &dir.join(id.to_string())).await {
+                // Cleanups delete the files of deleted assets
+                Ok(()) | Err(ApiError::NotFound) => {}
+                Err(error) => {
+                    log::error!("Failed to move the file of {id}: {error}");
+                }
+            }
+        })
+        .await;
+    log::info!("Finished moving files to the asset storage");
+    Ok(())
+}
+
+async fn move_file(
+    state: &AppState,
+    asset_id: AssetId,
+    path: &Path,
+) -> ApiResult<()> {
+    let storage = &state.asset_storage;
+    let asset = queries::assets::get_by_id(&*state.db_pool, asset_id)
+        .await?
+        .asset;
+    let size = Some(asset.size);
+    // Unless it is there already, since a later upload may have replaced it
+    if storage.size(asset_id).await? != size {
+        let metadata = fs::metadata(path).await.map_err(storage_error)?;
+        if Some(metadata.len()) != size {
+            return Err(ApiError::Internal("its size is wrong".into()));
+        }
+        storage.store(&asset, path).await?;
+        if storage.size(asset_id).await? != size {
+            return Err(ApiError::Internal("it wasn't stored".into()));
+        }
+    }
+    remove_file(path).await
+}
+
+/// Delete a local file, if it exists.
+pub async fn remove_file(path: &Path) -> ApiResult<()> {
+    match fs::remove_file(path).await {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(storage_error(error))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Makes browsers download a file under its name, and never show it as a page.
+fn content_disposition(asset: &Asset) -> String {
+    let file_name = utf8_percent_encode(&asset.name, NON_ALPHANUMERIC);
+    format!("attachment; filename*=UTF-8''{file_name}")
+}
+
+/// Logs why storing, reading, or deleting a file failed, without telling clients.
+pub fn storage_error(reason: impl Display) -> ApiError {
+    log::error!("Asset storage failed: {reason}");
+    ApiError::Internal("Asset storage failed".into())
+}
