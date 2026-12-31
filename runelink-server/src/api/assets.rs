@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::{Json, Path, Request, State},
+    extract::{Json, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -14,6 +14,7 @@ use runelink_types::{
     host::Host,
     user::UserRef,
 };
+use serde::Deserialize;
 
 use super::authorize_client;
 use crate::{
@@ -66,18 +67,28 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, Debug)]
+pub struct AssetUrlQueryParams {
+    /// Whether browsers save the files, rather than show those they can.
+    #[serde(default)]
+    pub download: bool,
+}
+
 /// POST /assets/{host}/urls
 pub async fn get_urls(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(host): Path<Host>,
+    Query(params): Query<AssetUrlQueryParams>,
     Json(asset_ids): Json<Vec<AssetId>>,
 ) -> ApiResult<impl IntoResponse> {
-    debug!("POST /assets/{host}/urls\nasset_ids = {asset_ids:?}");
+    debug!("POST /assets/{host}/urls\n{params:?}\nasset_ids = {asset_ids:?}");
     let requirement = ops::assets::auth::get_urls();
     let session = authorize_client(&state, &headers, requirement).await?;
+    let download = params.download;
     let urls =
-        ops::assets::get_urls(&state, &session, &host, &asset_ids).await?;
+        ops::assets::get_urls(&state, &session, &host, &asset_ids, download)
+            .await?;
     Ok(Json(urls))
 }
 

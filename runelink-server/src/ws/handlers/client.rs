@@ -992,12 +992,17 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::AssetsDelete)
         }
 
-        ClientWsRequest::AssetsGetUrls { host, asset_ids } => {
+        ClientWsRequest::AssetsGetUrls {
+            host,
+            asset_ids,
+            download,
+        } => {
             let requirement = ops::assets::auth::get_urls();
             let session = authorize_client(state, conn_id, requirement).await?;
-            let urls =
-                ops::assets::get_urls(state, &session, &host, &asset_ids)
-                    .await?;
+            let urls = ops::assets::get_urls(
+                state, &session, &host, &asset_ids, download,
+            )
+            .await?;
             Ok(ClientWsReply::AssetsGetUrls(urls))
         }
 

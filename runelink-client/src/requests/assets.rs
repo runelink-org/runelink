@@ -97,15 +97,17 @@ pub async fn delete(
 }
 
 /// Get URLs to download assets of one host, which only work for a few minutes.
-/// Assets that no longer exist are left out.
+/// Assets that no longer exist are left out. With `download`, browsers save the
+/// files, rather than show those they can.
 pub async fn fetch_urls(
     client: &Client,
     api_url: &str,
     access_token: &str,
     host: &Host,
     asset_ids: &[AssetId],
+    download: bool,
 ) -> Result<Vec<AssetUrl>> {
-    let url = format!("{api_url}/assets/{host}/urls");
+    let url = format!("{api_url}/assets/{host}/urls?download={download}");
     info!("fetching asset URLs: {url}");
     post_json_authed(
         client,

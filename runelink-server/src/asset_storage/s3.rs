@@ -20,7 +20,7 @@ use url::Url;
 
 use super::{
     AssetStorage, FILE_CACHE_CONTROL, SignedUrls, content_disposition,
-    storage_error,
+    content_type, storage_error,
 };
 use crate::{
     asset_urls::{self, URL_LIFETIME},
@@ -108,7 +108,7 @@ impl AssetStorage for S3Storage {
             .put(url)
             .timeout(TIMEOUT + time_to_send)
             .header(CONTENT_TYPE, &asset.content_type)
-            .header(CONTENT_DISPOSITION, content_disposition(asset))
+            .header(CONTENT_DISPOSITION, content_disposition(asset, true))
             .header(CACHE_CONTROL, FILE_CACHE_CONTROL)
             // Services need it, but streams have no known size
             .header(CONTENT_LENGTH, asset.size)
@@ -148,21 +148,33 @@ impl AssetStorage for S3Storage {
     /// Defers it, although it is fast, so that messages never wait for it.
     fn sign_urls(
         &self,
-        asset_ids: Vec<AssetId>,
+        assets: Vec<Asset>,
         _user: Option<&UserRef>,
+        download: bool,
     ) -> SignedUrls {
         let storage = self.clone();
         let expires_at = asset_urls::expiry();
-        let sign = move |asset_id: AssetId| AssetUrl {
-            asset_id,
-            url: storage
-                .bucket
-                .get_object(Some(&storage.credentials), &asset_id.to_string())
-                .sign(URL_LIFETIME)
-                .into(),
-            expires_at,
+        let sign = move |asset: Asset| {
+            let key = asset.id.to_string();
+            let mut request =
+                storage.bucket.get_object(Some(&storage.credentials), &key);
+            let query = request.query_mut();
+            // Override the headers that the file was stored with
+            query.insert(
+                "response-content-type",
+                content_type(&asset).to_owned(),
+            );
+            query.insert(
+                "response-content-disposition",
+                content_disposition(&asset, download),
+            );
+            AssetUrl {
+                asset_id: asset.id,
+                url: request.sign(URL_LIFETIME).into(),
+                expires_at,
+            }
         };
-        let urls = async { Ok(asset_ids.into_iter().map(sign).collect()) };
+        let urls = async { Ok(assets.into_iter().map(sign).collect()) };
         SignedUrls::Deferred(urls.boxed())
     }
 }

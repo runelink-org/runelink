@@ -18,7 +18,7 @@ use tower_http::services::ServeFile;
 
 use super::{
     AssetStorage, FILE_CACHE_CONTROL, SignedUrls, content_disposition,
-    remove_file, storage_error,
+    content_type, remove_file, storage_error,
 };
 use crate::{
     asset_urls::{HostUrls, Operation},
@@ -74,19 +74,24 @@ impl AssetStorage for DiskStorage {
 
     fn sign_urls(
         &self,
-        asset_ids: Vec<AssetId>,
+        assets: Vec<Asset>,
         user: Option<&UserRef>,
+        download: bool,
     ) -> SignedUrls {
-        let sign = |asset_id| {
-            let (url, expires_at) =
-                self.urls.sign(Operation::Download, asset_id, user)?;
+        let sign = |asset: Asset| {
+            let (mut url, expires_at) =
+                self.urls.sign(Operation::Download, asset.id, user)?;
+            if download {
+                // Not signed, since either is safe
+                url.push_str("?download=true");
+            }
             Ok(AssetUrl {
-                asset_id,
+                asset_id: asset.id,
                 url,
                 expires_at,
             })
         };
-        SignedUrls::Ready(asset_ids.into_iter().map(sign).collect())
+        SignedUrls::Ready(assets.into_iter().map(sign).collect())
     }
 
     async fn serve(
@@ -94,6 +99,7 @@ impl AssetStorage for DiskStorage {
         asset: &Asset,
         request: Request,
     ) -> ApiResult<Response> {
+        let download = request.uri().query() == Some("download=true");
         let mut response = ServeFile::new(self.path(asset.id))
             .ignore_multi_range_requests(true)
             .try_call(request)
@@ -112,13 +118,19 @@ impl AssetStorage for DiskStorage {
         }
         let headers = response.headers_mut();
         // Uploaders choose what files contain and say they are, so a browser
-        // must never show one as a page of this host.
+        // must never run one as a page of this host.
         for (name, value) in [
-            (header::CONTENT_TYPE, asset.content_type.as_str()),
-            (header::CONTENT_DISPOSITION, &content_disposition(asset)),
+            (header::CONTENT_TYPE, content_type(asset)),
+            (
+                header::CONTENT_DISPOSITION,
+                &content_disposition(asset, download),
+            ),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; sandbox",
+                // Browsers' own media pages need these. Some browsers don't
+                // show PDFs with `sandbox`.
+                "default-src 'none'; media-src 'self'; \
+                 style-src 'unsafe-inline'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::CACHE_CONTROL, FILE_CACHE_CONTROL),

@@ -221,6 +221,7 @@ pub async fn download(
             &access_token,
             host,
             &[asset.id],
+            true,
         )
         .await?;
         let url = urls

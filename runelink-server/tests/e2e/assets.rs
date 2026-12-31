@@ -98,22 +98,33 @@ async fn members_on_other_hosts_exchange_attachments() {
     assert_eq!(bob.messages(&text_channel).await, [message]);
 
     for user in [&alice, &bob] {
-        let urls = user.asset_urls(&host.host, vec![second.id]).await.unwrap();
-        let [url] = &urls[..] else {
+        let ids = vec![second.id];
+        let urls = user.asset_urls(&host.host, ids.clone(), false).await;
+        let [url] = &urls.unwrap()[..] else {
             panic!("expected one URL")
         };
         let response = get(&url.url, None).await;
-        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain");
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
         assert_eq!(
-            response.headers()[header::CONTENT_DISPOSITION],
-            "attachment; filename*=UTF-8''R%C3%A9sum%C3%A9%2Etxt"
+            headers[header::CONTENT_DISPOSITION],
+            "inline; filename*=UTF-8''R%C3%A9sum%C3%A9%2Etxt"
         );
         assert_eq!(response.text().await.unwrap(), "second file");
         let part = get(&url.url, Some("bytes=7-")).await;
         assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(part.text().await.unwrap(), "file");
+
+        let urls = user.asset_urls(&host.host, ids, true).await.unwrap();
+        let response = get(&urls[0].url, None).await;
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename*=UTF-8''R%C3%A9sum%C3%A9%2Etxt"
+        );
     }
-    let urls = outsider.asset_urls(&host.host, vec![second.id]).await;
+    let urls = outsider
+        .asset_urls(&host.host, vec![second.id], false)
+        .await;
     assert_eq!(urls.unwrap(), []);
 }
 
@@ -208,7 +219,9 @@ async fn completed_files_stay_the_same() {
     complete().await.unwrap();
     assert!(put(&upload.url, "third").await.is_err());
 
-    let urls = alice.asset_urls(&host.host, vec![upload.asset.id]).await;
+    let urls = alice
+        .asset_urls(&host.host, vec![upload.asset.id], false)
+        .await;
     let file = get(&urls.unwrap()[0].url, None).await;
     assert_eq!(file.text().await.unwrap(), "other");
 }
@@ -295,7 +308,10 @@ async fn deleting_a_message_deletes_its_files() {
         .send_attachments(&text_channel, vec![asset.id])
         .await
         .unwrap();
-    let urls = alice.asset_urls(&host.host, vec![asset.id]).await.unwrap();
+    let urls = alice
+        .asset_urls(&host.host, vec![asset.id], false)
+        .await
+        .unwrap();
     let file = host.asset_dir().join(asset.id.to_string());
     assert!(file.exists());
 
@@ -309,7 +325,7 @@ async fn deleting_a_message_deletes_its_files() {
     assert_eq!(deleted.attachments, []);
     let response = get(&urls[0].url, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let urls = alice.asset_urls(&host.host, vec![asset.id]).await;
+    let urls = alice.asset_urls(&host.host, vec![asset.id], false).await;
     assert_eq!(urls.unwrap(), []);
 
     // Restarting cleans up at once rather than within a minute
@@ -403,7 +419,7 @@ async fn edits_add_remove_and_reorder_attachments() {
     assert_eq!(edited.attachments, [third.clone(), second.clone()]);
     assert!(edited.edited_at.is_some());
     assert_eq!(alice.next_message().await, edited);
-    let urls = bob.asset_urls(&host.host, vec![first.id]).await;
+    let urls = bob.asset_urls(&host.host, vec![first.id], false).await;
     assert_eq!(urls.unwrap(), []);
 
     // Nothing is deleted when an edit fails
@@ -651,14 +667,19 @@ async fn files_can_be_stored_in_a_bucket() {
     assert_eq!(urls.asset_urls.len(), 2);
 
     let ids = vec![earlier.id, later.id];
-    let urls = alice.asset_urls(&host.host, ids).await.unwrap();
+    let urls = alice.asset_urls(&host.host, ids, false).await.unwrap();
     assert_eq!(urls.len(), 2);
     for url in urls {
         assert!(url.url.starts_with(&format!("{endpoint}/files/")));
+        assert!(url.url.contains("response-content-disposition=inline"));
         let file = get(&url.url, None).await.text().await.unwrap();
         let is_earlier = url.asset_id == earlier.id;
         assert_eq!(file, if is_earlier { "earlier" } else { "later" });
     }
+    let ids = vec![earlier.id];
+    let urls = alice.asset_urls(&host.host, ids, true).await.unwrap();
+    let query = "response-content-disposition=attachment";
+    assert!(urls[0].url.contains(query));
     let path = format!("/files/{}", earlier.id);
     let headers = files.lock().unwrap().as_ref().unwrap()[&path].0.clone();
     assert_eq!(headers[header::CONTENT_TYPE], "text/plain");

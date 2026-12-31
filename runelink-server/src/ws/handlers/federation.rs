@@ -1283,7 +1283,10 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::AssetsDelete)
         }
 
-        FederationWsRequest::AssetsGetUrls { asset_ids } => {
+        FederationWsRequest::AssetsGetUrls {
+            asset_ids,
+            download,
+        } => {
             let requirement = ops::assets::auth::federated::get_urls();
             let session = authorize_federation(
                 state,
@@ -1297,6 +1300,7 @@ pub(super) async fn handle_federation_request(
                 &session,
                 state.config.public_host(),
                 &asset_ids,
+                download,
             )
             .await?;
             Ok(FederationWsReply::AssetsGetUrls(urls))

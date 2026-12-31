@@ -293,12 +293,14 @@ pub async fn delete(
 }
 
 /// Get URLs to download assets of a host, leaving out those that don't exist
-/// or that the user can't read.
+/// or that the user can't read. With `download`, browsers save them, rather
+/// than show those they can.
 pub async fn get_urls(
     state: &AppState,
     session: &Session,
     host: &Host,
     asset_ids: &[AssetId],
+    download: bool,
 ) -> ApiResult<Vec<AssetUrl>> {
     if asset_ids.len() > MAX_ASSET_URLS {
         return Err(ApiError::BadRequest(format!(
@@ -307,14 +309,14 @@ pub async fn get_urls(
     }
     match state.config.locality(host) {
         Locality::Local => {
-            let assets = queries::assets::get_owners_of_complete(
+            let assets = queries::assets::get_complete_with_owners(
                 &state.db_pool,
                 asset_ids,
             )
             .await?;
             let mut can_read = HashMap::new();
             let mut readable = Vec::new();
-            for (asset_id, owner) in assets {
+            for (asset, owner) in assets {
                 let can_read = match can_read.entry(owner) {
                     Entry::Occupied(entry) => *entry.get(),
                     Entry::Vacant(entry) => {
@@ -323,12 +325,12 @@ pub async fn get_urls(
                     }
                 };
                 if can_read {
-                    readable.push(asset_id);
+                    readable.push(asset);
                 }
             }
             state
                 .asset_storage
-                .sign_urls(readable, session.user_ref.as_ref())
+                .sign_urls(readable, session.user_ref.as_ref(), download)
                 .wait()
                 .await
         }
@@ -339,6 +341,7 @@ pub async fn get_urls(
                 Some(session),
                 FederationWsRequest::AssetsGetUrls {
                     asset_ids: asset_ids.to_vec(),
+                    download,
                 },
                 FederationWsReply::AssetsGetUrls(urls) => urls
             )?;
@@ -361,24 +364,27 @@ pub async fn urls_of_messages(
     messages: &[Message],
     deferred_to: Option<ConnId>,
 ) -> AssetUrls {
-    let mut asset_ids: Vec<_> = messages
+    let assets: Vec<_> = messages
         .iter()
         .flat_map(|message| &message.attachments)
-        .map(|asset| asset.id)
+        .take(MAX_ASSET_URLS)
+        .cloned()
         .collect();
-    asset_ids.truncate(MAX_ASSET_URLS);
-    if asset_ids.is_empty() {
+    if assets.is_empty() {
         return AssetUrls::default();
     }
+    let asset_ids: Vec<_> = assets.iter().map(|asset| asset.id).collect();
     let signed = match state.config.locality(host) {
-        Locality::Local => state
-            .asset_storage
-            .sign_urls(asset_ids.clone(), session.user_ref.as_ref()),
+        Locality::Local => state.asset_storage.sign_urls(
+            assets,
+            session.user_ref.as_ref(),
+            false,
+        ),
         Locality::Remote(host) => {
             let (state, session) = (state.clone(), session.clone());
             let (host, asset_ids) = (host.clone(), asset_ids.clone());
             SignedUrls::Deferred(Box::pin(async move {
-                get_urls(&state, &session, &host, &asset_ids).await
+                get_urls(&state, &session, &host, &asset_ids, false).await
             }))
         }
     };
