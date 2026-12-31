@@ -59,6 +59,7 @@ macro_rules! define_capabilities {
 }
 
 define_capabilities! {
+    AssetsEvents => "assets.events",
     AssetsRead => "assets.read",
     AssetsWrite => "assets.write",
     AuthAuthenticate => "auth.authenticate",

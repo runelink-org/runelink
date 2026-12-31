@@ -379,6 +379,8 @@ impl FederationWsManager {
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = self.pending.lock().await;
+            // Those whose callers gave up may never have a reply
+            pending.retain(|_, tx| !tx.is_closed());
             pending.insert(request_id, tx);
         }
 

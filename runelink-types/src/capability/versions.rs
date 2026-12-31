@@ -16,11 +16,14 @@ pub mod system {
 pub mod assets {
     use crate::capability::CapabilityVersion;
 
+    pub const EVENTS_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2026, 12, 31);
     pub const READ_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 27);
     pub const WRITE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 27);
 
+    pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
     pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
     pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
 }
@@ -141,7 +144,7 @@ pub mod messages {
     pub const EVENTS_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 18);
     pub const READ_VERSION: CapabilityVersion =
-        CapabilityVersion::new(2026, 12, 18);
+        CapabilityVersion::new(2026, 12, 31);
 
     pub const CREATE_VERSIONS: &[CapabilityVersion] = &[CREATE_VERSION];
     pub const DELETE_VERSIONS: &[CapabilityVersion] = &[DELETE_VERSION];

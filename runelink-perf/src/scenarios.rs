@@ -597,11 +597,14 @@ async fn page(
             cursor,
             limit: None,
         },
+        allow_deferred_asset_urls: true,
     };
     request!(
         client,
         request,
-        ClientWsReply::MessagesGetByTextChannel(page) => Ok(page.messages)
+        ClientWsReply::MessagesGetByTextChannel(page) => {
+            Ok(page.content.messages)
+        }
     )
 }
 

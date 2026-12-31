@@ -13,8 +13,8 @@ use crate::{
     },
     asset::{
         Asset, AssetId, AssetRef, AssetStoreLimits, AssetStoreLimitsUpdate,
-        AssetUpload, AssetUrl, NewAsset, UserAssetLimits,
-        UserAssetLimitsUpdate,
+        AssetUpload, AssetUrl, AssetUrls, NewAsset, UserAssetLimits,
+        UserAssetLimitsUpdate, WithAssetUrls,
     },
     auth::{
         AuthTokenPasswordRequest, AuthTokenRefreshRequest, JwksResponse,
@@ -295,9 +295,15 @@ pub enum ClientWsRequest {
         text_channel_ref: TextChannelRef,
         #[serde(flatten)]
         page: MessagePageQuery,
+        /// Only for clients that support `assets.events`. See
+        /// [`AssetUrls::deferred_asset_urls`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_deferred_asset_urls: bool,
     },
     MessagesGetById {
         message_ref: MessageRef,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_deferred_asset_urls: bool,
     },
     MessagesDelete {
         message_ref: MessageRef,
@@ -900,8 +906,8 @@ pub enum ClientWsReply {
     ChannelsDelete,
     ChannelsMove(Vec<ServerChannel>),
     MessagesCreate(Message),
-    MessagesGetByTextChannel(MessagePage),
-    MessagesGetById(Message),
+    MessagesGetByTextChannel(WithAssetUrls<MessagePage>),
+    MessagesGetById(WithAssetUrls<Message>),
     MessagesDelete(Message),
     ProfilesCreate(FullProfile),
     ProfilesGetByRef(FullProfile),
@@ -1472,6 +1478,14 @@ impl FederationWsReply {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum ClientWsUpdate {
+    /// URLs of attachments on a host. They are sent with each new and edited
+    /// message, which may arrive before or after them, and once those that a
+    /// reply or an earlier update promised are signed.
+    AssetUrlsUpdated {
+        host: Host,
+        #[serde(flatten)]
+        urls: AssetUrls,
+    },
     UserUpserted(User),
     UserDeleted {
         user_ref: UserRef,
@@ -1557,6 +1571,7 @@ pub enum ClientWsUpdate {
 impl ClientWsUpdate {
     pub fn capability(&self) -> Capability {
         match self {
+            Self::AssetUrlsUpdated { .. } => Capability::AssetsEvents,
             Self::UserUpserted(_) | Self::UserDeleted { .. } => {
                 Capability::UsersEvents
             }
@@ -1598,6 +1613,15 @@ impl ClientWsUpdate {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum FederationWsUpdate {
+    /// Like [`ClientWsUpdate::AssetUrlsUpdated`], for the members of the
+    /// messages' server or DM channel on the receiving host.
+    AssetUrlsUpdated {
+        host: Host,
+        #[serde(flatten)]
+        owner: TextChannelOwner,
+        #[serde(flatten)]
+        urls: AssetUrls,
+    },
     MembershipUpserted(FullServerMembership),
     MembershipDeleted {
         server_ref: ServerRef,
@@ -1689,6 +1713,7 @@ impl FederationWsUpdate {
     /// it relays, and for those whose parts the receiving host checks.
     pub fn owner(&self) -> Option<&Host> {
         Some(match self {
+            Self::AssetUrlsUpdated { host, .. } => host,
             Self::MembershipUpserted(membership) => &membership.server.host,
             Self::MembershipDeleted { server_ref, .. }
             | Self::ServerDeleted { server_ref }
@@ -1733,6 +1758,7 @@ impl FederationWsUpdate {
 
     pub fn capability(&self) -> Capability {
         match self {
+            Self::AssetUrlsUpdated { .. } => Capability::AssetsEvents,
             Self::CachedUsersListed(_)
             | Self::RemoteUserUpserted(_)
             | Self::RemoteUserDeleted(_) => Capability::UsersEvents,
@@ -2616,6 +2642,40 @@ mod tests {
     }
 
     #[test]
+    fn asset_urls_are_next_to_what_they_come_with() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let update = serde_json::json!({
+            "type": "asset_urls_updated",
+            "data": {
+                "host": "a.example",
+                "server_id": id,
+                "deferred_asset_urls": [id],
+            }
+        });
+        let parsed: FederationWsUpdate =
+            serde_json::from_value(update.clone()).unwrap();
+        assert_eq!(parsed.owner().unwrap().as_str(), "a.example");
+        assert_eq!(serde_json::to_value(parsed).unwrap(), update);
+
+        let reply = serde_json::json!({
+            "type": "messages_get_by_text_channel",
+            "data": {
+                "messages": [],
+                "has_more_before": false,
+                "has_more_after": false,
+                "asset_urls": [{
+                    "asset_id": id,
+                    "url": "https://a.example/file",
+                    "expires_at": "2026-12-31T00:00:00Z",
+                }],
+            }
+        });
+        let parsed: ClientWsReply =
+            serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), reply);
+    }
+
+    #[test]
     fn auth_token_access_request_debug_redacts_access_token() {
         let request = AuthTokenAccessRequest {
             access_token: "secret-token".into(),
@@ -2643,7 +2703,7 @@ mod tests {
                 "type": "hello",
                 "data": {
                     "negotiation_version": 1,
-                    "capabilities": { "messages.read": ["2026.12.18"] }
+                    "capabilities": { "messages.read": ["2026.12.31"] }
                 }
             })
         );

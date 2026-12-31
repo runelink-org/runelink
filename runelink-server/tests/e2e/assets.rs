@@ -18,6 +18,7 @@ use reqwest::{Response, StatusCode, header};
 use runelink_client::ws::{Error, HostErrorKind};
 use runelink_types::{
     AssetId, AssetRef, ClientWsReply, ClientWsRequest, UserAssetLimitsUpdate,
+    asset::{Asset, AssetUrls},
 };
 use tokio::{
     net::TcpListener,
@@ -114,6 +115,48 @@ async fn members_on_other_hosts_exchange_attachments() {
     }
     let urls = outsider.asset_urls(&host.host, vec![second.id]).await;
     assert_eq!(urls.unwrap(), []);
+}
+
+/// Checks that URLs were sent at once, and that they work.
+async fn assert_sent(urls: &AssetUrls, asset: &Asset, file: &str) {
+    assert_eq!(urls.deferred_asset_urls, []);
+    let [url] = &urls.asset_urls[..] else {
+        panic!("expected one URL")
+    };
+    assert_eq!(url.asset_id, asset.id);
+    assert_eq!(get(&url.url, None).await.text().await.unwrap(), file);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn messages_come_with_the_urls_of_their_attachments() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let mut alice = TestUser::sign_up(&host, "alice").await;
+    let mut bob = TestUser::sign_up(&peer, "bob").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    bob.join(channel.server_ref()).await;
+    let asset = bob.upload(&text_channel, "file").await;
+    bob.send_attachments(&text_channel, vec![asset.id])
+        .await
+        .unwrap();
+
+    for user in [&mut alice, &mut bob] {
+        let urls = user.next_asset_urls().await;
+        assert_sent(&urls, &asset, "file").await;
+        let (_, urls) = user.messages_with_urls(&text_channel, false).await;
+        assert_sent(&urls, &asset, "file").await;
+    }
+
+    // Only another host's take longer
+    let (_, urls) = alice.messages_with_urls(&text_channel, true).await;
+    assert_sent(&urls, &asset, "file").await;
+    let (_, urls) = bob.messages_with_urls(&text_channel, true).await;
+    assert_eq!(urls.asset_urls, []);
+    assert_eq!(urls.deferred_asset_urls, [asset.id]);
+    let urls = bob.next_asset_urls().await;
+    assert_sent(&urls, &asset, "file").await;
 }
 
 #[tokio::test]
@@ -582,7 +625,7 @@ async fn files_can_be_stored_in_a_bucket() {
          secret_access_key = \"secret\"\n"
     ));
     host.run().await;
-    let alice = TestUser::connect(&host, "alice");
+    let mut alice = TestUser::connect(&host, "alice");
     alice.log_in(PASSWORD).await.unwrap();
 
     let later = alice.upload(&text_channel, "later").await;
@@ -595,6 +638,18 @@ async fn files_can_be_stored_in_a_bucket() {
         ClientWsRequest::AssetsComplete { asset_ref },
         ClientWsReply::AssetsComplete(_) => ()
     );
+    let attachments = vec![later.id];
+    alice
+        .send_attachments(&text_channel, attachments)
+        .await
+        .unwrap();
+    // Signing may take longer, so the message doesn't wait for it
+    let promise = alice.next_asset_urls().await;
+    assert_eq!(promise.deferred_asset_urls, [later.id]);
+    assert_sent(&alice.next_asset_urls().await, &later, "later").await;
+    let (_, urls) = alice.messages_with_urls(&text_channel, false).await;
+    assert_eq!(urls.asset_urls.len(), 2);
+
     let ids = vec![earlier.id, later.id];
     let urls = alice.asset_urls(&host.host, ids).await.unwrap();
     assert_eq!(urls.len(), 2);

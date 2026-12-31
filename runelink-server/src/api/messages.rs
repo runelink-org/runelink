@@ -5,6 +5,7 @@ use axum::{
 };
 use log::debug;
 use runelink_types::{
+    asset::WithAssetUrls,
     channel::TextChannelRef,
     message::{MessagePageQuery, MessageRef, NewMessage},
 };
@@ -90,7 +91,18 @@ pub async fn get_by_text_channel(
         page,
     )
     .await?;
-    Ok((StatusCode::OK, Json(messages)))
+    let urls = ops::assets::urls_of_messages(
+        &state,
+        &session,
+        &text_channel_ref.host,
+        &messages.messages,
+        None,
+    )
+    .await;
+    Ok(Json(WithAssetUrls {
+        content: messages,
+        urls,
+    }))
 }
 
 /// GET /messages/{host}/{id}
@@ -108,7 +120,18 @@ pub async fn get_by_id(
     .await?;
     let message =
         ops::messages::get_by_id(&state, &session, &message_ref).await?;
-    Ok((StatusCode::OK, Json(message)))
+    let urls = ops::assets::urls_of_messages(
+        &state,
+        &session,
+        &message_ref.host,
+        std::slice::from_ref(&message),
+        None,
+    )
+    .await;
+    Ok(Json(WithAssetUrls {
+        content: message,
+        urls,
+    }))
 }
 
 /// DELETE /messages/{host}/{id}
