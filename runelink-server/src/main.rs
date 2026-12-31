@@ -25,6 +25,7 @@ mod asset_urls;
 mod auth;
 mod auth_service;
 mod bearer_auth;
+mod calls;
 mod capabilities;
 mod channel_tree;
 mod config;
@@ -40,8 +41,6 @@ mod ops;
 mod peer_policy;
 mod presence;
 mod queries;
-// Calls, which come next, use all of it
-#[allow(dead_code, unused_imports)]
 mod sfu;
 mod state;
 mod ws;
@@ -122,13 +121,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .asset_storage
             .open(&config, asset_urls.clone())
             .map_err(|error| format!("couldn't open asset_storage: {error}"))?;
-        let (sfu, _sfu_events) = sfu::SfuLink::new();
+        let (sfu, sfu_events) = sfu::SfuLink::new();
+        let calls = calls::Calls::new(sfu.clone());
         let actors = Actors::new(ActorCtx::new(
             db_pool.clone(),
             config.clone(),
             asset_storage.clone(),
             client_ws_manager.clone(),
             federation_ws_manager.clone(),
+            calls.clone(),
         ));
         let app_state = AppState {
             config: config.clone(),
@@ -154,10 +155,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             actors,
             presence,
             authorization_codes: AuthorizationCodes::default(),
+            calls,
             sfu,
         };
         app_state.federation_ws_manager.set_state(app_state.clone());
         tokio::spawn(presence::run(app_state.clone(), presence_events));
+        tokio::spawn(calls::run(app_state.clone(), sfu_events));
 
         MIGRATOR.run(db_pool.as_ref()).await?;
         log::info!("Migrations are up to date for {}.", config.public_host());

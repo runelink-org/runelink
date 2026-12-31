@@ -3,6 +3,7 @@ pub mod federation;
 pub mod apps;
 pub mod assets;
 pub mod bans;
+pub mod calls;
 pub mod channels;
 pub mod dm_channels;
 pub mod invites;

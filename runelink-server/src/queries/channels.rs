@@ -1,16 +1,18 @@
 use runelink_types::{
     channel::{
         NewServerChannel, ServerChannel, ServerChannelContent, ServerChannelId,
-        ServerChannelKind, TextChannelId, TextChannelOwner,
+        ServerChannelKind, TextChannelId, TextChannelOwner, VoiceChannelId,
     },
     document::{Document, DocumentUpdate, MAX_DOCUMENT_BYTES},
     host::Host,
     server::ServerId,
+    user::UserRef,
 };
 use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
 use crate::{
+    calls::VoiceChannelLocation,
     db::DbPool,
     error::{ApiError, ApiResult},
 };
@@ -252,6 +254,33 @@ pub async fn get_server_id(
     .fetch_one(executor)
     .await?;
     Ok(server_id.into())
+}
+
+/// Find a voice channel, if a user is a member of its server.
+pub async fn find_voice_channel_for_member(
+    executor: impl PgExecutor<'_>,
+    voice_channel_id: VoiceChannelId,
+    user_ref: &UserRef,
+) -> ApiResult<Option<VoiceChannelLocation>> {
+    let row = sqlx::query!(
+        r#"
+        SELECT c.id, c.server_id
+        FROM server_channels c
+        JOIN server_users m ON m.server_id = c.server_id
+        WHERE c.voice_channel_id = $1
+            AND m.user_name = $2 AND m.user_host = $3
+        "#,
+        voice_channel_id.as_uuid(),
+        user_ref.name,
+        user_ref.host.as_str(),
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|row| VoiceChannelLocation {
+        server_id: row.server_id.into(),
+        channel_id: row.id.into(),
+        voice_channel_id,
+    }))
 }
 
 /// Get what owns a text channel: the server of a server channel or thread, or

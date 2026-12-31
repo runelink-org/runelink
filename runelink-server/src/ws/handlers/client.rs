@@ -1329,5 +1329,30 @@ pub(super) async fn handle_client_request(
                 .typing_updated(conn_id, user_ref, text_channel_refs);
             Ok(ClientWsReply::PresenceTypingUpdate)
         }
+
+        ClientWsRequest::CallsGetAll { target_host } => {
+            let session =
+                authorize_client(state, conn_id, Requirement::Client).await?;
+            let calls =
+                ops::calls::get_all(state, &session, target_host.as_ref())
+                    .await?;
+            Ok(ClientWsReply::CallsGetAll(calls))
+        }
+
+        ClientWsRequest::Calls {
+            voice_channel_ref,
+            call_request,
+        } => {
+            let session =
+                authorize_client(state, conn_id, Requirement::Client).await?;
+            let reply = ops::calls::handle(
+                state,
+                &session,
+                &voice_channel_ref,
+                call_request,
+            )
+            .await?;
+            Ok(ClientWsReply::Calls(reply))
+        }
     }
 }

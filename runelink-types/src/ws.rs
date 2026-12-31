@@ -22,9 +22,11 @@ use crate::{
     },
     ban::{ServerBan, ServerBanTarget},
     cached_state::{CachedState, CachedUser},
+    call::{CallReply, CallRequest, ChannelCall, HostCalls},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
         ServerChannelRef, TextChannelId, TextChannelOwner, TextChannelRef,
+        VoiceChannelId, VoiceChannelRef,
     },
     dm_channel::{
         DmChannel, DmChannelId, DmChannelMember, DmChannelMembership,
@@ -476,6 +478,16 @@ pub enum ClientWsRequest {
     PresenceTypingUpdate {
         text_channel_refs: Vec<TextChannelRef>,
     },
+    /// The calls on a host, or on the user's home host, in the servers that
+    /// the user is in. Clients ask each host once they connect, and again when
+    /// they join a server, since they get a `CallUpdated` only for changes.
+    CallsGetAll {
+        target_host: Option<Host>,
+    },
+    Calls {
+        voice_channel_ref: VoiceChannelRef,
+        call_request: CallRequest,
+    },
 }
 
 impl ClientWsRequest {
@@ -590,6 +602,7 @@ impl ClientWsRequest {
             }
             Self::PresenceStatusUpdate { .. } => Capability::PresenceStatus,
             Self::PresenceTypingUpdate { .. } => Capability::PresenceTyping,
+            Self::CallsGetAll { .. } | Self::Calls { .. } => Capability::Calls,
         }
     }
 
@@ -840,6 +853,10 @@ impl ClientWsRequest {
             Self::PresenceTypingUpdate { .. } => {
                 matches!(reply, Reply::PresenceTypingUpdate)
             }
+            Self::CallsGetAll { .. } => {
+                matches!(reply, Reply::CallsGetAll(_))
+            }
+            Self::Calls { .. } => matches!(reply, Reply::Calls(_)),
         }
     }
 }
@@ -942,6 +959,8 @@ pub enum ClientWsReply {
     ThreadsLeave,
     PresenceStatusUpdate,
     PresenceTypingUpdate,
+    CallsGetAll(HostCalls),
+    Calls(CallReply),
 }
 
 /// Request enum for federation websocket traffic.
@@ -1200,6 +1219,11 @@ pub enum FederationWsRequest {
     /// send it whenever they connect, or one of their connections closes,
     /// since typing may have changed or been lost meanwhile.
     PresenceTypingGet,
+    CallsGetAll,
+    Calls {
+        voice_channel_id: VoiceChannelId,
+        call_request: CallRequest,
+    },
 }
 
 impl FederationWsRequest {
@@ -1276,6 +1300,7 @@ impl FederationWsRequest {
             Self::ThreadsDelete { .. } => Capability::ThreadsDelete,
             Self::PresenceStatusesGet { .. } => Capability::PresenceStatus,
             Self::PresenceTypingGet => Capability::PresenceTyping,
+            Self::CallsGetAll | Self::Calls { .. } => Capability::Calls,
         }
     }
 }
@@ -1347,6 +1372,8 @@ pub enum FederationWsReply {
     ThreadsDelete,
     PresenceStatusesGet(Vec<UserPresenceStatus>),
     PresenceTypingGet(TypingSnapshot),
+    CallsGetAll(HostCalls),
+    Calls(CallReply),
 }
 
 impl FederationWsReply {
@@ -1442,6 +1469,12 @@ impl FederationWsReply {
                         channel.typing.text_channel_ref.host == *host
                     })
             }
+            Self::CallsGetAll(HostCalls { calls, .. }) => calls
+                .iter()
+                .all(|call| call.voice_channel_ref.host == *host),
+            Self::Calls(CallReply::Joined { call, .. }) => {
+                call.voice_channel_ref.host == *host
+            }
             // Peers answer for the members of their own servers.
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
@@ -1469,7 +1502,8 @@ impl FederationWsReply {
             | Self::DmMembershipsGetMembersByDmChannel(_)
             | Self::DmMembershipsDelete
             | Self::DmMembershipsCache
-            | Self::ThreadsDelete => true,
+            | Self::ThreadsDelete
+            | Self::Calls(_) => true,
         }
     }
 }
@@ -1551,6 +1585,15 @@ pub enum ClientWsUpdate {
     /// `ReadPositionsGetAll` or missed updates, so clients get them all
     /// again.
     ReadPositionsStale,
+    /// Who is in the call of a voice channel of a server that the
+    /// authenticated user is in.
+    CallUpdated(ChannelCall),
+    /// The authenticated user's home host connected to a host of some of their
+    /// servers. Updates of its calls may have been missed, so clients get them
+    /// again.
+    CallsStale {
+        host: Host,
+    },
     /// A thread was started, edited, archived, or reopened, as a new message
     /// in an archived thread does before the message arrives. Messages don't
     /// otherwise send it again, so clients keep it current from
@@ -1602,6 +1645,7 @@ impl ClientWsUpdate {
             Self::ReadPositionsUpdated(_)
             | Self::ReadPositionsDeleted { .. }
             | Self::ReadPositionsStale => Capability::ReadPositionsEvents,
+            Self::CallUpdated(_) | Self::CallsStale { .. } => Capability::Calls,
             Self::ThreadUpserted(_) | Self::ThreadDeleted { .. } => {
                 Capability::ThreadsEvents
             }
@@ -1688,6 +1732,13 @@ pub enum FederationWsUpdate {
     /// Who is typing in a text channel of a server or DM channel on the
     /// sending host, for its members on the receiving host.
     PresenceTypingRelayed(OwnedChannelTyping),
+    /// Who is in the call of a voice channel of the sending host's, for the
+    /// members of what owns the channel on the receiving host.
+    CallUpdated {
+        #[serde(flatten)]
+        owner: TextChannelOwner,
+        call: ChannelCall,
+    },
     /// The read positions that a user on the receiving host starts with in
     /// the text channels of a server or DM channel on the sending host, which
     /// they just joined: each channel's latest message.
@@ -1744,6 +1795,7 @@ impl FederationWsUpdate {
             Self::PresenceTypingRelayed(channel) => {
                 &channel.typing.text_channel_ref.host
             }
+            Self::CallUpdated { call, .. } => &call.voice_channel_ref.host,
             // Every position must be on the sending host, which the
             // receiving host checks.
             Self::ReadPositionsSeeded { .. }
@@ -1787,6 +1839,7 @@ impl FederationWsUpdate {
                 Capability::PresenceTyping
             }
             Self::ReadPositionsSeeded { .. } => Capability::ReadPositionsEvents,
+            Self::CallUpdated { .. } => Capability::Calls,
             Self::ThreadUpserted(_) | Self::ThreadDeleted { .. } => {
                 Capability::ThreadsEvents
             }
@@ -1865,6 +1918,7 @@ mod tests {
         versions::{NEGOTIATION_VERSION, messages},
     };
     use crate::{
+        call::{CallParticipantId, CallSecret, SfuId},
         channel::ServerChannelContent,
         message::{MessageContent, MessagePageCursor, MessagePagePosition},
     };
@@ -1979,6 +2033,17 @@ mod tests {
         }
     }
 
+    fn channel_call(host: &Host) -> ChannelCall {
+        ChannelCall {
+            voice_channel_ref: VoiceChannelRef::new(
+                host.clone(),
+                VoiceChannelId::new(),
+            ),
+            revision: 1,
+            call: None,
+        }
+    }
+
     #[test]
     fn updates_are_owned_by_the_host_of_their_resource() {
         let (a, b) = (host("a.example"), host("b.example"));
@@ -2013,6 +2078,11 @@ mod tests {
                     user_refs: vec![user_ref.clone()],
                 },
             }),
+            // Owned by the channel's host, whoever is in the call
+            FederationWsUpdate::CallUpdated {
+                owner: TextChannelOwner::Server(ServerId::new()),
+                call: channel_call(&a),
+            },
             // Owned by the server's host, whoever the member is
             FederationWsUpdate::MembershipUpserted(membership(&a, &b)),
         ] {
@@ -2581,6 +2651,26 @@ mod tests {
             !FederationWsReply::MembershipsCreate(membership(&b, &a))
                 .is_owned_by(&a)
         );
+        let calls = |calls| {
+            FederationWsReply::CallsGetAll(HostCalls {
+                is_available: true,
+                revision: 1,
+                calls,
+            })
+        };
+        assert!(calls(vec![channel_call(&a)]).is_owned_by(&a));
+        assert!(
+            !calls(vec![channel_call(&a), channel_call(&b)]).is_owned_by(&a)
+        );
+        let joined = FederationWsReply::Calls(CallReply::Joined {
+            call: channel_call(&b),
+            participant_id: CallParticipantId::new(),
+            join_token: CallSecret("secret".into()),
+            sfu_id: SfuId::new(),
+        });
+        assert!(joined.is_owned_by(&b));
+        assert!(!joined.is_owned_by(&a));
+        assert!(!format!("{joined:?}").contains("secret"));
         assert!(FederationWsReply::UsersGetByRef(profile(&a)).is_owned_by(&a));
         assert!(!FederationWsReply::UsersGetByRef(profile(&b)).is_owned_by(&a));
         assert!(

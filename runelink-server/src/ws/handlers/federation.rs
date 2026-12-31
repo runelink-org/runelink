@@ -513,6 +513,21 @@ pub(super) async fn handle_federation_update(
             state.presence.typing_relayed(owner, typing);
         }
 
+        FederationWsUpdate::CallUpdated { owner, call } => {
+            let members = queries::memberships::get_remote_members_of(
+                &state.db_pool,
+                &TextChannelOwnerRef::new(sender.clone(), owner),
+            )
+            .await?;
+            let _ = state
+                .client_ws_manager
+                .send_update_to_users(
+                    members,
+                    ClientWsUpdate::CallUpdated(call),
+                )
+                .await;
+        }
+
         FederationWsUpdate::ReadPositionsSeeded {
             user_ref,
             read_positions,
@@ -1847,6 +1862,39 @@ pub(super) async fn handle_federation_request(
                 })?;
             let snapshot = state.presence.typing_snapshot(host).await?;
             Ok(FederationWsReply::PresenceTypingGet(snapshot))
+        }
+
+        FederationWsRequest::CallsGetAll => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                Requirement::Federation,
+            )
+            .await?;
+            let calls = ops::calls::get_all(state, &session, None).await?;
+            Ok(FederationWsReply::CallsGetAll(calls))
+        }
+
+        FederationWsRequest::Calls {
+            voice_channel_id,
+            call_request,
+        } => {
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                Requirement::Federation,
+            )
+            .await?;
+            let reply = ops::calls::handle(
+                state,
+                &session,
+                &state.config.local_ref(voice_channel_id),
+                call_request,
+            )
+            .await?;
+            Ok(FederationWsReply::Calls(reply))
         }
     }
 }

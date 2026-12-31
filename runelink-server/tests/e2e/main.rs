@@ -5,6 +5,7 @@ mod host;
 #[macro_use]
 mod user;
 mod assets;
+mod calls;
 mod profiles;
 mod state_sync;
 

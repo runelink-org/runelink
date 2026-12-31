@@ -32,6 +32,7 @@ use tokio::{
 
 use super::protocol::{HostToSfu, MediaEvent, SfuConfig, SfuToHost};
 use crate::{
+    admission,
     auth_service::generate_token,
     bearer_auth::extract_bearer_token,
     config::CallAddrs,
@@ -137,6 +138,7 @@ impl SfuLink {
             };
             sfu.messages.send(message).map_err(|_| unavailable())?;
         }
+        admission::admit();
         match time::timeout(NEGOTIATE_TIMEOUT, answer).await {
             Ok(Ok(result)) => result.map_err(ApiError::BadRequest),
             // The SFU stopped, or is stuck and will be
