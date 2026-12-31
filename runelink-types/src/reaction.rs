@@ -13,8 +13,8 @@ pub const MAX_MESSAGE_EMOJI: u32 = 20;
 /// The reactions to a message.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageReactions {
-    /// How many users reacted with each emoji, in the order that the emoji
-    /// were first used.
+    /// How many users reacted with each emoji, in the order of the oldest
+    /// reaction that each still has.
     pub counts: Vec<ReactionCount>,
     /// The emoji that the user who asked reacted with. Updates are the same
     /// for everyone, so they leave it out and have `changes` instead.
