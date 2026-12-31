@@ -488,6 +488,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_must_be_known() {
+        let host = "public_host = 'a.com'\ndatabase_url = 'db'\n\
+                    key_dir = 'keys'\n";
+        let is_valid =
+            |config: &str| toml::from_str::<RootConfig>(config).is_ok();
+        assert!(is_valid(&format!("[[hosts]]\n{host}")));
+        assert!(!is_valid(&format!("[[hosts]]\n{host}max_asset_size = 1")));
+        assert!(!is_valid(&format!("jwt_secret = 'a'\n[[hosts]]\n{host}")));
+    }
+
+    #[test]
     fn public_urls_are_origins() {
         for (port, secure, public_url, expected) in [
             (7000, true, None, Some("https://a.com:7000")),
