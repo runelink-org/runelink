@@ -20,8 +20,10 @@ pub struct MessageReactions {
     /// for everyone, so they leave it out and have `changes` instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own: Vec<String>,
-    /// When they last changed. Replies and updates may arrive out of order, so
-    /// clients keep the later ones.
+    /// When someone last reacted or took a reaction back. Replies and updates
+    /// may arrive out of order, so clients keep the later ones. Those of
+    /// deleted accounts go without changing this, so clients replace what they
+    /// have with others of the same time.
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
