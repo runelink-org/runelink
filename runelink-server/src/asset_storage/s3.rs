@@ -23,12 +23,15 @@ use super::{
     content_type, storage_error,
 };
 use crate::{
-    asset_urls::{self, URL_LIFETIME},
+    asset_urls::{self, DOWNLOAD_URL_LIFETIME},
     error::ApiResult,
 };
 
 /// How long a request may take, not counting the time to send a file.
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the URLs of the host's own requests work for.
+const REQUEST_URL_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 /// The slowest that a file may be sent, in bytes per second.
 const MIN_UPLOAD_SPEED: u64 = 100_000;
@@ -102,7 +105,7 @@ impl AssetStorage for S3Storage {
         let url = self
             .bucket
             .put_object(Some(&self.credentials), &asset.id.to_string())
-            .sign(URL_LIFETIME);
+            .sign(REQUEST_URL_LIFETIME);
         let request = self
             .client
             .put(url)
@@ -123,7 +126,7 @@ impl AssetStorage for S3Storage {
         let url = self
             .bucket
             .head_object(Some(&self.credentials), &asset_id.to_string())
-            .sign(URL_LIFETIME);
+            .sign(REQUEST_URL_LIFETIME);
         let request = self.client.head(url).timeout(TIMEOUT);
         let Some(response) = send(request).await? else {
             return Ok(None);
@@ -140,7 +143,7 @@ impl AssetStorage for S3Storage {
         let url = self
             .bucket
             .delete_object(Some(&self.credentials), &asset_id.to_string())
-            .sign(URL_LIFETIME);
+            .sign(REQUEST_URL_LIFETIME);
         let request = self.client.delete(url).timeout(TIMEOUT);
         send(request).await.map(drop)
     }
@@ -153,7 +156,7 @@ impl AssetStorage for S3Storage {
         download: bool,
     ) -> SignedUrls {
         let storage = self.clone();
-        let expires_at = asset_urls::expiry();
+        let expires_at = asset_urls::expiry(DOWNLOAD_URL_LIFETIME);
         let sign = move |asset: Asset| {
             let key = asset.id.to_string();
             let mut request =
@@ -170,7 +173,7 @@ impl AssetStorage for S3Storage {
             );
             AssetUrl {
                 asset_id: asset.id,
-                url: request.sign(URL_LIFETIME).into(),
+                url: request.sign(DOWNLOAD_URL_LIFETIME).into(),
                 expires_at,
             }
         };

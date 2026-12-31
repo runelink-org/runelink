@@ -184,7 +184,7 @@ async fn finish(session: &Session, asset_ref: &AssetRef) -> Result<Asset> {
 
 /// Read an attachment of a message. The result has text of up to 50 KiB, and
 /// PNG, JPEG, GIF, and WebP images of up to 3 MiB. Other files can only be
-/// downloaded from `url`, which works for a few minutes, for anyone who has it.
+/// downloaded from `url`, which works for a day, for anyone who has it.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadAttachment {

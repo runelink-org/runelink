@@ -14,13 +14,16 @@ use crate::{
     key_manager::KeyManager,
 };
 
-/// How long signed URLs work for new requests. Requests that started before
-/// may take longer.
-pub const URL_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// How long URLs to download files work for new requests. Requests that started
+/// before may take longer. It is long enough to open an image from a page that
+/// loaded a while ago, or to seek in a long video.
+pub const DOWNLOAD_URL_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
+const UPLOAD_URL_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 /// When URLs that are signed now expire.
-pub fn expiry() -> OffsetDateTime {
-    (OffsetDateTime::now_utc() + URL_LIFETIME)
+pub fn expiry(lifetime: Duration) -> OffsetDateTime {
+    (OffsetDateTime::now_utc() + lifetime)
         .replace_nanosecond(0)
         .expect("0 is a valid nanosecond")
 }
@@ -38,6 +41,13 @@ impl Operation {
         match self {
             Self::Upload => "runelink-asset-upload",
             Self::Download => "runelink-asset-download",
+        }
+    }
+
+    fn lifetime(self) -> Duration {
+        match self {
+            Self::Upload => UPLOAD_URL_LIFETIME,
+            Self::Download => DOWNLOAD_URL_LIFETIME,
         }
     }
 }
@@ -74,7 +84,7 @@ impl HostUrls {
         asset_id: AssetId,
         user: Option<&UserRef>,
     ) -> ApiResult<(String, OffsetDateTime)> {
-        let expires_at = expiry();
+        let expires_at = expiry(operation.lifetime());
         let claims = UrlClaims {
             aud: operation.audience().into(),
             sub: asset_id,

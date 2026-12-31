@@ -135,6 +135,8 @@ async fn assert_sent(urls: &AssetUrls, asset: &Asset, file: &str) {
         panic!("expected one URL")
     };
     assert_eq!(url.asset_id, asset.id);
+    let lifetime = url.expires_at - ::time::OffsetDateTime::now_utc();
+    assert_eq!(lifetime.whole_hours(), 23);
     assert_eq!(get(&url.url, None).await.text().await.unwrap(), file);
 }
 
@@ -672,6 +674,7 @@ async fn files_can_be_stored_in_a_bucket() {
     for url in urls {
         assert!(url.url.starts_with(&format!("{endpoint}/files/")));
         assert!(url.url.contains("response-content-disposition=inline"));
+        assert!(url.url.contains("X-Amz-Expires=86400"));
         let file = get(&url.url, None).await.text().await.unwrap();
         let is_earlier = url.asset_id == earlier.id;
         assert_eq!(file, if is_earlier { "earlier" } else { "later" });

@@ -213,7 +213,7 @@ pub async fn download(
     let api_url = ctx.home_api_url().await?;
     let mut downloads = Vec::new();
     for asset in assets {
-        // One at a time, since the URLs only work for a few minutes
+        // One at a time, so that URLs never expire during earlier downloads
         let access_token = ctx.get_access_token().await?;
         let urls = requests::assets::fetch_urls(
             ctx.client,
