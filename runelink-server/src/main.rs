@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use axum::serve::{Listener, ListenerExt};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use sqlx::migrate::Migrator;
 use tokio::{net::TcpListener, sync::RwLock, task::JoinSet};
 
@@ -40,6 +40,9 @@ mod ops;
 mod peer_policy;
 mod presence;
 mod queries;
+// Calls, which come next, use all of it
+#[allow(dead_code, unused_imports)]
+mod sfu;
 mod state;
 mod ws;
 
@@ -48,11 +51,21 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 
 #[derive(Parser)]
 #[command(version)]
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Forwards the media of calls, for the host that starts it
+    #[command(hide = true)]
+    Sfu,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    Cli::parse();
+    let cli = Cli::parse();
 
     // Initialize logger - reads RUST_LOG environment variable
     // Examples: RUST_LOG=info, RUST_LOG=debug, RUST_LOG=runelink_server=debug
@@ -61,6 +74,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env_logger::Env::default().default_filter_or("info"),
     )
     .init();
+
+    if let Some(Command::Sfu) = cli.command {
+        return sfu::run().await;
+    }
 
     let config_path = std::env::var("RUNELINK_CONFIG")
         .map(std::path::PathBuf::from)
@@ -105,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .asset_storage
             .open(&config, asset_urls.clone())
             .map_err(|error| format!("couldn't open asset_storage: {error}"))?;
+        let (sfu, _sfu_events) = sfu::SfuLink::new();
         let actors = Actors::new(ActorCtx::new(
             db_pool.clone(),
             config.clone(),
@@ -136,6 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             actors,
             presence,
             authorization_codes: AuthorizationCodes::default(),
+            sfu,
         };
         app_state.federation_ws_manager.set_state(app_state.clone());
         tokio::spawn(presence::run(app_state.clone(), presence_events));
@@ -159,8 +178,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     log::warn!("Failed setting TCP_NODELAY: {error}");
                 }
             });
+        let local_addr = listener.local_addr()?;
+        if let Some(call_addrs) = config.call_addrs {
+            tokio::spawn(sfu::run_local(
+                app_state.clone(),
+                call_addrs,
+                mcp::reachable(local_addr),
+            ));
+        }
         let app = api::router()
-            .merge(mcp::router(app_state.clone(), listener.local_addr()?)?)
+            .merge(mcp::router(app_state.clone(), local_addr)?)
             .with_state(app_state);
         let host = config.public_host().clone();
 

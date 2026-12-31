@@ -29,6 +29,12 @@ key_dir = "/home/your-user/.local/share/runelink/keys"
 # public_url = "https://example.com"
 # The page of a web client where users log in to connect an app
 # login_page = "https://app.runelink.chat/authorize"
+# Voice calls, which are off unless an address to receive their media at is set.
+# Clients connect to it directly, over UDP or else TCP, so a firewall or proxy
+# has to let both through. If they reach it at another address, such as behind
+# NAT, set that too, as an IP address.
+# call_bind_addr = "0.0.0.0:7100"
+# call_public_addr = "203.0.113.5:7100"
 
 # Stores uploaded files in a bucket of an S3-compatible service, such as
 # Cloudflare R2, instead of in `asset_dir`. This has to come after the host's
