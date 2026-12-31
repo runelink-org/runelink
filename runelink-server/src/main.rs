@@ -93,12 +93,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config.public_host()
             );
         }
-        let actors = Actors::new(ActorCtx::new(
-            db_pool.clone(),
-            config.clone(),
-            client_ws_manager.clone(),
-            federation_ws_manager.clone(),
-        ));
         let key_manager = KeyManager::load_or_generate(config.key_dir.clone())?;
         let asset_uploads = AssetUploads::open(&config).map_err(|error| {
             format!(
@@ -111,6 +105,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .asset_storage
             .open(&config, asset_urls.clone())
             .map_err(|error| format!("couldn't open asset_storage: {error}"))?;
+        let actors = Actors::new(ActorCtx::new(
+            db_pool.clone(),
+            config.clone(),
+            asset_storage.clone(),
+            client_ws_manager.clone(),
+            federation_ws_manager.clone(),
+        ));
         let app_state = AppState {
             config: config.clone(),
             db_pool: db_pool.clone(),

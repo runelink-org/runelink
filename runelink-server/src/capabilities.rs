@@ -12,6 +12,7 @@ pub const fn client_websocket(
     capability: &Capability,
 ) -> &'static [CapabilityVersion] {
     match capability {
+        Capability::AssetsEvents => assets::EVENTS_VERSIONS,
         Capability::AssetsRead => assets::READ_VERSIONS,
         Capability::AssetsWrite => assets::WRITE_VERSIONS,
         Capability::AuthAuthenticate => auth::AUTHENTICATE_VERSIONS,
@@ -85,6 +86,7 @@ pub const fn federation_websocket(
     capability: &Capability,
 ) -> &'static [CapabilityVersion] {
     match capability {
+        Capability::AssetsEvents => assets::EVENTS_VERSIONS,
         Capability::AssetsRead => assets::READ_VERSIONS,
         Capability::AssetsWrite => assets::WRITE_VERSIONS,
         Capability::AuthAuthenticate => &[],
@@ -154,6 +156,7 @@ pub const fn federation_websocket(
 
 pub const fn http(capability: &Capability) -> &'static [CapabilityVersion] {
     match capability {
+        Capability::AssetsEvents => &[],
         Capability::AssetsRead => assets::READ_VERSIONS,
         Capability::AssetsWrite => assets::WRITE_VERSIONS,
         Capability::AuthAuthenticate => &[],

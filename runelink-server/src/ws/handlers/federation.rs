@@ -325,6 +325,28 @@ pub(super) async fn handle_federation_update(
             }
         }
 
+        FederationWsUpdate::AssetUrlsUpdated {
+            host,
+            owner,
+            mut urls,
+        } => {
+            urls.asset_urls.retain(|url| {
+                ops::assets::check_remote_url(state, &host, &url.url).is_ok()
+            });
+            let members = queries::memberships::get_remote_members_of(
+                &state.db_pool,
+                &TextChannelOwnerRef::new(host.clone(), owner),
+            )
+            .await?;
+            state
+                .client_ws_manager
+                .send_update_to_users(
+                    members,
+                    ClientWsUpdate::AssetUrlsUpdated { host, urls },
+                )
+                .await;
+        }
+
         FederationWsUpdate::ProfileUpserted(profile) => {
             let members = queries::memberships::get_remote_members_of(
                 &state.db_pool,

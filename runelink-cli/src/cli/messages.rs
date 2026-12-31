@@ -6,7 +6,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use runelink_client::requests;
 use runelink_types::{
-    asset::AssetId,
+    asset::{AssetId, AssetUrls, WithAssetUrls},
     channel::{ServerChannel, ServerChannelId, TextChannelId, TextChannelRef},
     dm_channel::DmChannelId,
     message::{
@@ -274,7 +274,8 @@ pub async fn handle_message_commands(
                 &access_token,
                 &message_ref,
             )
-            .await?;
+            .await?
+            .content;
             let removed = &edit_args.remove_attachment;
             let mut asset_ids: Vec<_> =
                 original.attachments.iter().map(|asset| asset.id).collect();
@@ -346,7 +347,10 @@ pub async fn handle_message_commands(
                 resolve_text_channel(ctx, &list_args.channel).await?;
             let api_url = ctx.home_api_url().await?;
             let access_token = ctx.get_access_token().await?;
-            let page = requests::messages::fetch_by_text_channel(
+            let WithAssetUrls {
+                content: page,
+                urls,
+            } = requests::messages::fetch_by_text_channel(
                 ctx.client,
                 &api_url,
                 &access_token,
@@ -383,6 +387,7 @@ pub async fn handle_message_commands(
                 has_more_after: page.has_more_after,
                 next_before,
                 next_after,
+                urls,
             };
             ctx.output(&output, || {
                 if let Some(next_before) = next_before {
@@ -444,6 +449,7 @@ pub async fn handle_message_commands(
             )
             .await?;
             ctx.output(&message, || {
+                let message = &message.content;
                 match &message.author {
                     Some(author) => {
                         println!("Author: {}", ctx.user_names().full(author));
@@ -565,7 +571,8 @@ pub async fn handle_message_commands(
                 &access_token,
                 &message_ref,
             )
-            .await?;
+            .await?
+            .content;
             let assets: Vec<_> = message
                 .attachments
                 .into_iter()
@@ -747,6 +754,8 @@ struct MessageListOutput<'a> {
     next_before: Option<MessageId>,
     /// The `--after` value that lists newer messages.
     next_after: Option<MessageId>,
+    #[serde(flatten)]
+    urls: AssetUrls,
 }
 
 /// A preview of the `reply_to` message, if its host sent one.

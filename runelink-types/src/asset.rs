@@ -191,6 +191,29 @@ pub struct AssetUrl {
     pub expires_at: OffsetDateTime,
 }
 
+/// URLs to download attachments of messages with, without asking for them.
+/// Clients can still ask for those of any others.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AssetUrls {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_urls: Vec<AssetUrl>,
+    /// Assets whose URLs take longer to sign, so they follow in an
+    /// `AssetUrlsUpdated`, unless that fails. It can arrive just before a reply
+    /// that has these. Replies only have them if their request allowed it, and
+    /// wait for the URLs otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_asset_urls: Vec<AssetId>,
+}
+
+/// A message or a page of them, with the URLs of their attachments next to it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WithAssetUrls<T> {
+    #[serde(flatten)]
+    pub content: T,
+    #[serde(flatten)]
+    pub urls: AssetUrls,
+}
+
 // Hosts log requests and replies, which must not have working URLs
 
 impl fmt::Debug for AssetUpload {

@@ -21,7 +21,7 @@ use axum::{extract::Request, response::Response};
 use futures_util::{StreamExt, future::BoxFuture, stream};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use runelink_types::{
-    asset::{Asset, AssetId, AssetUrl},
+    asset::{Asset, AssetId, AssetUrl, AssetUrls},
     user::UserRef,
 };
 use serde::Deserialize;
@@ -101,6 +101,18 @@ impl SignedUrls {
             Self::Ready(urls) => urls,
             Self::Deferred(urls) => urls.await,
         }
+    }
+}
+
+/// Signed URLs, or none if signing failed. Clients can still ask for them.
+pub fn urls_or_none(urls: ApiResult<Vec<AssetUrl>>) -> AssetUrls {
+    let asset_urls = urls.unwrap_or_else(|error| {
+        log::error!("Couldn't get the URLs of attachments: {error}");
+        Vec::new()
+    });
+    AssetUrls {
+        asset_urls,
+        ..Default::default()
     }
 }
 

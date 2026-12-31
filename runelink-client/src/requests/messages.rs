@@ -1,6 +1,7 @@
 use log::info;
 use reqwest::Client;
 use runelink_types::{
+    asset::WithAssetUrls,
     capability::Capability,
     channel::TextChannelRef,
     message::{Message, MessagePage, MessagePageQuery, MessageRef, NewMessage},
@@ -45,7 +46,7 @@ pub async fn fetch_by_text_channel(
     access_token: &str,
     text_channel_ref: &TextChannelRef,
     page: MessagePageQuery,
-) -> Result<MessagePage> {
+) -> Result<WithAssetUrls<MessagePage>> {
     let mut url = format!(
         "{api_url}/text_channels/{}/{}/messages",
         text_channel_ref.host, text_channel_ref.id
@@ -55,13 +56,8 @@ pub async fn fetch_by_text_channel(
         url = format!("{url}?{query}");
     }
     info!("fetching messages by channel: {url}");
-    fetch_json_authed::<MessagePage>(
-        client,
-        &url,
-        access_token,
-        Capability::MessagesRead,
-    )
-    .await
+    fetch_json_authed(client, &url, access_token, Capability::MessagesRead)
+        .await
 }
 
 /// The page's wire fields, encoded, since a time's offset has a `+`.
@@ -75,17 +71,12 @@ pub async fn fetch_by_id(
     api_url: &str,
     access_token: &str,
     message_ref: &MessageRef,
-) -> Result<Message> {
+) -> Result<WithAssetUrls<Message>> {
     let url =
         format!("{api_url}/messages/{}/{}", message_ref.host, message_ref.id);
     info!("fetching message: {url}");
-    fetch_json_authed::<Message>(
-        client,
-        &url,
-        access_token,
-        Capability::MessagesRead,
-    )
-    .await
+    fetch_json_authed(client, &url, access_token, Capability::MessagesRead)
+        .await
 }
 
 pub async fn delete(

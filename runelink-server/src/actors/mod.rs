@@ -41,6 +41,7 @@ use std::{
 };
 
 use runelink_types::{
+    asset::AssetUrls,
     ban::{ServerBan, ServerBanTarget},
     channel::{
         NewServerChannel, ServerChannel, ServerChannelId, ServerChannelMove,
@@ -70,6 +71,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::{Mutex, RwLock, RwLockWriteGuard, mpsc, oneshot};
 
 use crate::{
+    asset_storage::{AssetStorage, SignedUrls, urls_or_none},
     auth::{Authorization, Facts, Role},
     config::HostConfig,
     db::{self, DbPool},
@@ -92,6 +94,7 @@ const MAILBOX_CAPACITY: usize = 256;
 pub struct ActorCtx {
     db_pool: Arc<DbPool>,
     config: Arc<HostConfig>,
+    asset_storage: Arc<dyn AssetStorage>,
     client_ws_manager: ClientWsManager,
     federation_ws_manager: FederationWsManager,
 }
@@ -100,12 +103,14 @@ impl ActorCtx {
     pub fn new(
         db_pool: Arc<DbPool>,
         config: Arc<HostConfig>,
+        asset_storage: Arc<dyn AssetStorage>,
         client_ws_manager: ClientWsManager,
         federation_ws_manager: FederationWsManager,
     ) -> Self {
         Self {
             db_pool,
             config,
+            asset_storage,
             client_ws_manager,
             federation_ws_manager,
         }
@@ -115,14 +120,57 @@ impl ActorCtx {
     /// network).
     async fn fanout(&self, targets: &Targets, updates: Vec<Update>) {
         for update in updates {
-            let _ = self
-                .client_ws_manager
-                .send_update_to_users(&targets.local_users, update.client)
-                .await;
-            self.federation_ws_manager
-                .send_update_to_hosts(&targets.remote_hosts, update.federation)
-                .await;
+            if let FederationWsUpdate::MessageUpserted { owner, message } =
+                &update.federation
+                && !message.attachments.is_empty()
+            {
+                self.send_asset_urls(targets, *owner, message).await;
+            }
+            self.send(targets, update).await;
         }
+    }
+
+    async fn send(&self, targets: &Targets, update: Update) {
+        let _ = self
+            .client_ws_manager
+            .send_update_to_users(&targets.local_users, update.client)
+            .await;
+        self.federation_ws_manager
+            .send_update_to_hosts(&targets.remote_hosts, update.federation)
+            .await;
+    }
+
+    /// Send the URLs of a message's attachments, or promise them and send them
+    /// once they are signed. Everyone gets the same ones.
+    async fn send_asset_urls(
+        &self,
+        targets: &Targets,
+        owner: TextChannelOwner,
+        message: &Message,
+    ) {
+        let host = message.host.clone();
+        let asset_ids: Vec<_> =
+            message.attachments.iter().map(|asset| asset.id).collect();
+        let urls = match self.asset_storage.sign_urls(asset_ids.clone(), None) {
+            SignedUrls::Ready(urls) => urls_or_none(urls),
+            SignedUrls::Deferred(urls) => {
+                let promise = AssetUrls {
+                    deferred_asset_urls: asset_ids,
+                    ..Default::default()
+                };
+                let update = asset_urls_updated(host.clone(), owner, promise);
+                self.send(targets, update).await;
+                let (ctx, targets) = (self.clone(), targets.clone());
+                tokio::spawn(async move {
+                    let urls = urls_or_none(urls.await);
+                    ctx.send(&targets, asset_urls_updated(host, owner, urls))
+                        .await;
+                });
+                return;
+            }
+        };
+        self.send(targets, asset_urls_updated(host, owner, urls))
+            .await;
     }
 }
 
@@ -136,6 +184,20 @@ fn message_upserted(owner: TextChannelOwner, message: Message) -> Update {
     Update {
         client: ClientWsUpdate::MessageUpserted(message.clone()),
         federation: FederationWsUpdate::MessageUpserted { owner, message },
+    }
+}
+
+fn asset_urls_updated(
+    host: Host,
+    owner: TextChannelOwner,
+    urls: AssetUrls,
+) -> Update {
+    Update {
+        client: ClientWsUpdate::AssetUrlsUpdated {
+            host: host.clone(),
+            urls: urls.clone(),
+        },
+        federation: FederationWsUpdate::AssetUrlsUpdated { host, owner, urls },
     }
 }
 
@@ -190,7 +252,7 @@ fn thread_upserted(thread: ServerThread) -> Update {
 }
 
 /// The recipients of an owner's updates.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Targets {
     local_users: Vec<UserRef>,
     remote_hosts: BTreeSet<Host>,
@@ -1465,9 +1527,12 @@ fn unexpected(output: impl std::fmt::Debug) -> ApiError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
 
+    use async_trait::async_trait;
     use futures_util::future::join_all;
     use runelink_types::{
+        asset::{Asset, AssetId},
         cached_state::CachedUser,
         capability::{Capability, NegotiatedCapabilities, preferred_version},
         channel::{NewServerChannel, ServerChannelContent, ServerChannelKind},
@@ -1483,6 +1548,33 @@ mod tests {
 
     use super::*;
     use crate::{auth::Requirement, bearer_auth::ClientAuth};
+
+    /// None of the tests have messages with files.
+    #[derive(Debug)]
+    struct NoFiles;
+
+    #[async_trait]
+    impl AssetStorage for NoFiles {
+        async fn store(&self, _: &Asset, _: &Path) -> ApiResult<()> {
+            unimplemented!()
+        }
+
+        async fn size(&self, _: AssetId) -> ApiResult<Option<u64>> {
+            unimplemented!()
+        }
+
+        async fn delete(&self, _: AssetId) -> ApiResult<()> {
+            unimplemented!()
+        }
+
+        fn sign_urls(
+            &self,
+            _: Vec<AssetId>,
+            _: Option<&UserRef>,
+        ) -> SignedUrls {
+            unimplemented!()
+        }
+    }
 
     struct Fixture {
         actors: Actors,
@@ -1547,6 +1639,7 @@ mod tests {
         let actors = Actors::new(ActorCtx::new(
             pool.clone(),
             Arc::new(config),
+            Arc::new(NoFiles),
             clients,
             FederationWsManager::new(),
         ));

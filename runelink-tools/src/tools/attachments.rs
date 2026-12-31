@@ -2,7 +2,7 @@ use imagesize::ImageType;
 use runelink_client::requests;
 use runelink_types::{
     Host, ServerChannelRef, TextChannelRef,
-    asset::{Asset, AssetId, AssetRef, NewAsset},
+    asset::{Asset, AssetId, AssetRef, AssetUrl, NewAsset},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,11 +27,18 @@ pub struct AttachmentView {
     name: String,
     content_type: String,
     size: u64,
+    /// Only with messages that were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
 }
 
 impl AttachmentView {
-    pub fn new(host: &Host, asset: Asset) -> Self {
+    pub fn new(host: &Host, asset: Asset, urls: &[AssetUrl]) -> Self {
         Self {
+            url: urls
+                .iter()
+                .find(|url| url.asset_id == asset.id)
+                .map(|url| url.url.clone()),
             asset_ref: Text(AssetRef::new(host.clone(), asset.id)),
             name: asset.name,
             content_type: asset.content_type,
@@ -161,7 +168,7 @@ impl Tool for FinishUpload {
 
     async fn run(self, session: &Session) -> Result<AttachmentView> {
         let asset = finish(session, &self.asset_ref.0).await?;
-        Ok(AttachmentView::new(&self.asset_ref.0.host, asset))
+        Ok(AttachmentView::new(&self.asset_ref.0.host, asset, &[]))
     }
 }
 

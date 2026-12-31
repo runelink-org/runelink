@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use log::debug;
 use runelink_types::{
+    asset::WithAssetUrls,
     auth::{JwksResponse, OidcDiscoveryDocument},
     channel::TextChannelOwnerRef,
     presence::MAX_TYPING_CHANNELS,
@@ -1077,6 +1078,7 @@ pub(super) async fn handle_client_request(
         ClientWsRequest::MessagesGetByTextChannel {
             text_channel_ref,
             page,
+            allow_deferred_asset_urls,
         } => {
             let requirement = ops::messages::auth::get_by_text_channel(
                 state,
@@ -1091,16 +1093,41 @@ pub(super) async fn handle_client_request(
                 page,
             )
             .await?;
-            Ok(ClientWsReply::MessagesGetByTextChannel(messages))
+            let urls = ops::assets::urls_of_messages(
+                state,
+                &session,
+                &text_channel_ref.host,
+                &messages.messages,
+                allow_deferred_asset_urls.then_some(conn_id),
+            )
+            .await;
+            Ok(ClientWsReply::MessagesGetByTextChannel(WithAssetUrls {
+                content: messages,
+                urls,
+            }))
         }
 
-        ClientWsRequest::MessagesGetById { message_ref } => {
+        ClientWsRequest::MessagesGetById {
+            message_ref,
+            allow_deferred_asset_urls,
+        } => {
             let requirement =
                 ops::messages::auth::get_by_id(state, &message_ref).await?;
             let session = authorize_client(state, conn_id, requirement).await?;
             let message =
                 ops::messages::get_by_id(state, &session, &message_ref).await?;
-            Ok(ClientWsReply::MessagesGetById(message))
+            let urls = ops::assets::urls_of_messages(
+                state,
+                &session,
+                &message_ref.host,
+                std::slice::from_ref(&message),
+                allow_deferred_asset_urls.then_some(conn_id),
+            )
+            .await;
+            Ok(ClientWsReply::MessagesGetById(WithAssetUrls {
+                content: message,
+                urls,
+            }))
         }
 
         ClientWsRequest::MessagesUpdate {

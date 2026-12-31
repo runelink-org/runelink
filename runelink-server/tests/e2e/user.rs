@@ -6,7 +6,7 @@ use runelink_client::{
 };
 use runelink_types::{
     Asset, AssetId, AssetRef, AssetStoreLimits, AssetStoreLimitsUpdate,
-    AssetUpload, AssetUrl, AuthTokenPasswordRequest, ClientWsReply,
+    AssetUpload, AssetUrl, AssetUrls, AuthTokenPasswordRequest, ClientWsReply,
     ClientWsRequest, ClientWsUpdate, Host, Message, MessagePageQuery,
     MessageUpdate, NewAsset, NewMessage, NewServer, NewServerChannel,
     NewServerMembership, ReadPositionSummary, ServerChannel, ServerChannelKind,
@@ -452,14 +452,36 @@ impl TestUser {
 
     /// Fetches a text channel's latest messages, newest first.
     pub async fn messages(&self, channel: &TextChannelRef) -> Vec<Message> {
+        self.messages_with_urls(channel, false).await.0
+    }
+
+    /// Like [`Self::messages`], with the URLs of their attachments, which the
+    /// host may defer if allowed to.
+    pub async fn messages_with_urls(
+        &self,
+        channel: &TextChannelRef,
+        allow_deferred_asset_urls: bool,
+    ) -> (Vec<Message>, AssetUrls) {
         request!(
             self,
             ClientWsRequest::MessagesGetByTextChannel {
                 text_channel_ref: channel.clone(),
                 page: MessagePageQuery::default(),
+                allow_deferred_asset_urls,
             },
-            ClientWsReply::MessagesGetByTextChannel(page) => page.messages
+            ClientWsReply::MessagesGetByTextChannel(page) => {
+                (page.content.messages, page.urls)
+            }
         )
+    }
+
+    /// Waits for the next URLs of attachments that a host sends by itself.
+    pub async fn next_asset_urls(&mut self) -> AssetUrls {
+        self.next_update(|update| match update {
+            ClientWsUpdate::AssetUrlsUpdated { urls, .. } => Some(urls),
+            _ => None,
+        })
+        .await
     }
 
     /// Waits for the next live message.

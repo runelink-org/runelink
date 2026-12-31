@@ -2,7 +2,9 @@ use runelink_client::requests;
 use runelink_types::{
     Message, MessagePageCursor, MessagePagePosition, MessagePageQuery,
     MessageRef, MessageUpdate, NewMessage, ServerThreadRef, TextChannelRef,
-    asset::AssetRef, message::MessageIdempotencyKey, metadata::Metadata,
+    asset::{AssetRef, AssetUrl, WithAssetUrls},
+    message::MessageIdempotencyKey,
+    metadata::Metadata,
     profile::ProfileRef,
 };
 use schemars::JsonSchema;
@@ -21,7 +23,9 @@ use crate::{
 };
 
 /// Read messages in a text channel, thread, or DM, the newest ones by default,
-/// without marking them as read. Deleted ones have no body.
+/// without marking them as read. Deleted ones have no body. Read
+/// attachments with `read_attachment`, or download them from their `url`, which
+/// works for a few minutes, for anyone who has it.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadMessages {
@@ -83,8 +87,9 @@ pub struct MessageView {
     pub updated_at: Option<OffsetDateTime>,
 }
 
-impl From<Message> for MessageView {
-    fn from(message: Message) -> Self {
+impl MessageView {
+    /// With the URLs of its attachments that are in `urls`.
+    fn new(message: Message, urls: &[AssetUrl]) -> Self {
         let host = &message.host;
         Self {
             message_ref: Text(message.to_ref()),
@@ -102,7 +107,7 @@ impl From<Message> for MessageView {
             attachments: message
                 .attachments
                 .into_iter()
-                .map(|asset| AttachmentView::new(host, asset))
+                .map(|asset| AttachmentView::new(host, asset, urls))
                 .collect(),
             metadata: message.metadata,
             created_at: message.created_at,
@@ -143,7 +148,10 @@ impl Tool for ReadMessages {
                 ));
             }
         };
-        let page = requests::messages::fetch_by_text_channel(
+        let WithAssetUrls {
+            content: page,
+            urls,
+        } = requests::messages::fetch_by_text_channel(
             &session.client,
             &session.api_url,
             &session.access_token,
@@ -155,7 +163,12 @@ impl Tool for ReadMessages {
         )
         .await?;
         Ok(Page {
-            messages: page.messages.into_iter().rev().map(Into::into).collect(),
+            messages: page
+                .messages
+                .into_iter()
+                .rev()
+                .map(|message| MessageView::new(message, &urls.asset_urls))
+                .collect(),
             has_more_before: page.has_more_before,
             has_more_after: page.has_more_after,
         })
@@ -182,7 +195,10 @@ impl Tool for GetMessage {
     type Output = FoundMessage;
 
     async fn run(self, session: &Session) -> Result<FoundMessage> {
-        let message = requests::messages::fetch_by_id(
+        let WithAssetUrls {
+            content: message,
+            urls,
+        } = requests::messages::fetch_by_id(
             &session.client,
             &session.api_url,
             &session.access_token,
@@ -194,7 +210,7 @@ impl Tool for GetMessage {
                 message.host.clone(),
                 message.text_channel_id,
             )),
-            message: message.into(),
+            message: MessageView::new(message, &urls.asset_urls),
         })
     }
 }
@@ -302,7 +318,7 @@ impl Tool for SendMessage {
             false,
         )
         .await?;
-        Ok(message.into())
+        Ok(MessageView::new(message, &[]))
     }
 }
 
@@ -346,7 +362,7 @@ impl Tool for EditMessage {
             },
         )
         .await?;
-        Ok(message.into())
+        Ok(MessageView::new(message, &[]))
     }
 }
 

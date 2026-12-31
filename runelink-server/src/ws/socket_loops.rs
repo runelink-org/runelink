@@ -660,7 +660,7 @@ mod tests {
             );
             assert_eq!(
                 welcome["data"]["rejected_capabilities"]["messages.read"],
-                serde_json::json!(["2026.12.18"])
+                serde_json::json!(["2026.12.31"])
             );
             assert_eq!(
                 welcome["data"]["rejected_capabilities"]["vendor.unknown"],

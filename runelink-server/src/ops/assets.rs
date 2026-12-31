@@ -1,27 +1,38 @@
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    time::Duration,
+};
 
 use runelink_types::{
     asset::{
         Asset, AssetId, AssetRef, AssetStoreLimits, AssetStoreLimitsUpdate,
-        AssetUpload, AssetUrl, MAX_ASSET_URLS, NewAsset, UserAssetLimits,
-        UserAssetLimitsUpdate, format_size,
+        AssetUpload, AssetUrl, AssetUrls, MAX_ASSET_URLS, NewAsset,
+        UserAssetLimits, UserAssetLimitsUpdate, format_size,
     },
     channel::{TextChannelId, TextChannelRef},
     host::Host,
+    message::Message,
     user::UserRef,
-    ws::{FederationWsReply, FederationWsRequest},
+    ws::{ClientWsUpdate, FederationWsReply, FederationWsRequest},
 };
 use sqlx::PgConnection;
+use tokio::time::timeout;
 
 use super::federation;
 use crate::{
+    asset_storage::{SignedUrls, urls_or_none},
     asset_urls::Operation,
     auth::Session,
     config::Locality,
     error::{ApiError, ApiResult},
+    ids::ConnId,
     queries::{self, assets::MIN_COUNTED_BYTES},
     state::AppState,
 };
+
+/// How long messages wait for the URLs of their attachments, which another host
+/// may not send.
+const MAX_URL_WAIT: Duration = Duration::from_secs(5);
 
 /// Start uploading a file to the asset store that a text channel's messages use.
 pub async fn create(
@@ -178,7 +189,11 @@ pub async fn update_store_limits(
 /// Clients and this host's tools send files to, or read files from, the URLs a
 /// host gives them, which must be as secure as the host. They may be of another
 /// host, such as of a storage service.
-fn check_remote_url(state: &AppState, host: &Host, url: &str) -> ApiResult<()> {
+pub fn check_remote_url(
+    state: &AppState,
+    host: &Host,
+    url: &str,
+) -> ApiResult<()> {
     // AI models put them in quotes in shell commands
     let is_plain = url
         .chars()
@@ -331,6 +346,65 @@ pub async fn get_urls(
                 check_remote_url(state, host, &url.url)?;
             }
             Ok(urls)
+        }
+    }
+}
+
+/// URLs of the attachments of messages on a host, which the user can read.
+/// They are waited for, unless `deferred_to` is a connection to send those to
+/// that take longer. Without them, messages are still useful, so this never
+/// fails or waits for long.
+pub async fn urls_of_messages(
+    state: &AppState,
+    session: &Session,
+    host: &Host,
+    messages: &[Message],
+    deferred_to: Option<ConnId>,
+) -> AssetUrls {
+    let mut asset_ids: Vec<_> = messages
+        .iter()
+        .flat_map(|message| &message.attachments)
+        .map(|asset| asset.id)
+        .collect();
+    asset_ids.truncate(MAX_ASSET_URLS);
+    if asset_ids.is_empty() {
+        return AssetUrls::default();
+    }
+    let signed = match state.config.locality(host) {
+        Locality::Local => state
+            .asset_storage
+            .sign_urls(asset_ids.clone(), session.user_ref.as_ref()),
+        Locality::Remote(host) => {
+            let (state, session) = (state.clone(), session.clone());
+            let (host, asset_ids) = (host.clone(), asset_ids.clone());
+            SignedUrls::Deferred(Box::pin(async move {
+                get_urls(&state, &session, &host, &asset_ids).await
+            }))
+        }
+    };
+    match (signed, deferred_to, &session.user_ref) {
+        (SignedUrls::Deferred(urls), Some(conn_id), Some(user_ref)) => {
+            let clients = state.client_ws_manager.clone();
+            let (host, user_ref) = (host.clone(), user_ref.clone());
+            tokio::spawn(async move {
+                let update = ClientWsUpdate::AssetUrlsUpdated {
+                    host,
+                    urls: urls_or_none(urls.await),
+                };
+                clients
+                    .send_update_to_connection_as(conn_id, &user_ref, update)
+                    .await;
+            });
+            AssetUrls {
+                deferred_asset_urls: asset_ids,
+                ..Default::default()
+            }
+        }
+        (urls, ..) => {
+            let urls = timeout(MAX_URL_WAIT, urls.wait()).await;
+            urls_or_none(urls.unwrap_or_else(|_| {
+                Err(ApiError::Internal(format!("{host} took too long")))
+            }))
         }
     }
 }
