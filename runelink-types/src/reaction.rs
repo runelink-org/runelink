@@ -19,7 +19,7 @@ pub struct MessageReactions {
     /// When someone last reacted or took a reaction back. Replies and updates
     /// may arrive out of order, so clients keep the later ones. Deleting an
     /// account removes its reactions without changing this, so on a tie, they
-    /// keep the one that arrived last.
+    /// keep the one that arrived last. The Unix epoch if no one ever reacted.
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
