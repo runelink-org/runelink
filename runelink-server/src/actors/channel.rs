@@ -69,8 +69,9 @@ pub(super) fn spawn(
                 envelope = inbox.recv() => envelope,
                 () = changed_reactions.due() => {
                     let state = shared.read().await;
-                    // Otherwise the owner's members can't be trusted either,
-                    // and clients load the reactions with the messages
+                    // If the channel is gone, or its owner's actor panicked,
+                    // the members can't be trusted. Clients still load the
+                    // reactions with the messages.
                     if state.text_channels.contains(&text_channel_id) {
                         changed_reactions
                             .send(&ctx, owner, text_channel_id, &state)

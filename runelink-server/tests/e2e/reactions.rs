@@ -17,16 +17,15 @@ async fn set_reaction(
 ) -> Result<MessageReactions, Error> {
     let message_ref = message.to_ref();
     let emoji = emoji.into();
-    let request = if reacted {
-        ClientWsRequest::ReactionsCreate { message_ref, emoji }
-    } else {
-        ClientWsRequest::ReactionsDelete { message_ref, emoji }
+    let request = ClientWsRequest::ReactionsSet {
+        message_ref,
+        emoji,
+        reacted,
     };
-    Ok(match user.request(request).await? {
-        ClientWsReply::ReactionsCreate(reactions) if reacted => reactions,
-        ClientWsReply::ReactionsDelete(reactions) if !reacted => reactions,
+    match user.request(request).await? {
+        ClientWsReply::ReactionsSet(reactions) => Ok(reactions),
         reply => panic!("unexpected reply: {reply:?}"),
-    })
+    }
 }
 
 /// Waits for the next update about one message.
@@ -199,7 +198,7 @@ async fn reactions_in_quick_succession_are_sent_together() {
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL, so make test-e2e runs it"]
-async fn deleting_an_account_deletes_its_reactions() {
+async fn reactions_stay_until_their_account_is_deleted() {
     let host = TestHost::start().await;
     let alice = TestUser::sign_up(&host, "alice").await;
     let bob = TestUser::sign_up(&host, "bob").await;
@@ -207,9 +206,20 @@ async fn deleting_an_account_deletes_its_reactions() {
     let text_channel = channel.text_channel_ref().unwrap();
     bob.join(channel.server_ref()).await;
     let message = alice.send(&text_channel, "hello").await;
-    set_reaction(&bob, &message, "👍", true).await.unwrap();
+    let reactions = set_reaction(&bob, &message, "👍", true).await.unwrap();
 
     let user_ref = bob.user_ref.clone();
+    request!(
+        bob,
+        ClientWsRequest::MembershipsDelete {
+            server_ref: channel.server_ref(),
+            user_ref: user_ref.clone(),
+        },
+        ClientWsReply::MembershipsDelete => ()
+    );
+    let after = get(&alice, message.to_ref()).await.reactions.unwrap();
+    assert_eq!(after.counts, reactions.counts);
+
     request!(
         bob,
         ClientWsRequest::UsersDelete { user_ref },

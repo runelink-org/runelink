@@ -7,8 +7,8 @@ use runelink_types::{
     channel::{TextChannelId, TextChannelOwner, TextChannelRef},
     message::MessageId,
     reaction::{
-        MessageReactions, MessageReactionsUpdate, OwnedReactionsUpdate,
-        ReactionChange, ReactionsUpdate,
+        MessageReactions, MessageReactionsUpdate, ReactionChange,
+        ReactionsUpdate,
     },
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
@@ -96,9 +96,7 @@ impl ChangedReactions {
         };
         let update = Update {
             client: ClientWsUpdate::ReactionsUpdated(update.clone()),
-            federation: FederationWsUpdate::ReactionsUpdated(
-                OwnedReactionsUpdate { owner, update },
-            ),
+            federation: FederationWsUpdate::ReactionsUpdated { owner, update },
         };
         ctx.fanout(&state.targets(&ctx.config), vec![update]).await;
     }
@@ -143,6 +141,7 @@ pub(super) async fn set(
             .unwrap_or(MessageReactions {
                 counts: Vec::new(),
                 own: Vec::new(),
+                // Before any real change
                 updated_at: OffsetDateTime::UNIX_EPOCH,
             });
     tx.commit().await?;

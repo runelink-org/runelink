@@ -431,12 +431,13 @@ impl Tool for AddReaction {
     type Output = Done;
 
     async fn run(self, session: &Session) -> Result<Done> {
-        requests::reactions::create(
+        requests::reactions::set(
             &session.client,
             &session.api_url,
             &session.access_token,
             &self.message_ref.0,
             &self.emoji,
+            true,
         )
         .await?;
         Ok(Done { done: true })
@@ -457,12 +458,13 @@ impl Tool for RemoveReaction {
     type Output = Done;
 
     async fn run(self, session: &Session) -> Result<Done> {
-        requests::reactions::delete(
+        requests::reactions::set(
             &session.client,
             &session.api_url,
             &session.access_token,
             &self.message_ref.0,
             &self.emoji,
+            false,
         )
         .await?;
         Ok(Done { done: true })
