@@ -8,7 +8,7 @@ use axum::{
     Router,
     http::HeaderMap,
     middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use tower_http::cors::{self, CorsLayer};
 
@@ -25,6 +25,7 @@ mod memberships;
 mod messages;
 mod oauth;
 mod profiles;
+mod reactions;
 mod read_positions;
 mod servers;
 mod threads;
@@ -122,6 +123,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/messages/{host}/{id}/read_mark",
             post(read_positions::mark),
+        )
+        .route(
+            "/messages/{host}/{id}/reactions/{emoji}",
+            put(reactions::create).delete(reactions::delete),
         )
         .route("/read_positions", get(read_positions::get_all))
         .route(

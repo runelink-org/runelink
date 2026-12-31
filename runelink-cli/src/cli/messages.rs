@@ -15,6 +15,7 @@ use runelink_types::{
         MessageReplyPreview, MessageUpdate, NewMessage,
     },
     profile::{Profile, ProfileId},
+    reaction::ReactionCount,
     server::ServerId,
     thread::{ServerThreadId, ServerThreadRef},
     user::User,
@@ -59,6 +60,8 @@ pub enum MessageCommands {
     Download(MessageDownloadArgs),
     /// Delete a message
     Delete(MessageDeleteArgs),
+    /// React to a message with an emoji
+    React(MessageReactArgs),
     /// Mark a message and everything before it read (also `read-state set`)
     MarkRead(MarkReadArgs),
     /// Manage the profiles that admins can show messages as sent by
@@ -256,6 +259,22 @@ pub struct MessageDeleteArgs {
     pub host: Option<String>,
 }
 
+#[derive(clap::Args, Debug)]
+pub struct MessageReactArgs {
+    /// The ID of the message
+    #[clap(long)]
+    pub message_id: MessageId,
+    /// The host of the message
+    #[clap(long)]
+    pub host: Option<String>,
+    /// One Unicode emoji
+    #[clap(long)]
+    pub emoji: String,
+    /// Take the reaction back
+    #[clap(long)]
+    pub remove: bool,
+}
+
 pub async fn handle_message_commands(
     ctx: &mut CliContext<'_>,
     message_args: &MessageArgs,
@@ -426,6 +445,9 @@ pub async fn handle_message_commands(
                     for asset in &message.attachments {
                         println!("  {}", attachment_label(asset, show_ids));
                     }
+                    if let Some(reactions) = reactions_label(message) {
+                        println!("  {reactions}");
+                    }
                 }
                 if let Some(next_after) = next_after {
                     println!("Newer messages: --after {next_after}");
@@ -506,6 +528,9 @@ pub async fn handle_message_commands(
                 }
                 for asset in &message.attachments {
                     println!("{}", attachment_label(asset, ShowIds::Ids));
+                }
+                if let Some(reactions) = reactions_label(message) {
+                    println!("{reactions}");
                 }
             })?;
         }
@@ -615,6 +640,38 @@ pub async fn handle_message_commands(
             ));
         }
 
+        MessageCommands::React(args) => {
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let message_ref = MessageRef::new(
+                ctx.resource_host(args.host.as_deref())?,
+                args.message_id,
+            );
+            let (client, emoji) = (ctx.client, &args.emoji);
+            let action = if args.remove {
+                requests::reactions::delete(
+                    client,
+                    &api_url,
+                    &access_token,
+                    &message_ref,
+                    emoji,
+                )
+                .await?;
+                "Removed"
+            } else {
+                requests::reactions::create(
+                    client,
+                    &api_url,
+                    &access_token,
+                    &message_ref,
+                    emoji,
+                )
+                .await?;
+                "Reacted with"
+            };
+            ctx.message(format!("{action} {emoji}"));
+        }
+
         MessageCommands::MarkRead(mark_args) => {
             super::read_states::mark_read(ctx, mark_args).await?;
         }
@@ -624,6 +681,24 @@ pub async fn handle_message_commands(
         }
     };
     Ok(())
+}
+
+/// The reactions to a message, if it has any.
+fn reactions_label(message: &Message) -> Option<String> {
+    let reactions = message.reactions.as_ref()?;
+    let counts: Vec<_> = reactions
+        .counts
+        .iter()
+        .map(|ReactionCount { emoji, count }| {
+            let own = if reactions.own.contains(emoji) {
+                " (you)"
+            } else {
+                ""
+            };
+            format!("{emoji} {count}{own}")
+        })
+        .collect();
+    (!counts.is_empty()).then(|| format!("Reactions: {}", counts.join(", ")))
 }
 
 /// Say what was done to a message, with its body if it has one.

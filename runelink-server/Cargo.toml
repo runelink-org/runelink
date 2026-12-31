@@ -47,6 +47,7 @@ tower-http = { version = "0.7.1", features = ["cors", "fs"] }
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto"] }
 async-trait = "0.1"
+emojis = "0.9.1"
 
 [dev-dependencies]
 dotenvy = "0.15.7"

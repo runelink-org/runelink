@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE messages\n        SET reactions_updated_at = GREATEST(\n            $2, reactions_updated_at + INTERVAL '1 microsecond'\n        )\n        WHERE id = $1;\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da35947e697e66a95fe6b11e234611e763d157faba23cd25f8fe76fa4e057b0a"
+}

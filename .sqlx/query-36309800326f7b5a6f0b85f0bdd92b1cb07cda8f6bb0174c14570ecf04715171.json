@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM message_reactions\n            WHERE message_id = $1 AND emoji = $2\n                AND user_name = $3 AND user_host = $4;\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "36309800326f7b5a6f0b85f0bdd92b1cb07cda8f6bb0174c14570ecf04715171"
+}

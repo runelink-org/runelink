@@ -10,6 +10,7 @@ use runelink_types::{
     user::UserRef,
     ws::{FederationWsReply, FederationWsRequest},
 };
+use sqlx::PgConnection;
 
 use super::federation;
 use crate::{
@@ -81,32 +82,33 @@ pub async fn get_by_text_channel(
                 page.limit,
                 state.config.max_message_page_limit,
             )?;
-            let host = state.config.public_host();
-            let id = text_channel_ref.id;
             // Both sides of an `around` page are read in one snapshot, so
             // that they agree. Other pages read one side, and at most check
             // whether the other has any messages.
-            if let Some(MessagePageCursor::Around(_)) = page.cursor {
-                let mut tx = db::begin_snapshot(&state.db_pool).await?;
-                queries::messages::get_by_text_channel(
-                    &mut tx,
-                    host,
-                    id,
-                    page.cursor,
-                    limit,
-                )
-                .await
-            } else {
-                let mut conn = state.db_pool.acquire().await?;
-                queries::messages::get_by_text_channel(
-                    &mut conn,
-                    host,
-                    id,
-                    page.cursor,
-                    limit,
-                )
-                .await
-            }
+            let (mut tx, mut pooled);
+            let conn: &mut PgConnection =
+                if let Some(MessagePageCursor::Around(_)) = page.cursor {
+                    tx = db::begin_snapshot(&state.db_pool).await?;
+                    &mut tx
+                } else {
+                    pooled = state.db_pool.acquire().await?;
+                    &mut pooled
+                };
+            let mut page = queries::messages::get_by_text_channel(
+                &mut *conn,
+                state.config.public_host(),
+                text_channel_ref.id,
+                page.cursor,
+                limit,
+            )
+            .await?;
+            queries::reactions::fill(
+                conn,
+                session.user_ref.as_ref(),
+                &mut page.messages,
+            )
+            .await?;
+            Ok(page)
         }
         Locality::Remote(host) => federation::request!(
             state,
@@ -129,10 +131,17 @@ pub async fn get_by_id(
 ) -> ApiResult<Message> {
     match state.config.locality(&message_ref.host) {
         Locality::Local => {
-            let message = queries::messages::get_by_id(
-                &*state.db_pool,
+            let mut conn = state.db_pool.acquire().await?;
+            let mut message = queries::messages::get_by_id(
+                &mut *conn,
                 state.config.public_host(),
                 message_ref.id,
+            )
+            .await?;
+            queries::reactions::fill(
+                &mut conn,
+                session.user_ref.as_ref(),
+                std::slice::from_mut(&mut message),
             )
             .await?;
             Ok(message)

@@ -10,7 +10,7 @@ use runelink_types::capability::{
     VersionedCapability, catalog_supports, supported_capabilities,
     versions::{
         NEGOTIATION_VERSION, assets, auth, channels, dm_channels,
-        dm_memberships, logins, memberships, messages, profiles,
+        dm_memberships, logins, memberships, messages, profiles, reactions,
         read_positions, server_bans, server_invites, servers, threads, users,
     },
 };
@@ -253,6 +253,10 @@ fn required_capability(
         }
         (&Method::DELETE, "/messages/{host}/{id}") => {
             required(Capability::MessagesDelete, messages::DELETE_VERSIONS)
+        }
+        (&Method::PUT, "/messages/{host}/{id}/reactions/{emoji}")
+        | (&Method::DELETE, "/messages/{host}/{id}/reactions/{emoji}") => {
+            required(Capability::ReactionsWrite, reactions::WRITE_VERSIONS)
         }
         (&Method::GET, "/profiles/{host}/{id}") => {
             required(Capability::ProfilesRead, profiles::READ_VERSIONS)

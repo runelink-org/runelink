@@ -8,6 +8,7 @@ use crate::{
     ids::{AssetId, ServerThreadId, TextChannelId, TextChannelRef},
     metadata::Metadata,
     profile::{Profile, ProfileId},
+    reaction::MessageReactions,
     user::{User, UserRef},
 };
 
@@ -40,6 +41,11 @@ pub struct Message {
     /// any that were deleted are left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Asset>,
+    /// Only in replies to requests for messages, and left out if no one ever
+    /// reacted. Creating, editing, or deleting a message doesn't send them,
+    /// since they change with `ReactionsUpdated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<MessageReactions>,
     #[serde(flatten)]
     pub content: MessageContent,
     #[serde(with = "time::serde::rfc3339")]

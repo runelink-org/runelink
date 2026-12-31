@@ -160,6 +160,7 @@ impl DbMessage {
                 .attachments
                 .map(|attachments| attachments.0)
                 .unwrap_or_default(),
+            reactions: None,
             content: content(self.body, self.deleted_at)?,
             created_at: self.created_at,
             displayed_created_at: self.displayed_created_at,
@@ -525,8 +526,9 @@ pub async fn get_location(
 }
 
 /// Retain identity and relationships, clear text and what is shown in place of
-/// the author and time, delete the attachments sent with it, and preserve the
-/// first deletion time. `now` is the deletion time, chosen by the caller.
+/// the author and time, delete the attachments sent with it and the reactions
+/// to it, and preserve the first deletion time. `now` is the deletion time,
+/// chosen by the caller.
 pub async fn delete(
     conn: &mut PgConnection,
     host: &Host,
@@ -539,7 +541,7 @@ pub async fn delete(
         UPDATE messages
         SET body = NULL, metadata = NULL, attachments = NULL,
             profile_id = NULL, displayed_created_at = NULL,
-            deleted_at = $3, updated_at = $3
+            reactions_updated_at = NULL, deleted_at = $3, updated_at = $3
         WHERE id = $1 AND text_channel_id = $2 AND deleted_at IS NULL;
         "#,
         message_id.as_uuid(),
@@ -552,6 +554,12 @@ pub async fn delete(
     if message.text_channel_id != text_channel_id {
         return Err(ApiError::NotFound);
     }
+    sqlx::query!(
+        "DELETE FROM message_reactions WHERE message_id = $1;",
+        message_id.as_uuid(),
+    )
+    .execute(&mut *conn)
+    .await?;
     super::assets::delete_by_message(conn, message_id, &[]).await?;
     Ok(message)
 }

@@ -1,4 +1,5 @@
-//! The channel actor: the messages of one text channel.
+//! The channel actor: the messages of one text channel and the reactions to
+//! them.
 
 use std::{ops::Deref, sync::Arc};
 
@@ -6,6 +7,7 @@ use runelink_types::{
     channel::{TextChannelId, TextChannelOwner},
     host::Host,
     message::{Message, MessageContent, MessageId, MessageUpdate, NewMessage},
+    reaction::{MessageReactions, ReactionChange},
 };
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
@@ -14,7 +16,9 @@ use tokio::sync::{Mutex, RwLockReadGuard, RwLockWriteGuard, mpsc};
 use super::{
     ActorCtx, ChannelMailbox, Envelope, MAILBOX_CAPACITY, OwnerState, Registry,
     SharedState, Update, begin_checked, check_auth, check_displayed,
-    message_upserted, thread_upserted,
+    message_upserted,
+    reactions::{self, ChangedReactions},
+    thread_upserted,
 };
 use crate::{
     auth::Authorization,
@@ -24,12 +28,28 @@ use crate::{
 
 #[derive(Debug)]
 pub(super) enum ChannelOp {
+    Message(MessageOp),
+    SetReaction {
+        message_id: MessageId,
+        change: ReactionChange,
+    },
+}
+
+#[derive(Debug)]
+pub(super) enum MessageOp {
     Create(NewMessage),
     Update {
         message_id: MessageId,
         update: MessageUpdate,
     },
     Delete(MessageId),
+}
+
+#[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "almost all are messages")]
+pub(super) enum ChannelOutput {
+    Message(Message),
+    Reactions(MessageReactions),
 }
 
 pub(super) fn spawn(
@@ -40,18 +60,33 @@ pub(super) fn spawn(
     shared: SharedState,
 ) -> ChannelMailbox {
     let (mailbox, mut inbox) =
-        mpsc::channel::<Envelope<ChannelOp, Message>>(MAILBOX_CAPACITY);
+        mpsc::channel::<Envelope<ChannelOp, ChannelOutput>>(MAILBOX_CAPACITY);
     tokio::spawn(async move {
         let mut clock = Clock::default();
-        while let Some(Envelope { op, auth, reply }) = inbox.recv().await {
+        let mut changed_reactions = ChangedReactions::default();
+        loop {
+            let envelope = tokio::select! {
+                envelope = inbox.recv() => envelope,
+                () = changed_reactions.due() => {
+                    let state = shared.read().await;
+                    changed_reactions
+                        .send(&ctx, owner, text_channel_id, &state)
+                        .await;
+                    continue;
+                }
+            };
+            let Some(Envelope { op, auth, reply }) = envelope else {
+                break;
+            };
             // Held until the message is fanned out, so that owner operations
             // never interleave with it.
             let mut state = Guard::Read(shared.read().await);
             // A message that reopens its archived thread runs alone, as an
             // owner operation does, so that nothing changes the thread, such
             // as its starter message, before clients hear about it.
-            let reopens = matches!(op, ChannelOp::Create(_))
-                && state.archived_text_channels.contains(&text_channel_id);
+            let reopens =
+                matches!(op, ChannelOp::Message(MessageOp::Create(_)))
+                    && state.archived_text_channels.contains(&text_channel_id);
             if reopens {
                 // Refused before taking the write lock, which holds up the
                 // owner's other channels
@@ -89,6 +124,28 @@ pub(super) fn spawn(
                 }
                 break;
             }
+            let op = match op {
+                ChannelOp::Message(op) => op,
+                ChannelOp::SetReaction { message_id, change } => {
+                    let result = reactions::set(
+                        &ctx,
+                        owner,
+                        text_channel_id,
+                        &state,
+                        &auth,
+                        message_id,
+                        &change,
+                    )
+                    .await;
+                    let _ = reply.send(result.map(|(reactions, changed)| {
+                        if changed {
+                            changed_reactions.add(message_id, change);
+                        }
+                        ChannelOutput::Reactions(reactions)
+                    }));
+                    continue;
+                }
+            };
             let result = execute(
                 &ctx,
                 owner,
@@ -110,7 +167,7 @@ pub(super) fn spawn(
                     if !updates.is_empty() {
                         ctx.fanout(&state.targets(&ctx.config), updates).await;
                     }
-                    Ok(message)
+                    Ok(ChannelOutput::Message(message))
                 }
                 Err(error) => Err(error),
             };
@@ -146,22 +203,22 @@ async fn execute(
     text_channel_id: TextChannelId,
     state: &OwnerState,
     clock: &mut Clock,
-    op: ChannelOp,
+    op: MessageOp,
     auth: Authorization,
 ) -> ApiResult<(Message, Vec<Update>)> {
     let host = ctx.config.public_host();
     let is_forum = state.forum_text_channels.contains(&text_channel_id);
-    let reopens = matches!(op, ChannelOp::Create(_))
+    let reopens = matches!(op, MessageOp::Create(_))
         && state.archived_text_channels.contains(&text_channel_id);
     // The most common operation, with a single write, needs no transaction
     let is_single_write = matches!(
         &op,
-        ChannelOp::Create(message) if message.attachments.is_empty()
+        MessageOp::Create(message) if message.attachments.is_empty()
     );
     if is_single_write && !reopens && !is_forum {
         let mut conn = ctx.db_pool.acquire().await?;
         check_auth(ctx, owner, state, &auth, &mut conn).await?;
-        if let ChannelOp::Create(message) = &op {
+        if let MessageOp::Create(message) = &op {
             check_displayed(&mut conn, owner, state, message).await?;
         }
         let now = clock.next(&mut conn, text_channel_id).await?;
@@ -170,7 +227,7 @@ async fn execute(
         return Ok((message, vec![update]));
     }
     let mut tx = begin_checked(ctx, owner, state, &auth).await?;
-    if let ChannelOp::Create(message) = &op {
+    if let MessageOp::Create(message) = &op {
         check_displayed(&mut tx, owner, state, message).await?;
     }
     let mut updates = Vec::new();
@@ -185,7 +242,7 @@ async fn execute(
         updates.push(thread_upserted(thread));
     }
     if is_forum {
-        if matches!(op, ChannelOp::Create(_)) {
+        if matches!(op, MessageOp::Create(_)) {
             return Err(ApiError::BadRequest(
                 "Messages can't be sent in a forum, so start a post instead"
                     .into(),
@@ -195,7 +252,7 @@ async fn execute(
         clock.last = None;
     }
     let now = clock.next(&mut tx, text_channel_id).await?;
-    let is_delete = matches!(op, ChannelOp::Delete(_));
+    let is_delete = matches!(op, MessageOp::Delete(_));
     let mut message = apply(&mut tx, host, text_channel_id, op, now).await?;
     tx.commit().await?;
     // Deleting again keeps the first deletion, which clients have, so they
@@ -223,11 +280,11 @@ async fn apply(
     conn: &mut PgConnection,
     host: &Host,
     text_channel_id: TextChannelId,
-    op: ChannelOp,
+    op: MessageOp,
     now: OffsetDateTime,
 ) -> ApiResult<Message> {
     match op {
-        ChannelOp::Create(new_message) => {
+        MessageOp::Create(new_message) => {
             if let Some(reply_to) = new_message.reply_to {
                 check_reply_target(conn, host, text_channel_id, reply_to)
                     .await?;
@@ -244,7 +301,7 @@ async fn apply(
             )
             .await
         }
-        ChannelOp::Update { message_id, update } => {
+        MessageOp::Update { message_id, update } => {
             queries::messages::update(
                 conn,
                 host,
@@ -255,7 +312,7 @@ async fn apply(
             )
             .await
         }
-        ChannelOp::Delete(message_id) => {
+        MessageOp::Delete(message_id) => {
             queries::messages::delete(
                 conn,
                 host,

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO message_reactions (\n                message_id, emoji, user_name, user_host, created_at\n            )\n            VALUES ($1, $2, $3, $4, $5)\n            ON CONFLICT DO NOTHING;\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d4f6162defefb8dfb0bcf74074917860508f49168512393fd173411d4d32b0ca"
+}
