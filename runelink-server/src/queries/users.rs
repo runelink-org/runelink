@@ -374,6 +374,26 @@ pub async fn delete(pool: &DbPool, account: &UserAccount) -> ApiResult<()> {
     let UserRef { name, host } = &account.user_ref;
     let mut tx = pool.begin().await?;
     lock_user_name(&mut tx, name, host).await?;
+    // Clients keep the later one of the reactions they are sent
+    sqlx::query!(
+        r#"
+        UPDATE messages
+        SET reactions_updated_at = GREATEST(
+            NOW(), reactions_updated_at + INTERVAL '1 microsecond'
+        )
+        WHERE id IN (
+            SELECT r.message_id
+            FROM message_reactions r
+            JOIN users u ON u.name = r.user_name AND u.host = r.user_host
+            WHERE u.name = $1 AND u.host = $2 AND u.created_at = $3
+        );
+        "#,
+        name,
+        host.as_str(),
+        account.created_at,
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query!(
         "DELETE FROM users WHERE name = $1 AND host = $2 AND created_at = $3",
         name,

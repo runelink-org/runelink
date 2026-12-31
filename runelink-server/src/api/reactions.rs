@@ -9,8 +9,12 @@ use runelink_types::{
     message::{MessageId, MessageRef},
 };
 
-use super::authorize_client;
-use crate::{error::ApiResult, ops, state::AppState};
+use crate::{
+    auth::{Principal, authorize},
+    error::ApiResult,
+    ops,
+    state::AppState,
+};
 
 /// PUT /messages/{host}/{id}/reactions/{emoji}
 pub async fn create(
@@ -36,11 +40,12 @@ async fn set(
     Path((host, id, emoji)): Path<(Host, MessageId, String)>,
     reacted: bool,
 ) -> ApiResult<impl IntoResponse> {
-    debug!("Setting reaction {emoji} to {host}/{id} to {reacted}");
+    debug!("Setting a reaction to {host}/{id} to {reacted}");
+    let principal = Principal::from_client_headers(&headers, &state).await?;
     let message_ref = MessageRef::new(host, id);
     let target = ops::messages::locate(&state, &message_ref).await?;
     let requirement = ops::reactions::auth::set(&target);
-    let session = authorize_client(&state, &headers, requirement).await?;
+    let session = authorize(&state, principal, requirement).await?;
     let reactions =
         ops::reactions::set(&state, &session, target, emoji, reacted).await?;
     Ok(Json(reactions))

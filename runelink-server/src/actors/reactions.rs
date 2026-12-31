@@ -12,6 +12,7 @@ use runelink_types::{
     },
     ws::{ClientWsUpdate, FederationWsUpdate},
 };
+use time::OffsetDateTime;
 use tokio::time::{Instant, sleep_until};
 
 use super::{ActorCtx, OwnerState, Update, begin_checked};
@@ -61,17 +62,16 @@ impl ChangedReactions {
         text_channel_id: TextChannelId,
         state: &OwnerState,
     ) {
-        let now = Instant::now();
         let mut reactions = match self.load(ctx).await {
             Ok(reactions) => reactions,
             Err(error) => {
                 log::warn!("Changed reactions are sent later: {error}");
-                self.due_at = Some(now + SEND_INTERVAL);
+                self.due_at = Some(Instant::now() + SEND_INTERVAL);
                 return;
             }
         };
         self.due_at = None;
-        self.sent_at = Some(now);
+        self.sent_at = Some(Instant::now());
         // Messages that were deleted since have none
         let messages: Vec<_> = self
             .messages
@@ -143,7 +143,7 @@ pub(super) async fn set(
             .unwrap_or(MessageReactions {
                 counts: Vec::new(),
                 own: Vec::new(),
-                updated_at: now,
+                updated_at: OffsetDateTime::UNIX_EPOCH,
             });
     tx.commit().await?;
     Ok((reactions, changed))
