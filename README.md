@@ -148,6 +148,22 @@ Optionally, `max_group_dm_members` (1024 by default) limits the members of group
 
 Uploaded files are stored in `asset_dir`, which is `~/.local/share/runelink/assets/<public_port>` by default, so back it up along with the database. `max_asset_bytes` (100 MiB by default) limits the size of each file, and `max_daily_upload_bytes` (1 GiB by default) how much each user can upload per day, which starts at midnight UTC. Host admins can set other limits for a user with `rune user limits`, and limit how much the files of a channel can take up in total with `rune channel limits`. Uploads that would leave less than `min_free_disk_bytes` (2 GiB by default) free on the disk are refused.
 
+To store files in a bucket of an S3-compatible service instead, such as Cloudflare R2, add it below the host's other settings:
+
+```toml
+[hosts.asset_storage]
+type = "s3"
+endpoint = "https://<account ID>.r2.cloudflarestorage.com"
+bucket = "runelink"
+region = "auto"
+access_key_id = "..."
+secret_access_key = "..."
+```
+
+Clients still upload files to the host, which removes their metadata and then stores them in the bucket. They download them from the bucket with signed URLs, so keep it private, and use an `endpoint` that clients can reach. The key needs to read, write, and delete objects, and on AWS also `s3:ListBucket`. If the bucket keeps old versions, deleted files stay in it. Most services refuse files over 5 GB. When the host starts, it first moves any files that are already in `asset_dir` to the bucket, and logs those that it couldn't move, which it tries again at the next start. It doesn't move them back, or to another bucket if you change this, so copy them yourself first.
+
+To add another kind of storage, implement the `AssetStorage` trait, as [`asset_storage`](runelink-server/src/asset_storage/mod.rs) explains.
+
 Apps connect to the host at `public_url`, which defaults to its public host and port. Many apps only connect to the default HTTPS port, so set it to a URL such as `https://example.com` if the host is on another one, and have your reverse proxy send that to the host too (see [`deploy/Caddyfile.example`](deploy/Caddyfile.example)). `login_page` is the page of a web client where users log in to connect an app, by default the one at `app.runelink.chat`.
 
 If you are running behind a TLS reverse proxy, keep the public host/port in

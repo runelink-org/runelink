@@ -1,14 +1,26 @@
 //! Uploading files, attaching them to messages, and downloading them.
 
-use std::{fs, io, time::Duration};
+use std::{
+    collections::HashMap,
+    fs, io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use axum::{
+    Router,
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, Method, Uri},
+};
 use futures_util::stream;
 use reqwest::{Response, StatusCode, header};
 use runelink_client::ws::{Error, HostErrorKind};
 use runelink_types::{
-    AssetRef, ClientWsReply, ClientWsRequest, UserAssetLimitsUpdate,
+    AssetId, AssetRef, ClientWsReply, ClientWsRequest, UserAssetLimitsUpdate,
 };
 use tokio::{
+    net::TcpListener,
     sync::mpsc::{self, Sender},
     task::JoinHandle,
     time,
@@ -17,7 +29,7 @@ use tokio::{
 use crate::{
     TIMEOUT,
     host::{MAX_ASSET_BYTES, MAX_DAILY_UPLOAD_BYTES, TestHost},
-    user::{TestUser, http_client, put},
+    user::{PASSWORD, TestUser, http_client, put},
 };
 
 async fn get(url: &str, range: Option<&str>) -> Response {
@@ -141,19 +153,21 @@ async fn completed_files_stay_the_same() {
     let part = host.asset_dir().join(format!("{}.part", upload.asset.id));
     wait_until(|| part.exists()).await;
     let asset_ref = AssetRef::new(host.host.clone(), upload.asset.id);
-    request!(
-        alice,
-        ClientWsRequest::AssetsComplete { asset_ref },
-        ClientWsReply::AssetsComplete(_) => ()
-    );
+    let complete = || {
+        let asset_ref = asset_ref.clone();
+        alice.request(ClientWsRequest::AssetsComplete { asset_ref })
+    };
+    assert_refused(complete().await, HostErrorKind::Conflict);
     sender.send(Ok("er")).await.unwrap();
     drop(sender);
     let response = time::timeout(TIMEOUT, response).await.unwrap().unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(response.status().is_success());
+    complete().await.unwrap();
+    assert!(put(&upload.url, "third").await.is_err());
 
     let urls = alice.asset_urls(&host.host, vec![upload.asset.id]).await;
     let file = get(&urls.unwrap()[0].url, None).await;
-    assert_eq!(file.text().await.unwrap(), "first");
+    assert_eq!(file.text().await.unwrap(), "other");
 }
 
 #[tokio::test]
@@ -490,4 +504,154 @@ async fn asset_stores_can_have_a_total_limit() {
     assert_eq!(limits.total_size, None);
     assert_eq!(limits.used_bytes, MAX_ASSET_BYTES);
     admin.start_upload(&text_channel, 20_000).await.unwrap();
+}
+
+/// The files of a storage service by path, or `None` while it is down.
+type StoredFiles = Arc<Mutex<Option<HashMap<String, (HeaderMap, Bytes)>>>>;
+
+/// Responds as an S3-compatible service, but without checking signatures. It
+/// takes a while to store a file that contains "slow".
+async fn respond(
+    State(files): State<StoredFiles>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Bytes) {
+    if body == "slow" {
+        time::sleep(Duration::from_secs(1)).await;
+    }
+    let mut files = files.lock().unwrap();
+    let Some(files) = files.as_mut() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Bytes::new());
+    };
+    let path = uri.path().to_owned();
+    match method {
+        Method::PUT => {
+            files.insert(path, (headers, body));
+            (StatusCode::OK, Bytes::new())
+        }
+        Method::DELETE => {
+            files.remove(&path);
+            (StatusCode::NO_CONTENT, Bytes::new())
+        }
+        _ => files.get(&path).map_or_else(
+            || (StatusCode::NOT_FOUND, Bytes::new()),
+            |(_, body)| (StatusCode::OK, body.clone()),
+        ),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn files_can_be_stored_in_a_bucket() {
+    let mut host = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    let earlier = alice.upload(&text_channel, "earlier").await;
+    let attachments = vec![earlier.id];
+    let sent = alice.send_attachments(&text_channel, attachments).await;
+    let unfinished = alice.start_upload(&text_channel, 10).await.unwrap();
+    put(&unfinished.url, "unfinished").await.unwrap();
+    let damaged = alice.upload(&text_channel, "damaged").await;
+    let damaged_file = host.asset_dir().join(damaged.id.to_string());
+    fs::write(&damaged_file, "damaged, and too long").unwrap();
+    // As if it was deleted just before the host stopped
+    let deleted = AssetId::new();
+    let deleted_file = host.asset_dir().join(deleted.to_string());
+    fs::write(&deleted_file, "deleted").unwrap();
+    host.execute(&format!(
+        "INSERT INTO deleted_asset_files (asset_id) VALUES ('{deleted}')"
+    ))
+    .await;
+
+    let files: StoredFiles = Arc::new(Mutex::new(Some(HashMap::new())));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let service = Router::new().fallback(respond).with_state(files.clone());
+    tokio::spawn(axum::serve(listener, service).into_future());
+    host.kill();
+    host.add_config(&format!(
+        "[hosts.asset_storage]\n\
+         type = \"s3\"\n\
+         endpoint = {endpoint:?}\n\
+         bucket = \"files\"\n\
+         region = \"auto\"\n\
+         access_key_id = \"key\"\n\
+         secret_access_key = \"secret\"\n"
+    ));
+    host.run().await;
+    let alice = TestUser::connect(&host, "alice");
+    alice.log_in(PASSWORD).await.unwrap();
+
+    let later = alice.upload(&text_channel, "later").await;
+    wait_until(|| !deleted_file.exists()).await;
+    assert!(damaged_file.exists());
+    assert_eq!(fs::read_dir(host.asset_dir()).unwrap().count(), 1);
+    let asset_ref = AssetRef::new(host.host.clone(), unfinished.asset.id);
+    request!(
+        alice,
+        ClientWsRequest::AssetsComplete { asset_ref },
+        ClientWsReply::AssetsComplete(_) => ()
+    );
+    let ids = vec![earlier.id, later.id];
+    let urls = alice.asset_urls(&host.host, ids).await.unwrap();
+    assert_eq!(urls.len(), 2);
+    for url in urls {
+        assert!(url.url.starts_with(&format!("{endpoint}/files/")));
+        let file = get(&url.url, None).await.text().await.unwrap();
+        let is_earlier = url.asset_id == earlier.id;
+        assert_eq!(file, if is_earlier { "earlier" } else { "later" });
+    }
+    let path = format!("/files/{}", earlier.id);
+    let headers = files.lock().unwrap().as_ref().unwrap()[&path].0.clone();
+    assert_eq!(headers[header::CONTENT_TYPE], "text/plain");
+    assert_eq!(
+        headers[header::CONTENT_DISPOSITION],
+        "attachment; filename*=UTF-8''R%C3%A9sum%C3%A9%2Etxt"
+    );
+
+    let stored = files.lock().unwrap().take();
+    let upload = alice.start_upload(&text_channel, 4).await.unwrap();
+    assert!(put(&upload.url, "file").await.is_err());
+    *files.lock().unwrap() = stored;
+    // The service still stores a file after its client disconnects, so it must
+    // not replace a later one
+    let slow = http_client().put(&upload.url).body("slow");
+    let slow = slow.timeout(Duration::from_millis(500)).send().await;
+    assert!(slow.unwrap_err().is_timeout());
+    assert!(put(&upload.url, "file").await.is_err());
+    let path_of_upload = format!("/files/{}", upload.asset.id);
+    let content = || {
+        let files = files.lock().unwrap();
+        let file = files.as_ref().unwrap().get(&path_of_upload);
+        file.map(|(_, content)| content.clone())
+    };
+    wait_until(|| content().is_some()).await;
+    time::timeout(TIMEOUT, async {
+        while put(&upload.url, "file").await.is_err() {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(content().unwrap(), "file");
+
+    // Cleanups run when a host starts
+    let message_ref = sent.unwrap().to_ref();
+    request!(
+        alice,
+        ClientWsRequest::MessagesDelete { message_ref },
+        ClientWsReply::MessagesDelete(_) => ()
+    );
+    host.kill();
+    // As if it couldn't be moved earlier, and was then uploaded again
+    let older_file = host.asset_dir().join(upload.asset.id.to_string());
+    fs::write(&older_file, "old!").unwrap();
+    host.run().await;
+    wait_until(|| !files.lock().unwrap().as_ref().unwrap().contains_key(&path))
+        .await;
+    assert!(!older_file.exists());
+    assert_eq!(content().unwrap(), "file");
 }

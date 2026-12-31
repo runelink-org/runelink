@@ -17,7 +17,7 @@ use runelink_types::{
 
 use super::authorize_client;
 use crate::{
-    asset_storage::Operation,
+    asset_urls::Operation,
     error::{ApiError, ApiResult},
     ops, queries,
     state::AppState,
@@ -150,24 +150,25 @@ pub async fn upload(
     Path(token): Path<String>,
     body: Body,
 ) -> ApiResult<impl IntoResponse> {
-    let storage = &state.asset_storage;
-    let (asset_id, user) = storage.verify_token(Operation::Upload, &token)?;
+    let (asset_id, user) =
+        state.asset_urls.verify(Operation::Upload, &token)?;
     debug!("PUT /asset_files of {asset_id} with the URL of {user:?}");
-    let claim = storage.claim(asset_id)?;
+    let uploads = &state.asset_uploads;
+    let claim = uploads.claim(asset_id)?;
+    // Nobody else can complete it while it is claimed
     let stored = queries::assets::get_by_id(&*state.db_pool, asset_id).await?;
-    let completed = || ApiError::Conflict("The upload was completed".into());
     if stored.is_complete {
-        return Err(completed());
+        return Err(ApiError::Conflict("The upload was completed".into()));
     }
-    let part = storage.receive(&claim, &stored.asset, body).await?;
-    // Checked again with the asset locked, since the file must not change once
-    // it is complete
-    let mut tx = state.db_pool.begin().await?;
-    if queries::assets::lock_and_check_complete(&mut *tx, asset_id).await? {
-        return Err(completed());
-    }
-    storage.publish(&claim, part)?;
-    tx.commit().await?;
+    let asset = stored.asset;
+    let part = uploads.receive(claim, &asset, body).await?;
+    // Goes on if the client disconnects, since a storage may still store a file
+    // after being cancelled, which could replace a later upload
+    tokio::spawn(
+        async move { state.asset_storage.store(&asset, &part.path).await },
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("storing a file: {e}")))??;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -177,9 +178,9 @@ pub async fn download(
     Path(token): Path<String>,
     request: Request,
 ) -> ApiResult<Response> {
-    let storage = &state.asset_storage;
-    let (asset_id, user) = storage.verify_token(Operation::Download, &token)?;
+    let (asset_id, user) =
+        state.asset_urls.verify(Operation::Download, &token)?;
     debug!("GET /asset_files of {asset_id} with the URL of {user:?}");
     let stored = queries::assets::get_by_id(&*state.db_pool, asset_id).await?;
-    storage.serve(&stored.asset, request).await
+    state.asset_storage.serve(&stored.asset, request).await
 }

@@ -276,23 +276,6 @@ pub async fn get_by_id(
     })
 }
 
-/// Keep an asset from being completed or deleted until the transaction ends,
-/// and return whether it already is complete.
-pub async fn lock_and_check_complete(
-    executor: impl PgExecutor<'_>,
-    asset_id: AssetId,
-) -> ApiResult<bool> {
-    Ok(sqlx::query_scalar!(
-        r#"
-        SELECT completed_at IS NOT NULL AS "is_complete!"
-        FROM assets WHERE id = $1 FOR UPDATE
-        "#,
-        asset_id.as_uuid(),
-    )
-    .fetch_one(executor)
-    .await?)
-}
-
 /// Fails with `NotFound` if the asset was deleted.
 pub async fn complete(
     executor: impl PgExecutor<'_>,
@@ -435,13 +418,13 @@ pub async fn get_deleted_files(
     .await?)
 }
 
-pub async fn forget_deleted_files(
+pub async fn forget_deleted_file(
     executor: impl PgExecutor<'_>,
-    asset_ids: &[AssetId],
+    asset_id: AssetId,
 ) -> ApiResult<()> {
     sqlx::query!(
-        "DELETE FROM deleted_asset_files WHERE asset_id = ANY($1)",
-        &uuids(asset_ids),
+        "DELETE FROM deleted_asset_files WHERE asset_id = $1",
+        asset_id.as_uuid(),
     )
     .execute(executor)
     .await?;

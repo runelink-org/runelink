@@ -15,7 +15,7 @@ use sqlx::PgConnection;
 
 use super::federation;
 use crate::{
-    asset_storage::Operation,
+    asset_urls::Operation,
     auth::Session,
     config::Locality,
     error::{ApiError, ApiResult},
@@ -34,7 +34,6 @@ pub async fn create(
         Locality::Local => {
             new_asset.validate().map_err(ApiError::BadRequest)?;
             let uploader = session.require_user_ref()?;
-            let storage = &state.asset_storage;
             let mut tx = state.db_pool.begin().await?;
             let asset = queries::assets::insert(
                 &mut *tx,
@@ -51,9 +50,9 @@ pub async fn create(
                 &asset,
             )
             .await?;
-            storage.check_free_space(new_asset.size)?;
+            state.asset_uploads.check_free_space(new_asset.size)?;
             tx.commit().await?;
-            let (url, expires_at) = storage.sign_url(
+            let (url, expires_at) = state.asset_urls.sign(
                 Operation::Upload,
                 asset.id,
                 Some(uploader),
@@ -207,15 +206,24 @@ pub async fn complete(
             if stored.is_complete {
                 return Ok(stored.asset);
             }
-            let size = state.asset_storage.size(asset_ref.id).await?;
-            if size != Some(stored.asset.size) {
-                return Err(ApiError::Conflict(
-                    "The file wasn't uploaded yet".into(),
-                ));
-            }
-            state.asset_storage.sync().await?;
-            queries::assets::complete(&*state.db_pool, asset_ref.id).await?;
-            Ok(stored.asset)
+            // Not while it is uploaded again, which would change it
+            let claim = state.asset_uploads.claim(asset_ref.id)?;
+            let (state, asset) = (state.clone(), stored.asset);
+            // Goes on if the client disconnects, since the database may still
+            // complete it, and until then it must stay claimed
+            tokio::spawn(async move {
+                let _claim = claim;
+                let size = state.asset_storage.size(asset.id).await?;
+                if size != Some(asset.size) {
+                    return Err(ApiError::Conflict(
+                        "The file wasn't uploaded yet".into(),
+                    ));
+                }
+                queries::assets::complete(&*state.db_pool, asset.id).await?;
+                Ok(asset)
+            })
+            .await
+            .map_err(|e| ApiError::Internal(format!("completing: {e}")))?
         }
         Locality::Remote(host) => federation::request!(
             state,
@@ -248,7 +256,7 @@ pub async fn delete(
                         .into(),
                 ));
             }
-            state.asset_storage.cancel_upload(asset_ref.id);
+            state.asset_uploads.cancel(asset_ref.id);
             Ok(())
         }
         Locality::Remote(host) => federation::request!(
@@ -284,7 +292,7 @@ pub async fn get_urls(
             )
             .await?;
             let mut can_read = HashMap::new();
-            let mut urls = Vec::new();
+            let mut readable = Vec::new();
             for (asset_id, owner) in assets {
                 let can_read = match can_read.entry(owner) {
                     Entry::Occupied(entry) => *entry.get(),
@@ -293,21 +301,15 @@ pub async fn get_urls(
                         *entry.insert(session.meets(state, reader).await?)
                     }
                 };
-                if !can_read {
-                    continue;
+                if can_read {
+                    readable.push(asset_id);
                 }
-                let (url, expires_at) = state.asset_storage.sign_url(
-                    Operation::Download,
-                    asset_id,
-                    session.user_ref.as_ref(),
-                )?;
-                urls.push(AssetUrl {
-                    asset_id,
-                    url,
-                    expires_at,
-                });
             }
-            Ok(urls)
+            state
+                .asset_storage
+                .sign_urls(readable, session.user_ref.as_ref())
+                .wait()
+                .await
         }
         Locality::Remote(host) => {
             let urls = federation::request!(
