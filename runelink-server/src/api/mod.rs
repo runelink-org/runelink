@@ -8,7 +8,7 @@ use axum::{
     Router,
     http::HeaderMap,
     middleware,
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
 };
 use tower_http::cors::{self, CorsLayer};
 
@@ -126,7 +126,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/messages/{host}/{id}/reactions/{emoji}",
-            put(reactions::create).delete(reactions::delete),
+            get(reactions::get_users)
+                .put(reactions::create)
+                .delete(reactions::delete),
         )
         .route("/read_positions", get(read_positions::get_all))
         .route(

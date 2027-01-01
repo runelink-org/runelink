@@ -1469,6 +1469,32 @@ pub(super) async fn handle_federation_request(
             Ok(FederationWsReply::ReactionsSet(reactions))
         }
 
+        FederationWsRequest::ReactionsGetUsers {
+            message_id,
+            emoji,
+            page,
+        } => {
+            let requirement =
+                ops::messages::auth::federated::get_by_id(state, message_id)
+                    .await?;
+            let session = authorize_federation(
+                state,
+                conn_id,
+                delegated_user_ref,
+                requirement,
+            )
+            .await?;
+            let users = ops::reactions::get_users(
+                state,
+                &session,
+                &state.config.local_ref(message_id),
+                emoji,
+                page,
+            )
+            .await?;
+            Ok(FederationWsReply::ReactionsGetUsers(users))
+        }
+
         FederationWsRequest::DmChannelsCreate(new_dm_channel) => {
             let session = authorize_federation(
                 state,

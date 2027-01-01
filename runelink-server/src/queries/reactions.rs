@@ -4,13 +4,15 @@ use std::collections::HashMap;
 
 use runelink_types::{
     channel::TextChannelId,
+    host::Host,
     message::{Message, MessageId},
     reaction::{
         MAX_MESSAGE_EMOJI, MessageReactions, ReactionChange, ReactionCount,
+        ReactionUsersPage,
     },
-    user::UserRef,
+    user::{User, UserRef, UserRole},
 };
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgExecutor};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -163,6 +165,47 @@ pub async fn get(
         });
     }
     Ok(messages)
+}
+
+/// Get up to `limit` of the users who reacted to a message with an emoji, in
+/// the order of their names, after the given one.
+pub async fn get_users(
+    executor: impl PgExecutor<'_>,
+    message_id: MessageId,
+    emoji: &str,
+    after: Option<&UserRef>,
+    limit: u32,
+) -> ApiResult<ReactionUsersPage> {
+    // One more than the limit tells whether another page follows
+    let mut users = sqlx::query_as!(
+        User,
+        r#"
+        SELECT u.name, u.host AS "host: Host", u.display_name,
+            u.role AS "role: UserRole", u.created_at, u.updated_at,
+            u.synced_at
+        FROM message_reactions r
+        JOIN users u ON u.name = r.user_name AND u.host = r.user_host
+        WHERE r.message_id = $1 AND r.emoji = $2
+            AND (r.user_name, r.user_host) > ($3, $4)
+        ORDER BY r.user_name, r.user_host
+        LIMIT $5;
+        "#,
+        message_id.as_uuid(),
+        emoji,
+        // Everyone is after an empty name
+        after.map_or("", |user_ref| &user_ref.name),
+        after.map_or("", |user_ref| user_ref.host.as_str()),
+        i64::from(limit) + 1,
+    )
+    .fetch_all(executor)
+    .await?;
+    let limit = limit as usize;
+    let has_more = users.len() > limit;
+    users.truncate(limit);
+    Ok(ReactionUsersPage {
+        next: users.last().filter(|_| has_more).map(User::as_ref),
+        users,
+    })
 }
 
 /// Add the reactions to messages that a user asked for.

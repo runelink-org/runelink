@@ -1,14 +1,35 @@
 use runelink_types::{
-    reaction::{MessageReactions, ReactionChange},
+    message::MessageRef,
+    reaction::{
+        MessageReactions, ReactionChange, ReactionUsersPage, ReactionUsersQuery,
+    },
     ws::{FederationWsReply, FederationWsRequest},
 };
 
-use super::{federation, messages::MessageTarget};
+use super::{
+    federation,
+    messages::{MessageTarget, page_limit},
+};
 use crate::{
     auth::Session,
+    config::Locality,
     error::{ApiError, ApiResult},
+    queries,
     state::AppState,
 };
+
+/// The most users a page holds.
+const MAX_PAGE_LIMIT: u32 = 100;
+
+/// An emoji as it is stored. Some have several spellings, of which this gives
+/// one.
+fn parse_emoji(emoji: &str) -> ApiResult<&'static str> {
+    emojis::get(emoji)
+        .map(emojis::Emoji::as_str)
+        .ok_or_else(|| {
+            ApiError::BadRequest("A reaction must be one emoji".into())
+        })
+}
 
 /// Add or remove the session user's reaction to a message.
 pub async fn set(
@@ -20,13 +41,9 @@ pub async fn set(
 ) -> ApiResult<MessageReactions> {
     match target {
         MessageTarget::Local(location) => {
-            // Some emoji have several spellings, of which this gives one
-            let emoji = emojis::get(&emoji).ok_or_else(|| {
-                ApiError::BadRequest("A reaction must be one emoji".into())
-            })?;
             let change = ReactionChange {
                 user_ref: session.require_user_ref()?.clone(),
-                emoji: emoji.as_str().into(),
+                emoji: parse_emoji(&emoji)?.into(),
                 reacted,
             };
             state
@@ -49,6 +66,41 @@ pub async fn set(
                 reacted,
             },
             FederationWsReply::ReactionsSet(reactions) => reactions
+        ),
+    }
+}
+
+/// Get a page of the users who reacted to a message with an emoji. Whoever can
+/// read the message can.
+pub async fn get_users(
+    state: &AppState,
+    session: &Session,
+    message_ref: &MessageRef,
+    emoji: String,
+    page: ReactionUsersQuery,
+) -> ApiResult<ReactionUsersPage> {
+    match state.config.locality(&message_ref.host) {
+        Locality::Local => {
+            let limit = page_limit(page.limit, MAX_PAGE_LIMIT)?;
+            queries::reactions::get_users(
+                &*state.db_pool,
+                message_ref.id,
+                parse_emoji(&emoji)?,
+                page.after.as_ref(),
+                limit,
+            )
+            .await
+        }
+        Locality::Remote(host) => federation::request!(
+            state,
+            host,
+            Some(session),
+            FederationWsRequest::ReactionsGetUsers {
+                message_id: message_ref.id,
+                emoji,
+                page,
+            },
+            FederationWsReply::ReactionsGetUsers(page) => page
         ),
     }
 }

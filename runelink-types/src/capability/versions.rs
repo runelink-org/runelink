@@ -186,10 +186,13 @@ pub mod reactions {
 
     pub const EVENTS_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 31);
+    pub const READ_VERSION: CapabilityVersion =
+        CapabilityVersion::new(2027, 1, 1);
     pub const WRITE_VERSION: CapabilityVersion =
         CapabilityVersion::new(2026, 12, 31);
 
     pub const EVENTS_VERSIONS: &[CapabilityVersion] = &[EVENTS_VERSION];
+    pub const READ_VERSIONS: &[CapabilityVersion] = &[READ_VERSION];
     pub const WRITE_VERSIONS: &[CapabilityVersion] = &[WRITE_VERSION];
 }
 

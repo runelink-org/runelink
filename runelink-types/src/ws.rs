@@ -52,7 +52,10 @@ use crate::{
         FullProfile, NewProfile, OwnedProfile, ProfileId, ProfileRef,
         ProfileUpdate,
     },
-    reaction::{MessageReactions, ReactionsUpdate},
+    reaction::{
+        MessageReactions, ReactionUsersPage, ReactionUsersQuery,
+        ReactionsUpdate,
+    },
     read_position::{OwnedReadPosition, ReadPosition, ReadPositionSummary},
     server::{
         FullServerMembership, JoinedServer, NewServer, NewServerMembership,
@@ -322,6 +325,13 @@ pub enum ClientWsRequest {
         emoji: String,
         reacted: bool,
     },
+    /// Gets a page of the users who reacted to a message with an emoji.
+    ReactionsGetUsers {
+        message_ref: MessageRef,
+        emoji: String,
+        #[serde(flatten)]
+        page: ReactionUsersQuery,
+    },
     /// Creates a message profile, which only admins of its server or group DM
     /// channel can.
     ProfilesCreate {
@@ -567,6 +577,7 @@ impl ClientWsRequest {
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
             Self::ReactionsSet { .. } => Capability::ReactionsWrite,
+            Self::ReactionsGetUsers { .. } => Capability::ReactionsRead,
             Self::ProfilesCreate { .. } | Self::ProfilesUpdate { .. } => {
                 Capability::ProfilesWrite
             }
@@ -772,6 +783,9 @@ impl ClientWsRequest {
             Self::ReactionsSet { .. } => {
                 matches!(reply, Reply::ReactionsSet(_))
             }
+            Self::ReactionsGetUsers { .. } => {
+                matches!(reply, Reply::ReactionsGetUsers(_))
+            }
             Self::ProfilesCreate { .. } => {
                 matches!(reply, Reply::ProfilesCreate(_))
             }
@@ -936,6 +950,7 @@ pub enum ClientWsReply {
     MessagesGetById(WithAssetUrls<Message>),
     MessagesDelete(Message),
     ReactionsSet(MessageReactions),
+    ReactionsGetUsers(ReactionUsersPage),
     ProfilesCreate(FullProfile),
     ProfilesGetByRef(FullProfile),
     ProfilesUpdate(FullProfile),
@@ -1111,6 +1126,12 @@ pub enum FederationWsRequest {
         emoji: String,
         reacted: bool,
     },
+    ReactionsGetUsers {
+        message_id: MessageId,
+        emoji: String,
+        #[serde(flatten)]
+        page: ReactionUsersQuery,
+    },
     ProfilesCreate {
         #[serde(flatten)]
         owner: TextChannelOwner,
@@ -1280,6 +1301,7 @@ impl FederationWsRequest {
             | Self::MessagesGetById { .. } => Capability::MessagesRead,
             Self::MessagesDelete { .. } => Capability::MessagesDelete,
             Self::ReactionsSet { .. } => Capability::ReactionsWrite,
+            Self::ReactionsGetUsers { .. } => Capability::ReactionsRead,
             Self::ProfilesCreate { .. } | Self::ProfilesUpdate { .. } => {
                 Capability::ProfilesWrite
             }
@@ -1357,6 +1379,7 @@ pub enum FederationWsReply {
     MessagesGetById(Message),
     MessagesDelete(Message),
     ReactionsSet(MessageReactions),
+    ReactionsGetUsers(ReactionUsersPage),
     ProfilesCreate(FullProfile),
     ProfilesGetById(FullProfile),
     ProfilesUpdate(FullProfile),
@@ -1482,6 +1505,7 @@ impl FederationWsReply {
             Self::PresenceStatusesGet(_)
             | Self::ConnectionState(_)
             | Self::ReactionsSet(_)
+            | Self::ReactionsGetUsers(_)
             | Self::ProfilesCreate(_)
             | Self::ProfilesGetById(_)
             | Self::ProfilesUpdate(_)

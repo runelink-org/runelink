@@ -4,7 +4,8 @@ use runelink_client::ws::{Error, HostErrorKind};
 use runelink_types::{
     ClientWsReply, ClientWsRequest, ClientWsUpdate, Message, MessageReactions,
     MessageReactionsUpdate, MessageRef, ReactionChange, TextChannelRef,
-    reaction::MAX_MESSAGE_EMOJI,
+    UserRef,
+    reaction::{MAX_MESSAGE_EMOJI, ReactionUsersPage, ReactionUsersQuery},
 };
 
 use crate::{host::TestHost, user::TestUser};
@@ -24,6 +25,27 @@ async fn set_reaction(
     };
     match user.request(request).await? {
         ClientWsReply::ReactionsSet(reactions) => Ok(reactions),
+        reply => panic!("unexpected reply: {reply:?}"),
+    }
+}
+
+async fn users(
+    user: &TestUser,
+    message: &Message,
+    emoji: &str,
+    after: Option<&UserRef>,
+    limit: Option<u32>,
+) -> Result<ReactionUsersPage, Error> {
+    let request = ClientWsRequest::ReactionsGetUsers {
+        message_ref: message.to_ref(),
+        emoji: emoji.into(),
+        page: ReactionUsersQuery {
+            after: after.cloned(),
+            limit,
+        },
+    };
+    match user.request(request).await? {
+        ClientWsReply::ReactionsGetUsers(page) => Ok(page),
         reply => panic!("unexpected reply: {reply:?}"),
     }
 }
@@ -57,8 +79,8 @@ fn counts(reactions: &MessageReactions) -> Vec<(&str, u32)> {
     counts.map(|c| (c.emoji.as_str(), c.count)).collect()
 }
 
-fn assert_refused(
-    result: Result<MessageReactions, Error>,
+fn assert_refused<T: std::fmt::Debug>(
+    result: Result<T, Error>,
     kind: HostErrorKind,
 ) {
     assert!(
@@ -154,6 +176,64 @@ async fn get(user: &TestUser, message_ref: MessageRef) -> Message {
         },
         ClientWsReply::MessagesGetById(message) => message.content
     )
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, so make test-e2e runs it"]
+async fn members_on_other_hosts_see_who_reacted() {
+    let host = TestHost::start().await;
+    let peer = TestHost::start().await;
+    let alice = TestUser::sign_up(&host, "alice").await;
+    let bob = TestUser::sign_up(&peer, "bob").await;
+    let other_bob = TestUser::sign_up(&host, "bob").await;
+    let outsider = TestUser::sign_up(&peer, "outsider").await;
+    let channel = alice.create_channel().await;
+    let text_channel = channel.text_channel_ref().unwrap();
+    for user in [&bob, &other_bob] {
+        user.join(channel.server_ref()).await;
+    }
+    let message = alice.send(&text_channel, "hello").await;
+    for user in [&other_bob, &bob, &alice] {
+        set_reaction(user, &message, "❤️", true).await.unwrap();
+    }
+
+    // In the order of their names, then of their hosts
+    let mut bobs = [bob.user_ref.clone(), other_bob.user_ref.clone()];
+    bobs.sort_by(|a, b| a.host.as_str().cmp(b.host.as_str()));
+    let [first, last] = bobs;
+    let expected = [alice.user_ref.clone(), first, last];
+    for user in [&alice, &bob] {
+        let mut found = Vec::new();
+        let mut after = None;
+        loop {
+            // Of any spelling
+            let page = users(user, &message, "❤", after.as_ref(), Some(1));
+            let page = page.await.unwrap();
+            assert_eq!(page.users.len(), 1);
+            found.extend(page.users.iter().map(|user| user.as_ref()));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(found, expected);
+    }
+
+    // Pages continue after someone who took theirs back
+    set_reaction(&bob, &message, "❤️", false).await.unwrap();
+    let after = Some(&bob.user_ref);
+    let page = users(&bob, &message, "❤️", after, None).await.unwrap();
+    let others = usize::from(expected[1] == bob.user_ref);
+    assert_eq!(page.users.len(), others);
+    let page = users(&bob, &message, "👍", None, None).await.unwrap();
+    assert_eq!((page.users.len(), page.next), (0, None));
+
+    let result = users(&outsider, &message, "❤️", None, None).await;
+    assert_refused(result, HostErrorKind::Auth);
+    for (emoji, limit) in [("a", None), ("❤️", Some(0))] {
+        let result = users(&alice, &message, emoji, None, limit).await;
+        assert_refused(result, HostErrorKind::BadRequest);
+    }
 }
 
 #[tokio::test]
