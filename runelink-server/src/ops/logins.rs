@@ -3,8 +3,9 @@ use std::sync::Arc;
 use runelink_client::validation::{validate_login_name, validate_username};
 use runelink_types::auth::TokenResponse;
 use runelink_types::login::{
-    CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginKind,
-    LoginSession, LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
+    ApiTokenUpdate, CreatedApiToken, LinkedAccountLogin, Login, LoginId,
+    LoginKind, LoginSession, LoginSessionId, NewApiToken, NewLinkedAccount,
+    NewPassword,
 };
 use runelink_types::user::{NewUser, User, UserRef, UserRole};
 use time::OffsetDateTime;
@@ -75,6 +76,24 @@ pub async fn create_api_token(
     )
     .await?;
     Ok(CreatedApiToken { login, token })
+}
+
+pub async fn update_api_token(
+    state: &AppState,
+    session: &Session,
+    login_id: LoginId,
+    update: ApiTokenUpdate,
+) -> ApiResult<Login> {
+    let auth = session.client_auth()?;
+    let name = validate_login_name(&update.name)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    queries::logins::update_api_token(
+        &state.db_pool,
+        &auth.user_ref,
+        login_id,
+        &name,
+    )
+    .await
 }
 
 /// Create a password for a user who has none, such as a linked account.

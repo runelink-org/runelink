@@ -87,6 +87,32 @@ pub async fn insert_api_token(
     Ok(login)
 }
 
+/// Rename one of a user's API tokens.
+pub async fn update_api_token(
+    pool: &DbPool,
+    user_ref: &UserRef,
+    login_id: LoginId,
+    name: &str,
+) -> ApiResult<Login> {
+    let login = sqlx::query_as!(
+        Login,
+        r#"
+        UPDATE logins SET name = $4
+        WHERE id = $1 AND user_name = $2 AND user_host = $3
+            AND kind = 'api_token'
+        RETURNING id AS "id: LoginId", kind AS "kind: LoginKind", name,
+            manager_name, client_id, created_at, last_used_at, expires_at
+        "#,
+        login_id as LoginId,
+        user_ref.name,
+        user_ref.host.as_str(),
+        name,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(login)
+}
+
 /// Connect an app to a user, or update the name of one that already is.
 pub async fn upsert_app(
     pool: &DbPool,
@@ -519,6 +545,7 @@ mod tests {
     use time::Duration;
 
     use super::*;
+    use crate::error::ApiError;
 
     async fn user(pool: &DbPool) -> UserRef {
         let user_ref = UserRef::new(
@@ -601,6 +628,17 @@ mod tests {
         let inactive = find_inactive(&pool, &auths).await.unwrap();
         assert_eq!(inactive, [&auths[1], &auths[3]]);
 
+        // Only the user themselves can rename a token, and only tokens.
+        let rename = async |user_ref, login_id| {
+            update_api_token(&pool, user_ref, login_id, "New name").await
+        };
+        for (user_ref, login_id) in [(&bob, valid.id), (&alice, password.id)] {
+            let error = rename(user_ref, login_id).await.unwrap_err();
+            assert!(matches!(error, ApiError::NotFound), "{error:?}");
+        }
+        let renamed = rename(&alice, valid.id).await.unwrap();
+        assert_eq!(renamed.name.as_deref(), Some("New name"));
+
         // Only the user themselves can delete them, and not the password, as
         // nobody manages alice.
         assert_eq!(delete(&pool, &bob, valid.id).await.unwrap(), None);
@@ -630,6 +668,8 @@ mod tests {
         let app = upsert_app(&pool, &alice, "app-id", "App").await.unwrap();
         let again = upsert_app(&pool, &alice, "app-id", "New name").await;
         assert_eq!(again.unwrap(), app);
+        let error = rename(&alice, app).await.unwrap_err();
+        assert!(matches!(error, ApiError::NotFound), "{error:?}");
         let session =
             insert_session(&pool, app, "app-id", None, now, now + hour)
                 .await

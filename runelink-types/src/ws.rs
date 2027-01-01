@@ -36,8 +36,9 @@ use crate::{
     host::Host,
     invite::{NewServerInvite, ServerInvite, ServerInviteUpdate, Timestamp},
     login::{
-        CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginSession,
-        LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
+        ApiTokenUpdate, CreatedApiToken, LinkedAccountLogin, Login, LoginId,
+        LoginSession, LoginSessionId, NewApiToken, NewLinkedAccount,
+        NewPassword,
     },
     message::{
         Message, MessageId, MessagePage, MessagePageQuery, MessageRef,
@@ -125,6 +126,10 @@ pub enum ClientWsRequest {
     /// The user's own logins
     LoginsGetAll,
     LoginsCreateApiToken(NewApiToken),
+    LoginsUpdateApiToken {
+        login_id: LoginId,
+        api_token_update: ApiTokenUpdate,
+    },
     /// Fails if the user already has a password.
     LoginsCreatePassword(NewPassword),
     /// Deletes an API token, a connected app, or the password of a linked
@@ -499,6 +504,7 @@ impl ClientWsRequest {
             | Self::LinkedAccountsGetAll
             | Self::AppsPreviewAuthorization(_) => Capability::LoginsRead,
             Self::LoginsCreateApiToken(_)
+            | Self::LoginsUpdateApiToken { .. }
             | Self::LoginsCreatePassword(_)
             | Self::LinkedAccountsCreate(_)
             | Self::LinkedAccountsLogIn(_)
@@ -616,6 +622,9 @@ impl ClientWsRequest {
             Self::LoginsGetAll => matches!(reply, Reply::LoginsGetAll(_)),
             Self::LoginsCreateApiToken(_) => {
                 matches!(reply, Reply::LoginsCreateApiToken(_))
+            }
+            Self::LoginsUpdateApiToken { .. } => {
+                matches!(reply, Reply::LoginsUpdateApiToken(_))
             }
             Self::LoginsCreatePassword(_) => {
                 matches!(reply, Reply::LoginsCreatePassword(_))
@@ -863,6 +872,7 @@ pub enum ClientWsReply {
     AuthTokenAccess(ClientWsConnectionState),
     LoginsGetAll(Vec<Login>),
     LoginsCreateApiToken(CreatedApiToken),
+    LoginsUpdateApiToken(Login),
     LoginsCreatePassword(Login),
     LoginsDelete,
     LoginSessionsGetAll(Vec<LoginSession>),

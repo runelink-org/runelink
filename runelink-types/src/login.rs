@@ -106,6 +106,12 @@ pub struct NewApiToken {
     pub expires_at: Option<OffsetDateTime>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApiTokenUpdate {
+    pub name: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreatedApiToken {
     pub login: Login,

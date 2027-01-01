@@ -127,6 +127,7 @@ fn required_capability(
         | (&Method::POST, "/linked_accounts")
         | (&Method::POST, "/linked_accounts/sessions")
         | (&Method::POST, "/apps/authorizations")
+        | (&Method::PATCH, "/logins/api_tokens/{id}")
         | (&Method::DELETE, "/logins/{id}")
         | (&Method::DELETE, "/sessions/{id}") => {
             required(Capability::LoginsWrite, logins::WRITE_VERSIONS)
