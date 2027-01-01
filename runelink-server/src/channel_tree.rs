@@ -106,7 +106,7 @@ fn is_self_or_descendant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runelink_types::channel::{ServerChannelContent, ServerChannelKind};
+    use runelink_types::channel::ServerChannelContent;
     use time::OffsetDateTime;
     use uuid::Uuid;
 
@@ -120,7 +120,7 @@ mod tests {
 
     fn channel(
         n: u128,
-        kind: ServerChannelKind,
+        content: ServerChannelContent,
         parent: Option<u128>,
         position: i32,
     ) -> ServerChannel {
@@ -128,16 +128,7 @@ mod tests {
             id: id(n),
             host: runelink_types::host::Host::parse("localhost").unwrap(),
             server_id: server_id(),
-            content: match kind {
-                ServerChannelKind::Text => ServerChannelContent::Text {
-                    text_channel_id: Uuid::from_u128(1000 + n).into(),
-                },
-                ServerChannelKind::Forum => ServerChannelContent::Forum {
-                    text_channel_id: Uuid::from_u128(1000 + n).into(),
-                },
-                ServerChannelKind::Category => ServerChannelContent::Category,
-                ServerChannelKind::Document => ServerChannelContent::Document,
-            },
+            content,
             title: format!("channel-{n}"),
             description: None,
             metadata: None,
@@ -149,11 +140,14 @@ mod tests {
     }
 
     fn text(n: u128, parent: Option<u128>, position: i32) -> ServerChannel {
-        channel(n, ServerChannelKind::Text, parent, position)
+        let content = ServerChannelContent::Text {
+            text_channel_id: Uuid::from_u128(1000 + n).into(),
+        };
+        channel(n, content, parent, position)
     }
 
     fn category(n: u128, parent: Option<u128>, position: i32) -> ServerChannel {
-        channel(n, ServerChannelKind::Category, parent, position)
+        channel(n, ServerChannelContent::Category, parent, position)
     }
 
     fn to(parent: Option<u128>, index: u32) -> ServerChannelMove {

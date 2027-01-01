@@ -27,6 +27,12 @@ pub struct TextChannelId(Uuid);
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "sqlx", sqlx(transparent))]
+pub struct VoiceChannelId(Uuid);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx", sqlx(transparent))]
 pub struct MessageId(Uuid);
 
 #[repr(transparent)]
@@ -92,6 +98,7 @@ pub struct ResourceRef<Id> {
 pub type ServerRef = ResourceRef<ServerId>;
 pub type ServerChannelRef = ResourceRef<ServerChannelId>;
 pub type TextChannelRef = ResourceRef<TextChannelId>;
+pub type VoiceChannelRef = ResourceRef<VoiceChannelId>;
 pub type MessageRef = ResourceRef<MessageId>;
 pub type AssetRef = ResourceRef<AssetId>;
 pub type ProfileRef = ResourceRef<ProfileId>;
@@ -144,6 +151,16 @@ impl ServerChannelId {
 }
 
 impl TextChannelId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl VoiceChannelId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
@@ -271,6 +288,12 @@ impl Default for TextChannelId {
     }
 }
 
+impl Default for VoiceChannelId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for MessageId {
     fn default() -> Self {
         Self::new()
@@ -344,6 +367,12 @@ impl From<Uuid> for ServerChannelId {
 }
 
 impl From<Uuid> for TextChannelId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl From<Uuid> for VoiceChannelId {
     fn from(value: Uuid) -> Self {
         Self(value)
     }
@@ -423,6 +452,12 @@ impl From<ServerChannelId> for Uuid {
 
 impl From<TextChannelId> for Uuid {
     fn from(value: TextChannelId) -> Self {
+        value.0
+    }
+}
+
+impl From<VoiceChannelId> for Uuid {
+    fn from(value: VoiceChannelId) -> Self {
         value.0
     }
 }
@@ -511,6 +546,12 @@ impl fmt::Display for TextChannelId {
     }
 }
 
+impl fmt::Display for VoiceChannelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl fmt::Debug for ServerChannelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
@@ -518,6 +559,12 @@ impl fmt::Debug for ServerChannelId {
 }
 
 impl fmt::Debug for TextChannelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Debug for VoiceChannelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }
@@ -660,6 +707,14 @@ impl FromStr for ServerChannelId {
 }
 
 impl FromStr for TextChannelId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Uuid::parse_str(s)?))
+    }
+}
+
+impl FromStr for VoiceChannelId {
     type Err = uuid::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {

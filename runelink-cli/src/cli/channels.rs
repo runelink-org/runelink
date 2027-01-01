@@ -42,6 +42,7 @@ fn label(kind: ServerChannelKind) -> &'static str {
         ServerChannelKind::Forum => "Forum",
         ServerChannelKind::Category => "Category",
         ServerChannelKind::Document => "Document",
+        ServerChannelKind::Voice => "Voice channel",
     }
 }
 
@@ -195,19 +196,22 @@ pub struct ChannelCreateArgs {
     #[clap(long, conflicts_with = "thread")]
     pub no_description: bool,
     /// Create a text channel
-    #[clap(long, conflicts_with_all = ["category", "forum", "document", "thread"])]
+    #[clap(long, group = "kind")]
     pub text: bool,
     /// Create a category
-    #[clap(long, conflicts_with_all = ["forum", "document", "thread"])]
+    #[clap(long, group = "kind")]
     pub category: bool,
     /// Create a forum, where each post is a thread with a title
-    #[clap(long, conflicts_with_all = ["document", "thread"])]
+    #[clap(long, group = "kind")]
     pub forum: bool,
     /// Create a document, which holds a single text instead of messages
-    #[clap(long, conflicts_with = "thread")]
+    #[clap(long, group = "kind")]
     pub document: bool,
+    /// Create a voice channel, for calls
+    #[clap(long, group = "kind")]
+    pub voice: bool,
     /// Start a thread from a message, or a post in a forum
-    #[clap(long)]
+    #[clap(long, group = "kind")]
     pub thread: bool,
     /// The parent category ID
     #[clap(long, conflicts_with_all = ["root", "thread"])]
@@ -633,11 +637,15 @@ pub async fn handle_channel_commands(
                     ServerChannelContent::Forum { .. } => "forum",
                     ServerChannelContent::Category => "category",
                     ServerChannelContent::Document => "document",
+                    ServerChannelContent::Voice { .. } => "voice",
                 };
                 println!("Kind: {kind}");
                 println!("ID: {}", channel.id);
                 if let Some(text_channel_id) = channel.text_channel_id() {
                     println!("Text channel ID: {text_channel_id}");
+                }
+                if let Some(voice_channel_id) = channel.voice_channel_id() {
+                    println!("Voice channel ID: {voice_channel_id}");
                 }
                 match channel.parent_channel_id {
                     Some(parent_id) => println!("Parent ID: {parent_id}"),
@@ -681,11 +689,13 @@ pub async fn handle_channel_commands(
                 create_args.category,
                 create_args.forum,
                 create_args.document,
+                create_args.voice,
             ) {
-                (true, _, _, _) => ServerChannelKind::Text,
-                (_, true, _, _) => ServerChannelKind::Category,
-                (_, _, true, _) => ServerChannelKind::Forum,
-                (_, _, _, true) => ServerChannelKind::Document,
+                (true, ..) => ServerChannelKind::Text,
+                (_, true, ..) => ServerChannelKind::Category,
+                (_, _, true, ..) => ServerChannelKind::Forum,
+                (_, _, _, true, _) => ServerChannelKind::Document,
+                (.., true) => ServerChannelKind::Voice,
                 _ => {
                     // Flags for channels and categories rule out threads
                     let is_channel = create_args.description.is_some()
@@ -693,14 +703,17 @@ pub async fn handle_channel_commands(
                         || create_args.parent_id.is_some()
                         || create_args.root;
                     let kinds: &[&str] = if is_channel {
-                        &["Text", "Forum", "Document", "Category"]
+                        &["Text", "Voice", "Forum", "Document", "Category"]
                     } else {
-                        &["Text", "Forum", "Document", "Category", "Thread"]
+                        &[
+                            "Text", "Voice", "Forum", "Document", "Category",
+                            "Thread",
+                        ]
                     };
                     let kind = *select_inline(
                         kinds,
                         "Select type",
-                        "--text, --forum, --document, --category, or --thread",
+                        "--text, --voice, --forum, --document, --category, or --thread",
                         |kind| (*kind).to_string(),
                     )?
                     .ok_or(CliError::Cancellation)?;
@@ -709,6 +722,7 @@ pub async fn handle_channel_commands(
                         "Text" => ServerChannelKind::Text,
                         "Forum" => ServerChannelKind::Forum,
                         "Document" => ServerChannelKind::Document,
+                        "Voice" => ServerChannelKind::Voice,
                         "Category" => ServerChannelKind::Category,
                         _ => {
                             return threads::create(

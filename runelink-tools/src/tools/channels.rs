@@ -16,7 +16,7 @@ use crate::{
 
 /// List the channels of a server, in order within each category. Text channels
 /// hold messages, forums hold posts, which are threads, documents hold text,
-/// and categories group other channels.
+/// voice channels hold calls, and categories group other channels.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListChannels {
@@ -124,7 +124,7 @@ pub struct CreateChannel {
     /// `text` by default.
     #[schemars(
         with = "Option<String>",
-        extend("enum" = ["text", "category", "forum", "document"])
+        extend("enum" = ["text", "category", "forum", "document", "voice"])
     )]
     kind: Option<ServerChannelKind>,
     /// The `channel_ref` of a category to put it in.
