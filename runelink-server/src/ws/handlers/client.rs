@@ -127,6 +127,23 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::LoginsCreateApiToken(created))
         }
 
+        ClientWsRequest::LoginsUpdateApiToken {
+            login_id,
+            api_token_update,
+        } => {
+            let session =
+                authorize_client(state, conn_id, ops::logins::auth::manage())
+                    .await?;
+            let login = ops::logins::update_api_token(
+                state,
+                &session,
+                login_id,
+                api_token_update,
+            )
+            .await?;
+            Ok(ClientWsReply::LoginsUpdateApiToken(login))
+        }
+
         ClientWsRequest::LoginsCreatePassword(new_password) => {
             let session =
                 authorize_client(state, conn_id, ops::logins::auth::manage())

@@ -2,10 +2,10 @@ use futures_util::try_join;
 use reqwest::Url;
 use runelink_client::{requests, validation::Expiry};
 use runelink_types::{
-    AppAuthorization, AppAuthorizationPreview, AppAuthorizationRequest,
-    CreatedApiToken, Host, LinkedAccountLogin, Login, LoginId, LoginSession,
-    LoginSessionId, NewApiToken, NewAppAuthorization, NewPassword,
-    SignupRequest, TokenResponse,
+    ApiTokenUpdate, AppAuthorization, AppAuthorizationPreview,
+    AppAuthorizationRequest, CreatedApiToken, Host, LinkedAccountLogin, Login,
+    LoginId, LoginSession, LoginSessionId, NewApiToken, NewAppAuthorization,
+    NewPassword, SignupRequest, TokenResponse,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,32 @@ impl Tool for CreateApiToken {
                 name: self.name,
                 expires_at: self.expires.and_then(|expires| expires.0.0),
             },
+        )
+        .await?)
+    }
+}
+
+/// Rename an API token.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateApiToken {
+    /// The `id` of an `api_token` login from `list_logins`.
+    login_id: Text<LoginId>,
+    name: String,
+}
+
+impl Tool for UpdateApiToken {
+    const NAME: &'static str = "update_api_token";
+    const EFFECT: Effect = Effect::Destroy;
+    type Output = Login;
+
+    async fn run(self, session: &Session) -> Result<Login> {
+        Ok(requests::logins::update_api_token(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            self.login_id.0,
+            &ApiTokenUpdate { name: self.name },
         )
         .await?)
     }

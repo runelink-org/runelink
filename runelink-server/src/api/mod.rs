@@ -71,6 +71,10 @@ pub fn router() -> Router<AppState> {
         .route("/ping", get(ping))
         .route("/logins", get(logins::get_all))
         .route("/logins/api_tokens", post(logins::create_api_token))
+        .route(
+            "/logins/api_tokens/{id}",
+            axum::routing::patch(logins::update_api_token),
+        )
         .route("/logins/password", post(logins::create_password))
         .route("/logins/{id}", delete(logins::delete))
         .route("/sessions", get(logins::get_sessions))

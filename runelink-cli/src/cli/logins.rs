@@ -1,7 +1,7 @@
 use runelink_client::requests;
 use runelink_types::login::{
-    Login, LoginId, LoginKind, LoginSession, LoginSessionId, NewApiToken,
-    NewPassword,
+    ApiTokenUpdate, Login, LoginId, LoginKind, LoginSession, LoginSessionId,
+    NewApiToken, NewPassword,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -37,6 +37,8 @@ pub enum TokenCommands {
     List,
     /// Create an API token, which gives full access to the account
     Create(TokenCreateArgs),
+    /// Rename an API token
+    Rename(TokenRenameArgs),
     /// Revoke an API token
     Revoke(TokenRevokeArgs),
 }
@@ -49,6 +51,16 @@ pub struct TokenCreateArgs {
     /// Days until the token expires. It never does by default.
     #[clap(long, value_name = "DAYS", value_parser = clap::value_parser!(u16).range(1..))]
     pub expires_in_days: Option<u16>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct TokenRenameArgs {
+    /// The ID of the token
+    #[clap(long)]
+    pub token_id: Option<LoginId>,
+    /// The new name
+    #[clap(long)]
+    pub name: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -285,6 +297,33 @@ pub async fn handle_token_commands(
             ctx.output(&created, || {
                 eprintln!("Created an API token. It won't be shown again:");
                 println!("{}", created.token);
+            })?;
+        }
+
+        TokenCommands::Rename(args) => {
+            let tokens = fetch_logins_of_kind(ctx, LoginKind::ApiToken).await?;
+            let token_id = select_login(
+                ctx,
+                &tokens,
+                args.token_id,
+                "API token",
+                "--token-id",
+            )?;
+            let name =
+                unwrap_or_prompt(args.name.clone(), "New name", "--name")?;
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let token = requests::logins::update_api_token(
+                ctx.client,
+                &api_url,
+                &access_token,
+                token_id,
+                &ApiTokenUpdate { name },
+            )
+            .await?;
+            ctx.output(&token, || {
+                let label = login_label(&token, ctx.show_ids);
+                println!("Updated API token: {label}");
             })?;
         }
 

@@ -150,6 +150,7 @@ tools![
     logins::ListLogins,
     logins::CreatePassword,
     logins::CreateApiToken,
+    logins::UpdateApiToken,
     logins::DeleteLogin,
     logins::EndSession,
     logins::SignUp,

@@ -5,8 +5,8 @@ use axum::{
 };
 use log::debug;
 use runelink_types::login::{
-    LinkedAccountLogin, LoginId, LoginSessionId, NewApiToken, NewLinkedAccount,
-    NewPassword,
+    ApiTokenUpdate, LinkedAccountLogin, LoginId, LoginSessionId, NewApiToken,
+    NewLinkedAccount, NewPassword,
 };
 
 use crate::{api::authorize_client, error::ApiResult, ops, state::AppState};
@@ -35,6 +35,22 @@ pub async fn create_api_token(
     let created =
         ops::logins::create_api_token(&state, &session, new_token).await?;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// PATCH /logins/api_tokens/{id}
+pub async fn update_api_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(login_id): Path<LoginId>,
+    Json(update): Json<ApiTokenUpdate>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("PATCH /logins/api_tokens/{login_id}\nupdate = {update:#?}");
+    let session =
+        authorize_client(&state, &headers, ops::logins::auth::manage()).await?;
+    let login =
+        ops::logins::update_api_token(&state, &session, login_id, update)
+            .await?;
+    Ok((StatusCode::OK, Json(login)))
 }
 
 /// POST /logins/password

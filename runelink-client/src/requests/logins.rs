@@ -4,14 +4,17 @@ use runelink_types::{
     TokenResponse, User,
     capability::Capability,
     login::{
-        CreatedApiToken, LinkedAccountLogin, Login, LoginId, LoginSession,
-        LoginSessionId, NewApiToken, NewLinkedAccount, NewPassword,
+        ApiTokenUpdate, CreatedApiToken, LinkedAccountLogin, Login, LoginId,
+        LoginSession, LoginSessionId, NewApiToken, NewLinkedAccount,
+        NewPassword,
     },
 };
 
 use crate::error::Result;
 
-use super::{delete_authed, fetch_json_authed, post_json_authed};
+use super::{
+    delete_authed, fetch_json_authed, patch_json_authed, post_json_authed,
+};
 
 pub async fn fetch_all(
     client: &Client,
@@ -36,6 +39,25 @@ pub async fn create_api_token(
         &url,
         access_token,
         new_token,
+        Capability::LoginsWrite,
+    )
+    .await
+}
+
+pub async fn update_api_token(
+    client: &Client,
+    api_url: &str,
+    access_token: &str,
+    login_id: LoginId,
+    update: &ApiTokenUpdate,
+) -> Result<Login> {
+    let url = format!("{api_url}/logins/api_tokens/{login_id}");
+    info!("updating API token: {url}");
+    patch_json_authed(
+        client,
+        &url,
+        access_token,
+        update,
         Capability::LoginsWrite,
     )
     .await
