@@ -1196,6 +1196,25 @@ pub(super) async fn handle_client_request(
             Ok(ClientWsReply::ReactionsSet(reactions))
         }
 
+        ClientWsRequest::ReactionsGetUsers {
+            message_ref,
+            emoji,
+            page,
+        } => {
+            let requirement =
+                ops::messages::auth::get_by_id(state, &message_ref).await?;
+            let session = authorize_client(state, conn_id, requirement).await?;
+            let users = ops::reactions::get_users(
+                state,
+                &session,
+                &message_ref,
+                emoji,
+                page,
+            )
+            .await?;
+            Ok(ClientWsReply::ReactionsGetUsers(users))
+        }
+
         ClientWsRequest::ReadPositionsGetAll => {
             let session = authorize_client(
                 state,

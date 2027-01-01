@@ -54,16 +54,15 @@ pub async fn create(
     }
 }
 
-/// The size of message pages that don't give a limit, unless this host's
-/// maximum is lower.
-const DEFAULT_MESSAGE_PAGE_LIMIT: u32 = 50;
+/// The size of pages that don't give a limit, unless the maximum is lower.
+const DEFAULT_PAGE_LIMIT: u32 = 50;
 
-/// The size of a message page with the `requested` limit on a host with the
-/// `max` limit, which lowers larger limits.
-fn message_page_limit(requested: Option<u32>, max: u32) -> ApiResult<u32> {
-    match requested.unwrap_or(DEFAULT_MESSAGE_PAGE_LIMIT).min(max) {
+/// The size of a page with the `requested` limit, which `max` lowers if it is
+/// larger.
+pub(super) fn page_limit(requested: Option<u32>, max: u32) -> ApiResult<u32> {
+    match requested.unwrap_or(DEFAULT_PAGE_LIMIT).min(max) {
         0 => Err(ApiError::BadRequest(
-            "The message page limit must be at least 1".into(),
+            "The page limit must be at least 1".into(),
         )),
         limit => Ok(limit),
     }
@@ -78,10 +77,8 @@ pub async fn get_by_text_channel(
 ) -> ApiResult<MessagePage> {
     match state.config.locality(&text_channel_ref.host) {
         Locality::Local => {
-            let limit = message_page_limit(
-                page.limit,
-                state.config.max_message_page_limit,
-            )?;
+            let limit =
+                page_limit(page.limit, state.config.max_message_page_limit)?;
             // Both sides of an `around` page are read in one snapshot, so
             // that they agree. Other pages read one side, and at most check
             // whether the other has any messages.
@@ -435,13 +432,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn message_page_limits_default_and_are_lowered_to_the_maximum() {
-        assert_eq!(message_page_limit(None, 100).unwrap(), 50);
-        assert_eq!(message_page_limit(None, 20).unwrap(), 20);
-        assert_eq!(message_page_limit(Some(500), 100).unwrap(), 100);
-        assert_eq!(message_page_limit(Some(5), 100).unwrap(), 5);
+    fn page_limits_default_and_are_lowered_to_the_maximum() {
+        assert_eq!(page_limit(None, 100).unwrap(), 50);
+        assert_eq!(page_limit(None, 20).unwrap(), 20);
+        assert_eq!(page_limit(Some(500), 100).unwrap(), 100);
+        assert_eq!(page_limit(Some(5), 100).unwrap(), 5);
         assert!(matches!(
-            message_page_limit(Some(0), 100),
+            page_limit(Some(0), 100),
             Err(ApiError::BadRequest(_))
         ));
     }

@@ -99,6 +99,7 @@ define_capabilities! {
     ProfilesRead => "profiles.read",
     ProfilesWrite => "profiles.write",
     ReactionsEvents => "reactions.events",
+    ReactionsRead => "reactions.read",
     ReactionsWrite => "reactions.write",
     ReadPositionsEvents => "read-positions.events",
     ReadPositionsRead => "read-positions.read",

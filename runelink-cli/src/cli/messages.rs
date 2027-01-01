@@ -15,10 +15,10 @@ use runelink_types::{
         MessageReplyPreview, MessageUpdate, NewMessage,
     },
     profile::{Profile, ProfileId},
-    reaction::ReactionCount,
+    reaction::{ReactionCount, ReactionUsersQuery},
     server::ServerId,
     thread::{ServerThreadId, ServerThreadRef},
-    user::User,
+    user::{User, UserRef},
 };
 
 use crate::{
@@ -62,6 +62,8 @@ pub enum MessageCommands {
     Delete(MessageDeleteArgs),
     /// React to a message with an emoji
     React(MessageReactArgs),
+    /// List who reacted to a message with an emoji
+    Reactions(MessageReactionsArgs),
     /// Mark a message and everything before it read (also `read-state set`)
     MarkRead(MarkReadArgs),
     /// Manage the profiles that admins can show messages as sent by
@@ -273,6 +275,25 @@ pub struct MessageReactArgs {
     /// Take the reaction back
     #[clap(long)]
     pub remove: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MessageReactionsArgs {
+    /// The ID of the message
+    #[clap(long)]
+    pub message_id: MessageId,
+    /// The host of the message
+    #[clap(long)]
+    pub host: Option<String>,
+    /// The emoji, as `messages get` shows it
+    #[clap(long)]
+    pub emoji: String,
+    /// List only users after this one, to page through them
+    #[clap(long, value_name = "NAME@HOST")]
+    pub after: Option<UserRef>,
+    /// The most users to list. Without it, the host picks how many.
+    #[clap(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub limit: Option<u32>,
 }
 
 pub async fn handle_message_commands(
@@ -662,6 +683,41 @@ pub async fn handle_message_commands(
                 "Reacted with"
             };
             ctx.message(format!("{action} {}", args.emoji));
+        }
+
+        MessageCommands::Reactions(args) => {
+            let api_url = ctx.home_api_url().await?;
+            let access_token = ctx.get_access_token().await?;
+            let message_ref = MessageRef::new(
+                ctx.resource_host(args.host.as_deref())?,
+                args.message_id,
+            );
+            let page = requests::reactions::fetch_users(
+                ctx.client,
+                &api_url,
+                &access_token,
+                &message_ref,
+                &args.emoji,
+                &ReactionUsersQuery {
+                    after: args.after.clone(),
+                    limit: args.limit,
+                },
+            )
+            .await?;
+            ctx.output(&page, || {
+                if page.users.is_empty() {
+                    println!(
+                        "No {}reactions.",
+                        if args.after.is_some() { "more " } else { "" }
+                    );
+                }
+                for user in &page.users {
+                    println!("{}", ctx.user_names().full(user));
+                }
+                if let Some(next) = &page.next {
+                    println!("More users: --after {next}");
+                }
+            })?;
         }
 
         MessageCommands::MarkRead(mark_args) => {

@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Json, Path, State},
+    extract::{Json, Path, Query, State},
     http::HeaderMap,
     response::IntoResponse,
 };
@@ -7,14 +7,56 @@ use log::debug;
 use runelink_types::{
     host::Host,
     message::{MessageId, MessageRef},
+    reaction::ReactionUsersQuery,
+    user::UserRef,
 };
+use serde::Deserialize;
 
 use crate::{
     auth::{Principal, authorize},
-    error::ApiResult,
+    error::{ApiError, ApiResult},
     ops,
     state::AppState,
 };
+
+/// A [`ReactionUsersQuery`] with the user as `name@host`.
+#[derive(Debug, Deserialize)]
+pub struct UsersQuery {
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+/// GET /messages/{host}/{id}/reactions/{emoji}?after={name@host}&limit={limit}
+pub async fn get_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((host, id, emoji)): Path<(Host, MessageId, String)>,
+    Query(query): Query<UsersQuery>,
+) -> ApiResult<impl IntoResponse> {
+    debug!("Getting who reacted to {host}/{id}");
+    let message_ref = MessageRef::new(host, id);
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::messages::auth::get_by_id(&state, &message_ref).await?,
+    )
+    .await?;
+    let after = query
+        .after
+        .map(|user| user.parse::<UserRef>())
+        .transpose()
+        .map_err(|error| {
+            ApiError::BadRequest(format!("Invalid `after`: {error}"))
+        })?;
+    let page = ReactionUsersQuery {
+        after,
+        limit: query.limit,
+    };
+    let users =
+        ops::reactions::get_users(&state, &session, &message_ref, emoji, page)
+            .await?;
+    Ok(Json(users))
+}
 
 /// PUT /messages/{host}/{id}/reactions/{emoji}
 pub async fn create(

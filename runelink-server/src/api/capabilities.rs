@@ -254,6 +254,9 @@ fn required_capability(
         (&Method::DELETE, "/messages/{host}/{id}") => {
             required(Capability::MessagesDelete, messages::DELETE_VERSIONS)
         }
+        (&Method::GET, "/messages/{host}/{id}/reactions/{emoji}") => {
+            required(Capability::ReactionsRead, reactions::READ_VERSIONS)
+        }
         (&Method::PUT, "/messages/{host}/{id}/reactions/{emoji}")
         | (&Method::DELETE, "/messages/{host}/{id}/reactions/{emoji}") => {
             required(Capability::ReactionsWrite, reactions::WRITE_VERSIONS)

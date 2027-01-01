@@ -6,7 +6,8 @@ use runelink_types::{
     message::MessageIdempotencyKey,
     metadata::Metadata,
     profile::ProfileRef,
-    reaction::{MessageReactions, ReactionCount},
+    reaction::{MessageReactions, ReactionCount, ReactionUsersQuery},
+    user::UserRef,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -468,5 +469,51 @@ impl Tool for RemoveReaction {
         )
         .await?;
         Ok(Done { done: true })
+    }
+}
+
+/// List who reacted to a message with an emoji.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListReactionUsers {
+    message_ref: Text<MessageRef>,
+    /// As `read_messages` gives it.
+    emoji: String,
+    /// The `next_after` of the page before.
+    after: Option<Text<UserRef>>,
+    /// 50 by default, and usually at most 100.
+    #[schemars(range(min = 1))]
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct ReactionUsers {
+    users: Vec<UserView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_after: Option<Text<UserRef>>,
+}
+
+impl Tool for ListReactionUsers {
+    const NAME: &'static str = "list_reaction_users";
+    const EFFECT: Effect = Effect::Read;
+    type Output = ReactionUsers;
+
+    async fn run(self, session: &Session) -> Result<ReactionUsers> {
+        let page = requests::reactions::fetch_users(
+            &session.client,
+            &session.api_url,
+            &session.access_token,
+            &self.message_ref.0,
+            &self.emoji,
+            &ReactionUsersQuery {
+                after: self.after.map(|after| after.0),
+                limit: self.limit,
+            },
+        )
+        .await?;
+        Ok(ReactionUsers {
+            users: page.users.into_iter().map(Into::into).collect(),
+            next_after: page.next.map(Text),
+        })
     }
 }
