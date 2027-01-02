@@ -134,7 +134,7 @@ async fn members_on_other_hosts_react_to_messages() {
         assert_eq!(get(user, message_ref).await, listed);
     }
 
-    let error = HostErrorKind::Auth;
+    let error = HostErrorKind::Forbidden;
     assert_refused(set_reaction(&outsider, &message, "👍", true).await, error);
     for emoji in ["", "a", ":+1:", "👍👍"] {
         let result = set_reaction(&bob, &message, emoji, true).await;
@@ -229,7 +229,7 @@ async fn members_on_other_hosts_see_who_reacted() {
     assert_eq!((page.users.len(), page.next), (0, None));
 
     let result = users(&outsider, &message, "❤️", None, None).await;
-    assert_refused(result, HostErrorKind::Auth);
+    assert_refused(result, HostErrorKind::Forbidden);
     for (emoji, limit) in [("a", None), ("❤️", Some(0))] {
         let result = users(&alice, &message, emoji, None, limit).await;
         assert_refused(result, HostErrorKind::BadRequest);

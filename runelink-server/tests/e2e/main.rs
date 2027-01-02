@@ -416,7 +416,7 @@ async fn errors_say_what_went_wrong_across_hosts() {
 }
 
 /// The requests about a resource that not everyone may see.
-const RESOURCE_REQUESTS: [&str; 55] = [
+const RESOURCE_REQUESTS: [&str; 57] = [
     "memberships_get_members_by_server",
     "memberships_get_by_user_and_server",
     "memberships_create",
@@ -455,6 +455,8 @@ const RESOURCE_REQUESTS: [&str; 55] = [
     "messages_get_by_id",
     "messages_update",
     "messages_delete",
+    "reactions_set",
+    "reactions_get_users",
     "read_positions_get_by_text_channel",
     "read_positions_set",
     "read_positions_mark",
@@ -510,6 +512,8 @@ fn resource_request(
         "new_asset": { "name": "x", "content_type": "text/plain", "size": 1 },
         "new_message": { "author": user_ref, "body": "x" },
         "message_update": update,
+        "emoji": "👍",
+        "reacted": true,
         "dm_channel_update": update,
         "new_thread": { "title": "x" },
         "thread_update": update,
@@ -826,6 +830,7 @@ fn every_request_about_a_resource_is_checked() {
             "auth_register_client",
             "logins_get_all",
             "logins_create_api_token",
+            "logins_update_api_token",
             "logins_create_password",
             "logins_delete",
             "login_sessions_get_all",
