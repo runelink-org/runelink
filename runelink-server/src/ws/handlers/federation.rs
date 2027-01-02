@@ -5,6 +5,7 @@ use runelink_types::{
         DmChannelRef, FullDmChannelMembership, NewDmChannelMembership,
     },
     host::Host,
+    message::Message,
     presence::OwnedChannelTyping,
     read_position::ReadPosition,
     server::{FullServerMembership, ServerRef},
@@ -63,6 +64,44 @@ async fn fanout_remote_server_update(
     Ok(())
 }
 
+/// A remote server and its cached local members.
+pub(super) struct ServerRecipients {
+    server_ref: ServerRef,
+    local_users: Vec<UserRef>,
+}
+
+/// Fanout a remote server's message like [`fanout_remote_server_update`],
+/// looking up the members only if `recipients` are of another server.
+async fn fanout_remote_server_message(
+    state: &AppState,
+    server_ref: ServerRef,
+    message: Message,
+    recipients: &mut Option<ServerRecipients>,
+) -> ApiResult<()> {
+    let recipients = match recipients {
+        Some(recipients) if recipients.server_ref == server_ref => recipients,
+        _ => {
+            let local_users = queries::memberships::get_remote_server_members(
+                &state.db_pool,
+                &server_ref,
+            )
+            .await?;
+            recipients.insert(ServerRecipients {
+                server_ref,
+                local_users: local_users.unwrap_or_default(),
+            })
+        }
+    };
+    let _ = state
+        .client_ws_manager
+        .send_update_to_users(
+            &recipients.local_users,
+            ClientWsUpdate::MessageUpserted(message),
+        )
+        .await;
+    Ok(())
+}
+
 /// Fanout a remote DM channel update to its local members whose memberships are
 /// announced (best effort).
 async fn fanout_remote_dm_channel_update(
@@ -83,11 +122,13 @@ async fn fanout_remote_dm_channel_update(
 }
 
 /// Handle a federation websocket update from `sender`, which must own what
-/// the update is about.
+/// the update is about. `recipients` are those of a message handled right
+/// before it, if any.
 pub(super) async fn handle_federation_update(
     state: &AppState,
     sender: &Host,
     update: FederationWsUpdate,
+    recipients: &mut Option<ServerRecipients>,
 ) -> ApiResult<()> {
     debug!("WS federation: update from {sender}: {update:#?}");
     if state.config.locality(sender).is_local() {
@@ -297,18 +338,18 @@ pub(super) async fn handle_federation_update(
 
         FederationWsUpdate::MessageUpserted { owner, message } => {
             let host = message.host.clone();
-            let latest = (message.text_channel_id, message.created_at);
-            let update = ClientWsUpdate::MessageUpserted(message);
             match owner {
                 TextChannelOwner::Server(server_id) => {
-                    fanout_remote_server_update(
+                    fanout_remote_server_message(
                         state,
-                        &ServerRef::new(host, server_id),
-                        update,
+                        ServerRef::new(host, server_id),
+                        message,
+                        recipients,
                     )
                     .await?;
                 }
                 TextChannelOwner::DmChannel(dm_channel_id) => {
+                    let latest = (message.text_channel_id, message.created_at);
                     ops::read_positions::note_remote_latest_messages(
                         state,
                         &host,
@@ -318,7 +359,7 @@ pub(super) async fn handle_federation_update(
                     fanout_remote_dm_channel_update(
                         state,
                         &DmChannelRef::new(host, dm_channel_id),
-                        update,
+                        ClientWsUpdate::MessageUpserted(message),
                     )
                     .await?;
                 }

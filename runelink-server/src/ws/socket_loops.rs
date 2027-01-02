@@ -11,7 +11,7 @@ use axum::{
     http::HeaderMap,
     response::IntoResponse,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use runelink_types::{
     capability::{
         CapabilityWelcome, NegotiatedCapabilities, negotiate_capabilities,
@@ -37,7 +37,7 @@ use tokio_tungstenite::{
 
 use super::handlers::{
     MAX_IN_FLIGHT_CLIENT_REQUESTS, handle_client_message,
-    handle_federation_message,
+    handle_federation_messages,
 };
 use crate::{
     auth::Principal,
@@ -191,6 +191,9 @@ impl FederationSocket {
         }
     }
 }
+
+/// The most messages from a peer that are read before they are handled.
+const MAX_READ_AHEAD: usize = 64;
 
 /// A received message being handled. A socket loop reads the next message
 /// only once it is done, which keeps a connection's requests in order (see
@@ -572,26 +575,41 @@ pub async fn federation_socket_loop(
                     break;
                 };
                 receive_deadline = Instant::now() + RECEIVE_TIMEOUT;
-                match incoming {
-                    FederationIncomingEvent::Text(payload) => {
-                        match serde_json::from_str::<FederationWsEnvelope>(&payload) {
-                            Ok(message) => {
-                                handling = Some(Box::pin(handle_federation_message(&state, conn_id, message)));
-                            }
-                            Err(error) => {
-                                log::warn!("Failed to parse federation websocket message: {error}");
-                                if let Some((request_id, error)) = parse_error_reply(&payload, &error) {
-                                    let _ = state.federation_ws_manager.send_error(&host, Some(request_id), error).await;
+                // Along with what has arrived already, without waiting for more
+                let mut messages = Vec::new();
+                let mut closed = false;
+                let mut next = Some(incoming);
+                while let Some(incoming) = next {
+                    match incoming {
+                        FederationIncomingEvent::Text(payload) => {
+                            match serde_json::from_str::<FederationWsEnvelope>(&payload) {
+                                Ok(message) => messages.push(message),
+                                Err(error) => {
+                                    log::warn!("Failed to parse federation websocket message: {error}");
+                                    if let Some((request_id, error)) = parse_error_reply(&payload, &error) {
+                                        let _ = state.federation_ws_manager.send_error(&host, Some(request_id), error).await;
+                                    }
                                 }
                             }
                         }
+                        FederationIncomingEvent::Closed => closed = true,
+                        FederationIncomingEvent::Ignored => {}
+                        FederationIncomingEvent::Error(error) => {
+                            log::warn!("Federation websocket receive error: {error}");
+                            closed = true;
+                        }
                     }
-                    FederationIncomingEvent::Closed => break,
-                    FederationIncomingEvent::Ignored => {}
-                    FederationIncomingEvent::Error(error) => {
-                        log::warn!("Federation websocket receive error: {error}");
-                        break;
-                    }
+                    next = if closed || messages.len() == MAX_READ_AHEAD {
+                        None
+                    } else {
+                        socket.recv_event().now_or_never()
+                    };
+                }
+                if !messages.is_empty() {
+                    handling = Some(Box::pin(handle_federation_messages(&state, conn_id, messages)));
+                }
+                if closed {
+                    break;
                 }
             }
         }
