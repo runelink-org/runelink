@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-cli"
-version = "0.10.14"
+version = "0.10.15"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-client"
-version = "0.10.14"
+version = "0.10.15"
 dependencies = [
  "futures-util",
  "log",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-server"
-version = "0.10.14"
+version = "0.10.15"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-tools"
-version = "0.10.14"
+version = "0.10.15"
 dependencies = [
  "futures-util",
  "imagesize",
@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "runelink-types"
-version = "0.10.14"
+version = "0.10.15"
 dependencies = [
  "base64 0.23.1",
  "rand 0.10.3",
