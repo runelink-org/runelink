@@ -1,4 +1,8 @@
-use std::{fmt, path::Path, time::Duration};
+use std::{
+    fmt::{self, Display},
+    path::Path,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use futures_util::FutureExt;
@@ -24,7 +28,7 @@ use super::{
 };
 use crate::{
     asset_urls::{self, DOWNLOAD_URL_LIFETIME},
-    error::ApiResult,
+    error::{ApiError, ApiResult},
 };
 
 /// How long a request may take, not counting the time to send a file.
@@ -186,7 +190,7 @@ impl AssetStorage for S3Storage {
 async fn send(request: RequestBuilder) -> ApiResult<Option<Response>> {
     // The URL is signed, so it must not be logged
     let failed = |error: reqwest::Error| {
-        storage_error(format_args!("{:?}", error.without_url()))
+        unavailable(format_args!("{:?}", error.without_url()))
     };
     let response = request.send().await.map_err(failed)?;
     let status = response.status();
@@ -203,5 +207,20 @@ async fn send(request: RequestBuilder) -> ApiResult<Option<Response>> {
     if status == StatusCode::NOT_FOUND && matches!(code, "" | "NoSuchKey") {
         return Ok(None);
     }
-    Err(storage_error(format_args!("{status} {code:?}")))
+    let reason = format_args!("{status} {code:?}");
+    let may_work_later = status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
+        );
+    Err(if may_work_later {
+        unavailable(reason)
+    } else {
+        storage_error(reason)
+    })
+}
+
+/// The service failed for now, so the same request may work later.
+fn unavailable(reason: impl Display) -> ApiError {
+    ApiError::Unavailable(format!("Asset storage failed: {reason}"))
 }

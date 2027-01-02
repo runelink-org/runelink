@@ -12,7 +12,7 @@ use runelink_types::{
     },
 };
 
-use super::shared::authorize_client;
+use super::shared::{authorize_client, require_login};
 use crate::{
     auth::Requirement,
     auth_service,
@@ -23,6 +23,25 @@ use crate::{
     state::AppState,
 };
 
+/// Whether anyone may make a request, without logging in.
+fn is_public(request: &ClientWsRequest) -> bool {
+    matches!(
+        request,
+        ClientWsRequest::Ping
+            | ClientWsRequest::OidcDiscovery
+            | ClientWsRequest::OidcJwks
+            | ClientWsRequest::ConnectionState
+            | ClientWsRequest::AuthSignup(_)
+            | ClientWsRequest::AuthTokenPassword(_)
+            | ClientWsRequest::AuthTokenRefresh(_)
+            | ClientWsRequest::AuthTokenAccess(_)
+            | ClientWsRequest::AuthUserinfo
+            | ClientWsRequest::AuthRegisterClient
+            | ClientWsRequest::UsersGetByRef { .. }
+            | ClientWsRequest::ServersGetAll { .. }
+    )
+}
+
 /// Handle a client websocket request.
 pub(super) async fn handle_client_request(
     state: &AppState,
@@ -30,6 +49,10 @@ pub(super) async fn handle_client_request(
     request: ClientWsRequest,
 ) -> ApiResult<ClientWsReply> {
     debug!("WS client: request={:#?}", request);
+    // Before looking up what a request is about, as over HTTP
+    if !is_public(&request) {
+        require_login(state, conn_id).await?;
+    }
     match request {
         ClientWsRequest::Ping => Ok(ClientWsReply::Pong),
 
@@ -1361,7 +1384,7 @@ pub(super) async fn handle_client_request(
             let session =
                 authorize_client(state, conn_id, Requirement::Client).await?;
             let user_ref = session.user_ref.ok_or_else(|| {
-                ApiError::AuthError("Only users have presence statuses".into())
+                ApiError::Forbidden("Only users have presence statuses".into())
             })?;
             state.presence.choose(user_ref, status);
             Ok(ClientWsReply::PresenceStatusUpdate)
@@ -1371,7 +1394,7 @@ pub(super) async fn handle_client_request(
             let session =
                 authorize_client(state, conn_id, Requirement::Client).await?;
             let user_ref = session.user_ref.ok_or_else(|| {
-                ApiError::AuthError("Only users can be typing".into())
+                ApiError::Forbidden("Only users can be typing".into())
             })?;
             let unique = text_channel_refs.iter().collect::<HashSet<_>>();
             if unique.len() > MAX_TYPING_CHANNELS {

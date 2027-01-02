@@ -4,6 +4,10 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const MAX_USERNAME_LENGTH: usize = 32;
 pub const MAX_LOGIN_NAME_LENGTH: usize = 100;
+/// In characters, like the limits below, for every kind of resource.
+pub const MAX_TITLE_LENGTH: usize = 200;
+pub const MAX_DESCRIPTION_LENGTH: usize = 4_000;
+pub const MAX_MESSAGE_LENGTH: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ValidationError {
@@ -11,6 +15,14 @@ pub enum ValidationError {
     UsernameTooLong,
     InvalidLoginName,
     InvalidHost,
+    TitleEmpty,
+    TextTooLong {
+        what: &'static str,
+        max_length: usize,
+    },
+    NullCharacter {
+        what: &'static str,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -30,6 +42,16 @@ impl fmt::Display for ValidationError {
                 f,
                 "Expected a host name or IP address, with an optional port."
             ),
+            Self::TitleEmpty => write!(f, "Titles cannot be empty."),
+            Self::TextTooLong { what, max_length } => {
+                write!(
+                    f,
+                    "{what} cannot be longer than {max_length} characters."
+                )
+            }
+            Self::NullCharacter { what } => {
+                write!(f, "{what} cannot contain null characters.")
+            }
         }
     }
 }
@@ -82,6 +104,36 @@ pub fn validate_login_name(input: &str) -> Result<String, ValidationError> {
         return Err(ValidationError::InvalidLoginName);
     }
     Ok(name.to_owned())
+}
+
+pub fn validate_title(title: &str) -> Result<(), ValidationError> {
+    if title.trim().is_empty() {
+        return Err(ValidationError::TitleEmpty);
+    }
+    check_text("Titles", title, MAX_TITLE_LENGTH)
+}
+
+pub fn validate_description(description: &str) -> Result<(), ValidationError> {
+    check_text("Descriptions", description, MAX_DESCRIPTION_LENGTH)
+}
+
+pub fn validate_message_body(body: &str) -> Result<(), ValidationError> {
+    check_text("Messages", body, MAX_MESSAGE_LENGTH)
+}
+
+fn check_text(
+    what: &'static str,
+    text: &str,
+    max_length: usize,
+) -> Result<(), ValidationError> {
+    if text.chars().count() > max_length {
+        return Err(ValidationError::TextTooLong { what, max_length });
+    }
+    // Which hosts can't store
+    if text.contains('\0') {
+        return Err(ValidationError::NullCharacter { what });
+    }
+    Ok(())
 }
 
 /// Parses a host that a person entered, which may also have a URL scheme or
@@ -155,6 +207,19 @@ mod tests {
             validate_username("abcdefghijklmnopqrstuvwxyz-123456").unwrap_err(),
             ValidationError::UsernameTooLong
         );
+    }
+
+    #[test]
+    fn text_has_a_length_limit_in_characters_and_no_null_characters() {
+        for (validate, max_length) in [
+            (validate_title as fn(&str) -> _, MAX_TITLE_LENGTH),
+            (validate_description, MAX_DESCRIPTION_LENGTH),
+            (validate_message_body, MAX_MESSAGE_LENGTH),
+        ] {
+            assert_eq!(validate(&"é".repeat(max_length)), Ok(()));
+            assert!(validate(&"é".repeat(max_length + 1)).is_err());
+            assert!(validate("a\0").is_err());
+        }
     }
 
     #[test]

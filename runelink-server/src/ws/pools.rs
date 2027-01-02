@@ -479,15 +479,15 @@ impl FederationWsPool {
         self.inner.read().await.by_host.contains_key(host)
     }
 
+    /// Whether `host`'s connection supports `capability`, if it has one.
     pub async fn host_supports_capability(
         &self,
         host: &Host,
         capability: &VersionedCapability,
-    ) -> bool {
+    ) -> Option<bool> {
         let state = self.inner.read().await;
-        state
-            .host_conn(host)
-            .is_some_and(|(_, conn)| supports(&conn.capabilities, capability))
+        let (_, conn) = state.host_conn(host)?;
+        Some(supports(&conn.capabilities, capability))
     }
 
     /// Sends an envelope to the active connection for the given host.

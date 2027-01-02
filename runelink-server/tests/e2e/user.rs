@@ -93,6 +93,14 @@ impl TestUser {
         .await
     }
 
+    /// Logs in again for an access token, which HTTP requests need.
+    pub async fn access_token(&self) -> String {
+        match self.log_in(PASSWORD).await {
+            Ok(ClientWsReply::AuthToken(token)) => token.access_token,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+
     pub async fn request(
         &self,
         request: ClientWsRequest,
@@ -129,10 +137,17 @@ impl TestUser {
 
     /// Creates a public server on the user's home host, with a text channel.
     pub async fn create_channel(&self) -> ServerChannel {
+        self.create_channel_in(ServerVisibility::Public).await
+    }
+
+    pub async fn create_channel_in(
+        &self,
+        visibility: ServerVisibility,
+    ) -> ServerChannel {
         let new_server = NewServer {
             title: "Test server".into(),
             description: None,
-            visibility: ServerVisibility::Public,
+            visibility,
             discoverable: None,
             default_channels: false,
         };

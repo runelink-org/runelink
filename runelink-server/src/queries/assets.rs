@@ -94,8 +94,8 @@ pub async fn update_user_limits(
         "#,
         user_ref.name,
         user_ref.host.as_str(),
-        limit_column(update.file_size.flatten())?,
-        limit_column(update.daily_upload.flatten())?,
+        limit_column("file_size", update.file_size.flatten())?,
+        limit_column("daily_upload", update.daily_upload.flatten())?,
         update.file_size.is_some(),
         update.daily_upload.is_some(),
     )
@@ -141,22 +141,24 @@ pub async fn update_store_limit(
         WHERE id = text_channel_asset_store_id($1)
         "#,
         text_channel_id.as_uuid(),
-        limit_column(total_size)?,
+        limit_column("total_size", total_size)?,
     )
     .execute(executor)
     .await?;
     Ok(())
 }
 
-fn limit_column(limit: Option<u64>) -> ApiResult<Option<i64>> {
-    limit.map(size_column).transpose()
+fn limit_column(field: &str, limit: Option<u64>) -> ApiResult<Option<i64>> {
+    limit.map(|size| size_column(field, size)).transpose()
 }
 
-fn size_column(size: u64) -> ApiResult<i64> {
+/// A size as the database stores it, from a field of the request.
+fn size_column(field: &str, size: u64) -> ApiResult<i64> {
     if size > MAX_SIZE {
-        return Err(ApiError::BadRequest(format!(
-            "Sizes can be at most {MAX_SIZE} bytes"
-        )));
+        return Err(ApiError::invalid_field(
+            field,
+            format!("Sizes can be at most {MAX_SIZE} bytes"),
+        ));
     }
     Ok(size as i64)
 }
@@ -202,7 +204,7 @@ pub async fn count_upload(
         "#,
         user_ref.name,
         user_ref.host.as_str(),
-        size_column(bytes)?,
+        size_column("size", bytes)?,
     )
     .execute(executor)
     .await?;
@@ -233,7 +235,7 @@ pub async fn insert(
         uploader.host.as_str(),
         new_asset.name,
         new_asset.content_type,
-        size_column(new_asset.size)?,
+        size_column("size", new_asset.size)?,
     )
     .fetch_one(executor)
     .await?;
@@ -370,10 +372,10 @@ pub async fn attach(
     .await?;
     // Also fewer if one is repeated
     if result.rows_affected() != asset_ids.len() as u64 {
-        return Err(ApiError::BadRequest(
+        return Err(ApiError::invalid_field(
+            "attachments",
             "Attachments must be different files whose uploads to this \
-             channel were finished and that still exist"
-                .into(),
+             channel were finished and that still exist",
         ));
     }
     Ok(())

@@ -6,6 +6,7 @@ use crate::{
 };
 use axum::http::HeaderMap;
 use axum::http::header;
+use runelink_client::validation::{MAX_USERNAME_LENGTH, ValidationError};
 use runelink_types::{Host, LoginId, LoginSessionId, UserRef};
 
 pub fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
@@ -13,13 +14,15 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> ApiResult<String> {
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .ok_or_else(|| {
-            ApiError::AuthError("Missing Authorization header".into())
+            ApiError::Unauthenticated("Missing Authorization header".into())
         })?;
     let token = auth_header
         .split_once(' ')
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .ok_or_else(|| {
-            ApiError::AuthError("Invalid Authorization header format".into())
+            ApiError::Unauthenticated(
+                "Invalid Authorization header format".into(),
+            )
         })?
         .1
         .trim();
@@ -66,14 +69,22 @@ pub struct FederationAuth {
 }
 
 impl FederationAuth {
-    /// A peer may only act for users whose home host is that peer.
+    /// A peer may only act for users whose home host is that peer, with names
+    /// no longer than hosts give their users.
     pub fn new(host: Host, user_ref: Option<UserRef>) -> ApiResult<Self> {
         if let Some(user_ref) = &user_ref
             && user_ref.host != host
         {
-            return Err(ApiError::AuthError(format!(
+            return Err(ApiError::Forbidden(format!(
                 "Federation delegation mismatch: {host} cannot act for {user_ref}"
             )));
+        }
+        if let Some(user_ref) = &user_ref
+            && user_ref.name.len() > MAX_USERNAME_LENGTH
+        {
+            return Err(ApiError::BadRequest(
+                ValidationError::UsernameTooLong.to_string(),
+            ));
         }
         Ok(Self { host, user_ref })
     }
@@ -132,7 +143,7 @@ mod tests {
         let headers = make_headers(None);
         let err = extract_bearer_token(&headers).unwrap_err();
         match err {
-            ApiError::AuthError(msg) => {
+            ApiError::Unauthenticated(msg) => {
                 assert!(msg.contains("Missing Authorization"))
             }
             _ => panic!("unexpected error type"),
@@ -145,7 +156,7 @@ mod tests {
         let headers = make_headers(Some("Token abc.def.ghi"));
         let err = extract_bearer_token(&headers).unwrap_err();
         match err {
-            ApiError::AuthError(msg) => {
+            ApiError::Unauthenticated(msg) => {
                 assert!(msg.contains("Invalid Authorization"))
             }
             _ => panic!("unexpected error type"),
@@ -168,6 +179,8 @@ mod tests {
         let other_user = UserRef::new("bob".into(), other);
         assert!(FederationAuth::new(peer.clone(), None).is_ok());
         assert!(FederationAuth::new(peer.clone(), Some(own_user)).is_ok());
+        let long_name = UserRef::new("x".repeat(33), peer.clone());
+        assert!(FederationAuth::new(peer.clone(), Some(long_name)).is_err());
         assert!(FederationAuth::new(peer, Some(other_user)).is_err());
     }
 
@@ -180,7 +193,7 @@ mod tests {
         headers.insert(header::AUTHORIZATION, value);
         let err = extract_bearer_token(&headers).unwrap_err();
         match err {
-            ApiError::AuthError(msg) => {
+            ApiError::Unauthenticated(msg) => {
                 assert!(msg.contains("Missing Authorization"));
             }
             _ => panic!("unexpected error type"),

@@ -365,18 +365,45 @@ async fn apply(
                 ))
                 .with_user_update(user_ref, membership_upserted(membership)));
             }
+            let server =
+                queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
+                    .await?;
+            // Host admins see every server
+            let refused = |reason: String| {
+                if server.is_listed() || by_host_admin {
+                    ApiError::Forbidden(reason)
+                } else {
+                    ApiError::NotFound
+                }
+            };
             if queries::bans::get_by_server(&mut *conn, server_id)
                 .await?
                 .iter()
                 .any(|ban| ban.target.covers(&user_ref))
             {
-                return Err(ApiError::AuthError(format!(
+                return Err(refused(format!(
                     "{user_ref} is banned from the server"
                 )));
             }
-            let server =
-                queries::servers::get_by_id(&mut *conn, &ctx.config, server_id)
-                    .await?;
+            let needs_invite = server.visibility == ServerVisibility::Private
+                && !by_host_admin;
+            let no_invite =
+                || refused("Joining this server takes a valid invite".into());
+            let code = new_membership.invite_code.as_deref();
+            // First, since other errors would tell that the server exists
+            if needs_invite {
+                let created_at = match &remote_user {
+                    Some(user) => user.created_at,
+                    None => {
+                        queries::users::get_by_ref(&mut *conn, user_ref.clone())
+                            .await?
+                            .created_at
+                    }
+                };
+                find_invite(&mut *conn, server_id, code, &user_ref, created_at)
+                    .await?
+                    .ok_or_else(no_invite)?;
+            }
             if let Some(remote_user) = &remote_user {
                 queries::users::upsert_remote(&mut *conn, remote_user).await?;
             }
@@ -387,19 +414,25 @@ async fn apply(
                 ServerRole::Member,
             )
             .await?;
-            // Last, since deleting a user locks them before their invites, so the
-            // other order could deadlock.
-            if server.visibility == ServerVisibility::Private && !by_host_admin
-            {
+            // Again last, since deleting a user locks them before their
+            // invites, so using one before the user is locked could deadlock.
+            if needs_invite {
                 let user =
                     queries::users::get_by_ref(&mut *conn, user_ref.clone())
                         .await?;
-                use_invite(
-                    conn,
+                let invite = find_invite(
+                    &mut *conn,
                     server_id,
-                    new_membership.invite_code.as_deref(),
+                    code,
                     &user_ref,
                     user.created_at,
+                )
+                .await?
+                .ok_or_else(no_invite)?;
+                queries::invites::insert_use(
+                    &mut *conn,
+                    &invite.code,
+                    &user_ref,
                 )
                 .await?;
             }
@@ -578,7 +611,10 @@ async fn apply(
                     .await?
                     .is_post
             {
-                return Err(bad_request("Posts need a title"));
+                return Err(ApiError::invalid_field(
+                    "title",
+                    "Posts need a title",
+                ));
             }
             let thread = queries::threads::update(
                 conn, host, server_id, thread_id, &update,
@@ -836,7 +872,7 @@ async fn create_post(
         return Err(bad_request("Posts start with a new message only"));
     }
     if new_thread.title.is_none() {
-        return Err(bad_request("Posts need a title"));
+        return Err(ApiError::invalid_field("title", "Posts need a title"));
     }
     check_sent_with_thread(starter, &creator)?;
     // A retry gets the post it already started
@@ -965,28 +1001,6 @@ async fn create(
     })
 }
 
-/// Use an invite that lets a user join, failing if there is none.
-async fn use_invite(
-    conn: &mut PgConnection,
-    server_id: ServerId,
-    code: Option<&str>,
-    user_ref: &UserRef,
-    account_created_at: OffsetDateTime,
-) -> ApiResult<()> {
-    let invite =
-        queries::invites::find_admitting(&mut *conn, server_id, code, user_ref)
-            .await?
-            .filter(|invite| {
-                queries::invites::is_for_account(invite, account_created_at)
-            })
-            .ok_or_else(|| {
-                ApiError::AuthError(
-                    "Joining this server takes a valid invite".into(),
-                )
-            })?;
-    queries::invites::insert_use(&mut *conn, &invite.code, user_ref).await
-}
-
 async fn get_invite(
     conn: &mut PgConnection,
     server_id: ServerId,
@@ -996,6 +1010,22 @@ async fn get_invite(
         .await?
         .pop()
         .ok_or(ApiError::NotFound)
+}
+
+/// The invite that lets an account join a server, if any.
+async fn find_invite(
+    conn: &mut PgConnection,
+    server_id: ServerId,
+    code: Option<&str>,
+    user_ref: &UserRef,
+    account_created_at: OffsetDateTime,
+) -> ApiResult<Option<ServerInvite>> {
+    let invite =
+        queries::invites::find_admitting(conn, server_id, code, user_ref)
+            .await?;
+    Ok(invite.filter(|invite| {
+        queries::invites::is_for_account(invite, account_created_at)
+    }))
 }
 
 fn new_server_invite(

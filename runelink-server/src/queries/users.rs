@@ -202,7 +202,7 @@ pub(super) fn normalize_display_name(
     } else {
         return Ok(name.into());
     };
-    Err(ApiError::BadRequest(error))
+    Err(ApiError::invalid_field("display_name", error))
 }
 
 /// The most characters a bio can have.
@@ -213,14 +213,16 @@ const MAX_BIO_CHARS: usize = 500;
 pub(super) fn normalize_bio(bio: Option<&str>) -> ApiResult<Option<String>> {
     let bio = bio.unwrap_or_default().trim().replace("\r\n", "\n");
     if bio.chars().any(|c| c.is_control() && c != '\n') {
-        return Err(ApiError::BadRequest(
-            "Bio cannot have control characters".into(),
+        return Err(ApiError::invalid_field(
+            "bio",
+            "Bio cannot have control characters",
         ));
     }
     if bio.chars().count() > MAX_BIO_CHARS {
-        return Err(ApiError::BadRequest(format!(
-            "Bio cannot be longer than {MAX_BIO_CHARS} characters"
-        )));
+        return Err(ApiError::invalid_field(
+            "bio",
+            format!("Bio cannot be longer than {MAX_BIO_CHARS} characters"),
+        ));
     }
     Ok((!bio.is_empty()).then_some(bio))
 }

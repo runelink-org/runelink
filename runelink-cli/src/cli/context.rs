@@ -1,5 +1,5 @@
-use reqwest::{Client, StatusCode};
-use runelink_client::requests;
+use reqwest::Client;
+use runelink_client::{requests, ws::HostErrorKind};
 use runelink_types::{
     API_TOKEN_PREFIX, Host, LinkedAccountLogin, TokenResponse, UserRef,
 };
@@ -154,10 +154,11 @@ impl<'a> CliContext<'a> {
             .await
             {
                 Ok(_) => Ok(true),
-                Err(runelink_client::Error::Status(
-                    StatusCode::UNAUTHORIZED,
-                    _,
-                )) => Ok(false),
+                Err(error)
+                    if error.is_host_error(&HostErrorKind::Unauthenticated) =>
+                {
+                    Ok(false)
+                }
                 Err(error) => Err(error.into()),
             };
         }
@@ -194,11 +195,11 @@ impl<'a> CliContext<'a> {
         .await
         {
             Ok(response) => response,
-            // Older hosts answer 404 for unknown refresh tokens
-            Err(runelink_client::Error::Status(
-                StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND,
-                _,
-            )) => return Ok(None),
+            Err(error)
+                if error.is_host_error(&HostErrorKind::Unauthenticated) =>
+            {
+                return Ok(None);
+            }
             Err(e) => return Err(e.into()),
         };
 
@@ -275,14 +276,10 @@ impl<'a> CliContext<'a> {
                     token_response = Some(response);
                     break;
                 }
-                Err(runelink_client::Error::Status(
-                    StatusCode::UNAUTHORIZED,
-                    _,
-                )) => {}
-                Err(runelink_client::Error::Status(
-                    StatusCode::NOT_FOUND,
-                    _,
-                )) => {
+                Err(error)
+                    if error.is_host_error(&HostErrorKind::Unauthenticated) => {
+                }
+                Err(error) if error.is_host_error(&HostErrorKind::NotFound) => {
                     return Err(CliError::NotFound(format!(
                         "Account not found on host, or it has no password: \
                          {user_ref}. {LINKED_LOGIN_HINT}"
@@ -412,10 +409,11 @@ impl<'a> CliContext<'a> {
         .await
         {
             // It has ended already
-            Err(runelink_client::Error::Status(
-                StatusCode::UNAUTHORIZED,
-                _,
-            )) => return Ok(()),
+            Err(error)
+                if error.is_host_error(&HostErrorKind::Unauthenticated) =>
+            {
+                return Ok(());
+            }
             result => result?,
         };
         if let Some(session) = sessions.iter().find(|session| session.current) {

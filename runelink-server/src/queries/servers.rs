@@ -48,6 +48,10 @@ pub async fn insert(
     server_id: ServerId,
     new_server: &NewServer,
 ) -> ApiResult<Server> {
+    super::check_text(
+        Some(&new_server.title),
+        new_server.description.as_deref(),
+    )?;
     let row = sqlx::query_as!(
         LocalServerRow,
         r#"
@@ -285,13 +289,10 @@ pub async fn update(
     server_id: ServerId,
     update: &ServerUpdate,
 ) -> ApiResult<Server> {
-    if update
-        .title
-        .as_ref()
-        .is_some_and(|title| title.trim().is_empty())
-    {
-        return Err(ApiError::BadRequest("Title cannot be empty".into()));
-    }
+    super::check_text(
+        update.title.as_deref(),
+        update.description.as_ref().and_then(Option::as_deref),
+    )?;
     let mut row = sqlx::query_as::<_, LocalServerRow>(
         "SELECT * FROM servers WHERE id = $1",
     )

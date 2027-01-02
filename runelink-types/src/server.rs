@@ -209,6 +209,12 @@ impl Server {
         ServerRef::new(self.host.clone(), self.id)
     }
 
+    /// Whether anyone may know that it exists. Other servers can't be told
+    /// from missing ones without being in them or invited to them.
+    pub fn is_listed(&self) -> bool {
+        self.visibility == ServerVisibility::Public || self.discoverable
+    }
+
     pub fn verbose(&self) -> String {
         format!("{} ({})", self.title, self.id)
     }

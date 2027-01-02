@@ -12,7 +12,12 @@ use runelink_types::{
 };
 
 use super::authorize_client;
-use crate::{error::ApiResult, ops, state::AppState};
+use crate::{
+    auth::{Principal, authorize},
+    error::ApiResult,
+    ops,
+    state::AppState,
+};
 
 /// POST /servers/{host}/{id}/profiles
 pub async fn create_in_server(
@@ -63,9 +68,12 @@ pub async fn get_by_ref(
     Path(profile_ref): Path<ProfileRef>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("GET /profiles/{}/{}", profile_ref.host, profile_ref.id);
-    let requirement =
-        ops::profiles::auth::get_by_ref(&state, &profile_ref).await?;
-    let session = authorize_client(&state, &headers, requirement).await?;
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::profiles::auth::get_by_ref(&state, &profile_ref).await?,
+    )
+    .await?;
     let profile =
         ops::profiles::get_by_ref(&state, &session, &profile_ref).await?;
     Ok((StatusCode::OK, Json(profile)))
@@ -79,8 +87,12 @@ pub async fn update(
     Json(profile_update): Json<ProfileUpdate>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("PATCH /profiles/{}/{}", profile_ref.host, profile_ref.id);
-    let requirement = ops::profiles::auth::update(&state, &profile_ref).await?;
-    let session = authorize_client(&state, &headers, requirement).await?;
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::profiles::auth::update(&state, &profile_ref).await?,
+    )
+    .await?;
     let profile =
         ops::profiles::update(&state, &session, &profile_ref, profile_update)
             .await?;

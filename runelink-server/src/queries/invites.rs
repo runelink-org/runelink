@@ -58,6 +58,11 @@ pub async fn get(
     code: Option<&str>,
     user_ref: Option<&UserRef>,
 ) -> ApiResult<Vec<ServerInvite>> {
+    // PostgreSQL would refuse it rather than find nothing, which would tell
+    // that the server exists.
+    if code.is_some_and(|code| code.contains('\0')) {
+        return Ok(Vec::new());
+    }
     let rows = sqlx::query!(
         r#"
         SELECT

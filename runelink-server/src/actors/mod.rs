@@ -233,7 +233,7 @@ async fn check_displayed(
         return Ok(());
     }
     if state.members.get(&message.author) != Some(&Role::Admin) {
-        return Err(ApiError::AuthError(
+        return Err(ApiError::Forbidden(
             "Only admins can choose the profile or time that a message shows"
                 .into(),
         ));
@@ -242,7 +242,10 @@ async fn check_displayed(
         && !queries::profiles::is_message_profile(conn, owner, profile_id)
             .await?
     {
-        return Err(ApiError::BadRequest("Message profile not found".into()));
+        return Err(ApiError::invalid_field(
+            "profile_id",
+            "Message profile not found",
+        ));
     }
     Ok(())
 }
@@ -393,6 +396,14 @@ impl Facts for ActorFacts<'_> {
             return Ok(None);
         }
         Ok(self.state.members.get(user_ref).copied())
+    }
+
+    async fn server(
+        &mut self,
+        config: &HostConfig,
+        server_id: ServerId,
+    ) -> ApiResult<Server> {
+        queries::servers::get_by_id(&mut *self.conn, config, server_id).await
     }
 }
 
@@ -551,7 +562,7 @@ async fn run_owner<A: OwnerActor>(
         let mut guard = StopOnPanic(state.write().await);
         let state = &mut *guard.0;
         if state.stopped {
-            let _ = reply.send(Err(ApiError::NotFound));
+            let _ = reply.send(Err(ApiError::ActorStopped));
             continue;
         }
         let creating = A::creates(&op);
@@ -1231,8 +1242,7 @@ impl Actors {
         auth: Authorization,
     ) -> ApiResult<MessageReactions> {
         let op = ChannelOp::SetReaction { message_id, change };
-        let mailbox = self.channel(text_channel_id).await?;
-        match send(mailbox, op, auth).await? {
+        match self.channel_op(text_channel_id, op, auth).await? {
             ChannelOutput::Reactions(reactions) => Ok(reactions),
             output => Err(unexpected(output)),
         }
@@ -1336,9 +1346,8 @@ impl Actors {
         op: MessageOp,
         auth: Authorization,
     ) -> ApiResult<Message> {
-        let mailbox = self.channel(text_channel_id).await?;
         let op = ChannelOp::Message(op);
-        match send(mailbox, op, auth).await? {
+        match self.channel_op(text_channel_id, op, auth).await? {
             ChannelOutput::Message(message) => Ok(message),
             output => Err(unexpected(output)),
         }
@@ -1409,8 +1418,33 @@ impl Actors {
         op: A::Op,
         auth: Authorization,
     ) -> ApiResult<A::Output> {
-        let entry = self.owner(A::owner(id)).await?;
-        send(owner_mailbox::<A>(entry)?, op, auth).await
+        let owner = A::owner(id);
+        let entry = self.owner(owner).await?;
+        let result = send(owner_mailbox::<A>(entry)?, op, auth).await;
+        if matches!(result, Err(ApiError::ActorStopped)) {
+            // Unless it stopped because the owner is gone
+            OwnerState::load(&self.ctx, owner).await?;
+        }
+        result
+    }
+
+    async fn channel_op(
+        &self,
+        text_channel_id: TextChannelId,
+        op: ChannelOp,
+        auth: Authorization,
+    ) -> ApiResult<ChannelOutput> {
+        let mailbox = self.channel(text_channel_id).await?;
+        let result = send(mailbox, op, auth).await;
+        if matches!(result, Err(ApiError::ActorStopped)) {
+            // Unless it stopped because the channel is gone
+            queries::channels::get_owner_by_text_channel(
+                &self.ctx.db_pool,
+                text_channel_id,
+            )
+            .await?;
+        }
+        result
     }
 
     /// Get an owner's actor, starting it if needed.
@@ -1535,12 +1569,13 @@ async fn send<Op, Output>(
     auth: Authorization,
 ) -> ApiResult<Output> {
     let (reply, result) = oneshot::channel();
-    // Owner and channel actors stop for good once their owner or channel is
-    // gone, and also when an owner's state can no longer be trusted.
+    // Owner and channel actors stop once their owner or channel is gone, and
+    // also when an owner's state can no longer be trusted, until later
+    // operations start new ones.
     mailbox
         .send(Envelope { op, auth, reply })
         .await
-        .map_err(|_| ApiError::NotFound)?;
+        .map_err(|_| ApiError::ActorStopped)?;
     drop(mailbox);
     // Later requests from the same connection may now be read.
     crate::admission::admit();
@@ -2072,7 +2107,7 @@ mod tests {
                 impostor,
             )
             .await;
-        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        assert!(matches!(result, Err(ApiError::Forbidden(_))), "{result:?}");
 
         // Only members hear that a channel is a forum
         let forum = f
@@ -2119,7 +2154,7 @@ mod tests {
                 )
                 .await;
             assert!(
-                matches!(result, Err(ApiError::AuthError(_))),
+                matches!(result, Err(ApiError::Forbidden(_))),
                 "{result:?}"
             );
         }
@@ -2423,14 +2458,12 @@ mod tests {
                 .await
         };
         let refused = |result: ApiResult<FullServerMembership>| {
-            assert!(
-                matches!(result, Err(ApiError::AuthError(_))),
-                "{result:?}"
-            );
+            assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
         };
         let [a, b, c] = &guests;
         refused(join(a, None).await);
         refused(join(a, Some("wrong")).await);
+        refused(join(a, Some("\0")).await);
 
         // For one user, once.
         let for_a = invite(NewServerInvite {
@@ -2640,7 +2673,7 @@ mod tests {
         for by_host_admin in [false, true] {
             let result = join(by_host_admin).await;
             assert!(
-                matches!(result, Err(ApiError::AuthError(_))),
+                matches!(result, Err(ApiError::Forbidden(_))),
                 "{result:?}"
             );
         }
@@ -3015,10 +3048,7 @@ mod tests {
         let for_earlier = f.invite(server.id, Some(&later.as_ref())).await;
         for code in [None, Some(for_earlier.code.as_str())] {
             let result = join(&later, code).await;
-            assert!(
-                matches!(result, Err(ApiError::AuthError(_))),
-                "{result:?}"
-            );
+            assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
         }
         // An invite for anyone still works.
         let open = f.invite(server.id, None).await;
@@ -3275,13 +3305,16 @@ mod tests {
         };
         let refused = queue("refused");
         let queued = queue("queued");
-        assert!(matches!(refused.await.unwrap(), Err(ApiError::NotFound)));
+        assert!(matches!(
+            refused.await.unwrap(),
+            Err(ApiError::ActorStopped)
+        ));
         *state.write().await = live;
         drop(registry);
 
         // What it had queued is refused even though the state is back, while
         // a new actor takes over the channel.
-        assert!(matches!(queued.await.unwrap(), Err(ApiError::NotFound)));
+        assert!(matches!(queued.await.unwrap(), Err(ApiError::ActorStopped)));
         f.actors
             .create_message(
                 text_channel_id,
@@ -3392,7 +3425,7 @@ mod tests {
                 ),
             )
             .await;
-        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
         let location = queries::messages::get_location(
             &f.pool,
             &dm_channel.host,
@@ -3409,7 +3442,7 @@ mod tests {
                 Authorization::for_test_user(outsider.clone(), delete),
             )
             .await;
-        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
 
         // The only admin leaves, so the remaining member becomes one.
         f.actors
@@ -3438,7 +3471,7 @@ mod tests {
                 as_member(&f.user_ref),
             )
             .await;
-        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        assert!(matches!(result, Err(ApiError::NotFound)), "{result:?}");
 
         // The last member leaves, which deletes the DM channel.
         f.actors
@@ -3702,7 +3735,7 @@ mod tests {
                 ),
             )
             .await;
-        assert!(matches!(refused, Err(ApiError::AuthError(_))));
+        assert!(matches!(refused, Err(ApiError::Forbidden(_))));
         assert!(f.received().is_empty());
         let thread =
             queries::threads::get_by_id(&*f.pool, &host, created.thread.id)

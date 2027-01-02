@@ -5,7 +5,7 @@ use runelink_types::{
     channel::TextChannelOwner,
     dm_channel::{DmChannelRef, DmChannelRole},
     host::Host,
-    server::{ServerRef, ServerRole},
+    server::{Server, ServerId, ServerRef, ServerRole},
     user::{User, UserRef},
 };
 
@@ -68,6 +68,8 @@ pub enum Requirement {
     FederatedUser(UserRef),
     /// Must be a user with the referenced identity.
     User(UserRef),
+    /// Must be this user, as others may not know that the resource exists.
+    KnownTo(UserRef),
     /// Must be a host admin.
     HostAdmin,
     /// Must be a member of the referenced server.
@@ -105,47 +107,53 @@ impl Requirement {
         and!(Requirement::Federation, self)
     }
 
-    /// Check the requirement, returning why it fails, if it does.
+    /// Check the requirement, returning how it is refused, if it fails.
     async fn check(
         &self,
         auth: &Authorization,
         config: &HostConfig,
         facts: &mut impl Facts,
-    ) -> ApiResult<Option<String>> {
+    ) -> ApiResult<Option<Refusal>> {
         match self {
             Requirement::Client => {
                 if !matches!(auth.principal, Some(Principal::Client(_))) {
-                    return Ok(Some("Client auth required".into()));
+                    return Ok(Some(Refusal::only("users' clients")));
                 }
             }
 
             Requirement::Federation => {
                 if !matches!(auth.principal, Some(Principal::Federation(_))) {
-                    return Ok(Some("Federation auth required".into()));
+                    return Ok(Some(Refusal::only("peer hosts")));
                 }
             }
 
             Requirement::FederatedUser(expected) => {
                 let Some(Principal::Federation(federation)) = &auth.principal
                 else {
-                    return Ok(Some("Federation auth required".into()));
+                    return Ok(Some(Refusal::only("peer hosts")));
                 };
                 if federation.user_ref() != Some(expected) {
-                    return Ok(Some("Invalid delegated federated user".into()));
+                    return Ok(Some(Refusal::only(ITS_USER)));
                 }
             }
 
             Requirement::User(expected) => {
                 let user = auth.user(facts).await?;
                 if !user.is_some_and(|user| user.as_ref() == *expected) {
-                    return Ok(Some("Invalid user".into()));
+                    return Ok(Some(Refusal::only(ITS_USER)));
                 }
+            }
+
+            Requirement::KnownTo(expected) => {
+                let user = Requirement::User(expected.clone());
+                let refusal = Box::pin(user.check(auth, config, facts)).await?;
+                return Ok(refusal.map(|_| Refusal::NotFound));
             }
 
             Requirement::HostAdmin => {
                 let user = auth.user(facts).await?;
                 if !user.is_some_and(|user| user.is_admin()) {
-                    return Ok(Some("Host admin only".into()));
+                    return Ok(Some(Refusal::only("host admins")));
                 }
             }
 
@@ -203,13 +211,15 @@ impl Requirement {
 
             Requirement::Poster(author) => {
                 let Some(owner) = facts.owner() else {
-                    return Ok(Some("Not in a server or DM channel".into()));
+                    return Ok(Some(Refusal::Forbidden(Vec::new())));
                 };
-                if auth.user_ref.as_ref() != Some(author) {
-                    return Ok(Some("Invalid user".into()));
-                }
                 let reader = owner_reader(config.public_host(), owner);
-                return Box::pin(reader.check(auth, config, facts)).await;
+                let refusal =
+                    Box::pin(reader.check(auth, config, facts)).await?;
+                if refusal.is_none() && auth.user_ref.as_ref() != Some(author) {
+                    return Ok(Some(Refusal::only(ITS_USER)));
+                }
+                return Ok(refusal);
             }
 
             Requirement::Always => {
@@ -217,42 +227,76 @@ impl Requirement {
             }
 
             Requirement::Never => {
-                return Ok(Some("Requirement can not be satisfied".into()));
+                return Ok(Some(Refusal::Forbidden(Vec::new())));
             }
 
             Requirement::And(reqs) => {
+                // All are checked even if one fails, in case another hides
+                // that the resource exists.
+                let mut refusal = None;
                 for req in reqs {
-                    if let Some(error) =
-                        Box::pin(req.check(auth, config, facts)).await?
-                    {
-                        return Ok(Some(error));
+                    match Box::pin(req.check(auth, config, facts)).await? {
+                        Some(Refusal::NotFound) => {
+                            return Ok(Some(Refusal::NotFound));
+                        }
+                        failed => refusal = refusal.or(failed),
                     }
                 }
+                return Ok(refusal);
             }
 
             Requirement::Or(reqs) => {
-                if reqs.is_empty() {
-                    return Ok(Some("No requirements".into()));
-                }
-                let mut errors = Vec::<String>::new();
+                let mut allowed = Vec::new();
+                let mut is_hidden = false;
                 for req in reqs {
                     match Box::pin(req.check(auth, config, facts)).await? {
-                        Some(error) => errors.push(error),
+                        Some(Refusal::Forbidden(who)) => allowed.extend(who),
+                        Some(Refusal::NotFound) => is_hidden = true,
                         None => return Ok(None),
                     }
                 }
-                let combined_error = match errors.as_slice() {
-                    [error] => error.clone(),
-                    errors => errors
-                        .iter()
-                        .map(|e| format!("({e})"))
-                        .collect::<Vec<String>>()
-                        .join(" and "),
-                };
-                return Ok(Some(combined_error));
+                return Ok(Some(if is_hidden {
+                    Refusal::NotFound
+                } else {
+                    Refusal::Forbidden(allowed)
+                }));
             }
         }
         Ok(None)
+    }
+}
+
+/// Whoever a resource belongs to, without naming them to others.
+const ITS_USER: &str = "the user it belongs to";
+
+/// How a requirement that fails is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Only these may, if anyone.
+    Forbidden(Vec<&'static str>),
+    /// The user may not know whether the resource exists, so they are told
+    /// the same as if it didn't.
+    NotFound,
+}
+
+impl Refusal {
+    fn only(who: &'static str) -> Self {
+        Self::Forbidden(vec![who])
+    }
+}
+
+impl From<Refusal> for ApiError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Forbidden(who) if who.is_empty() => {
+                Self::Forbidden("Nobody can do this".into())
+            }
+            Refusal::Forbidden(who) => Self::Forbidden(format!(
+                "Only {} can do this",
+                who.join(" or ")
+            )),
+            Refusal::NotFound => Self::NotFound,
+        }
     }
 }
 
@@ -281,6 +325,13 @@ pub trait Facts: Send {
         owner: TextChannelOwner,
         user_ref: &UserRef,
     ) -> impl Future<Output = ApiResult<Option<Role>>> + Send;
+
+    /// A local server.
+    fn server(
+        &mut self,
+        config: &HostConfig,
+        server_id: ServerId,
+    ) -> impl Future<Output = ApiResult<Server>> + Send;
 }
 
 /// A member's role in a server or DM channel.
@@ -370,7 +421,8 @@ impl Authorization {
 
     /// Check that the requesting user has at least `needed` in an owner. The
     /// owning host checks roles in its own servers and DM channels, and
-    /// requests for remote ones are forwarded to it.
+    /// requests for remote ones are forwarded to it. Those who aren't members
+    /// can't tell an unlisted server or a DM channel from a missing one.
     async fn check_role(
         &self,
         config: &HostConfig,
@@ -378,7 +430,7 @@ impl Authorization {
         host: &Host,
         owner: TextChannelOwner,
         needed: Role,
-    ) -> ApiResult<Option<String>> {
+    ) -> ApiResult<Option<Refusal>> {
         if config.locality(host).is_remote() {
             return Ok(None);
         }
@@ -393,15 +445,26 @@ impl Authorization {
         if holds {
             return Ok(None);
         }
-        let owner = match owner {
-            TextChannelOwner::Server(_) => "Server",
-            TextChannelOwner::DmChannel(_) => "DM channel",
-        };
-        let needed = match needed {
-            Role::Member => "member",
-            Role::Admin => "admin",
-        };
-        Ok(Some(format!("{owner} {needed} only")))
+        let is_known = role.is_some()
+            || match owner {
+                TextChannelOwner::Server(server_id) => {
+                    facts.server(config, server_id).await?.is_listed()
+                }
+                TextChannelOwner::DmChannel(_) => false,
+            };
+        if !is_known {
+            return Ok(Some(Refusal::NotFound));
+        }
+        Ok(Some(Refusal::only(match (owner, needed) {
+            (TextChannelOwner::Server(_), Role::Member) => "server members",
+            (TextChannelOwner::Server(_), Role::Admin) => "server admins",
+            (TextChannelOwner::DmChannel(_), Role::Member) => {
+                "DM channel members"
+            }
+            (TextChannelOwner::DmChannel(_), Role::Admin) => {
+                "DM channel admins"
+            }
+        })))
     }
 
     /// Also require `requirement`, for checks that depend on an actor's state.
@@ -410,14 +473,14 @@ impl Authorization {
         self
     }
 
-    /// Check the requirement, failing with an auth error if it does not hold.
+    /// Check the requirement, failing as it is refused if it does not hold.
     pub async fn check(
         &self,
         config: &HostConfig,
         facts: &mut impl Facts,
     ) -> ApiResult<()> {
         match self.requirement.check(self, config, facts).await? {
-            Some(error) => Err(ApiError::AuthError(error)),
+            Some(refusal) => Err(refusal.into()),
             None => Ok(()),
         }
     }
@@ -463,6 +526,15 @@ impl Facts for DbFacts<'_> {
                     .map(Role::from)
             }
         })
+    }
+
+    async fn server(
+        &mut self,
+        config: &HostConfig,
+        server_id: ServerId,
+    ) -> ApiResult<Server> {
+        queries::servers::get_by_id(&*self.state.db_pool, config, server_id)
+            .await
     }
 }
 
@@ -531,7 +603,7 @@ impl Session {
     /// The user the request is for, failing if it is for a host alone.
     pub fn require_user_ref(&self) -> ApiResult<&UserRef> {
         self.user_ref.as_ref().ok_or_else(|| {
-            ApiError::AuthError("The request must be for a user".into())
+            ApiError::Forbidden("The request must be for a user".into())
         })
     }
 
@@ -540,7 +612,7 @@ impl Session {
         match &self.principal {
             Principal::Client(auth) => Ok(auth),
             Principal::Federation(_) => {
-                Err(ApiError::AuthError("Client auth required".into()))
+                Err(ApiError::Forbidden("Only clients can do this".into()))
             }
         }
     }
@@ -549,10 +621,10 @@ impl Session {
     /// Returns an error if the user reference is missing or the user is not in the DB.
     pub async fn require_user(&mut self, state: &AppState) -> ApiResult<User> {
         let user_ref = self.user_ref.clone().ok_or_else(|| {
-            ApiError::AuthError("No delegated user in session".into())
+            ApiError::Forbidden("The request must be for a user".into())
         })?;
         let user = self.lookup_user(state).await?.ok_or_else(|| {
-            ApiError::AuthError(format!("User {user_ref} not found locally"))
+            ApiError::Forbidden(format!("User {user_ref} not found locally"))
         })?;
         Ok(user)
     }

@@ -3,26 +3,31 @@ use runelink_types::UserRef;
 use crate::{
     admission,
     auth::{Principal, Requirement, Session, authorize},
-    bearer_auth::FederationAuth,
+    bearer_auth::{ClientAuth, FederationAuth},
     error::{ApiError, ApiResult},
     ids::ConnId,
     state::AppState,
 };
+
+pub(super) async fn require_login(
+    state: &AppState,
+    conn_id: ConnId,
+) -> ApiResult<ClientAuth> {
+    state
+        .client_ws_manager
+        .authenticated(conn_id)
+        .await
+        .ok_or_else(|| {
+            ApiError::Unauthenticated("This connection isn't logged in".into())
+        })
+}
 
 pub(super) async fn authorize_client(
     state: &AppState,
     conn_id: ConnId,
     requirement: Requirement,
 ) -> ApiResult<Session> {
-    let auth = state
-        .client_ws_manager
-        .authenticated(conn_id)
-        .await
-        .ok_or_else(|| {
-            ApiError::AuthError(
-                "Client websocket connection is not authenticated".into(),
-            )
-        })?;
+    let auth = require_login(state, conn_id).await?;
     // Only now, since a later request may log in as another user
     if super::IS_READ.try_get().unwrap_or(false) {
         admission::admit();
@@ -42,8 +47,8 @@ pub(super) async fn authorize_federation(
         .authenticated_host(conn_id)
         .await
         .ok_or_else(|| {
-            ApiError::AuthError(
-                "Federation websocket connection is not authenticated".into(),
+            ApiError::Unauthenticated(
+                "This connection isn't authenticated".into(),
             )
         })?;
     let auth = FederationAuth::new(host, delegated_user_ref)?;

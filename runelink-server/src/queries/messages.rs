@@ -1,3 +1,4 @@
+use runelink_client::validation::validate_message_body;
 use runelink_types::{
     asset::{Asset, AssetId, MAX_ATTACHMENTS},
     channel::{TextChannelId, TextChannelOwner},
@@ -199,16 +200,15 @@ pub async fn insert(
     new_message: &NewMessage,
     created_at: OffsetDateTime,
 ) -> ApiResult<Message> {
-    if let Some(metadata) = &new_message.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
-    }
+    check_body(&new_message.body)?;
+    super::check_metadata(new_message.metadata.as_ref())?;
     let displayed_created_at = new_message
         .displayed_created_at
         .map(crate::db::to_microseconds);
     if displayed_created_at.is_some_and(|time| !crate::db::is_storable(time)) {
-        return Err(ApiError::BadRequest(
-            "The displayed time must be between the years 0 and 9999".into(),
+        return Err(ApiError::invalid_field(
+            "displayed_created_at",
+            "The displayed time must be between the years 0 and 9999",
         ));
     }
     let attachments = &new_message.attachments;
@@ -288,9 +288,10 @@ pub async fn insert(
 
 fn check_attachment_count(attachments: &[AssetId]) -> ApiResult<()> {
     if attachments.len() > MAX_ATTACHMENTS {
-        return Err(ApiError::BadRequest(format!(
-            "Messages can have at most {MAX_ATTACHMENTS} attachments"
-        )));
+        return Err(ApiError::invalid_field(
+            "attachments",
+            format!("Messages can have at most {MAX_ATTACHMENTS} attachments"),
+        ));
     }
     Ok(())
 }
@@ -570,6 +571,11 @@ pub async fn delete(
     Ok(message)
 }
 
+fn check_body(body: &str) -> ApiResult<()> {
+    validate_message_body(body)
+        .map_err(|error| ApiError::invalid_field("body", error))
+}
+
 /// Edit a message, which has to be rolled back if this fails. `now` is the
 /// edit time, chosen by the caller.
 pub async fn update(
@@ -580,10 +586,10 @@ pub async fn update(
     update: &runelink_types::message::MessageUpdate,
     now: OffsetDateTime,
 ) -> ApiResult<Message> {
-    if let Some(Some(metadata)) = &update.metadata {
-        runelink_types::metadata::validate_metadata(metadata)
-            .map_err(ApiError::BadRequest)?;
+    if let Some(body) = &update.body {
+        check_body(body)?;
     }
+    super::check_metadata(update.metadata.as_ref().and_then(Option::as_ref))?;
     if let Some(attachments) = &update.attachments {
         check_attachment_count(attachments)?;
     }

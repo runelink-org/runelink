@@ -19,6 +19,7 @@ use serde::Deserialize;
 use super::authorize_client;
 use crate::{
     asset_urls::Operation,
+    auth::{Principal, authorize},
     error::{ApiError, ApiResult},
     ops, queries,
     state::AppState,
@@ -32,9 +33,12 @@ pub async fn create(
     Json(new_asset): Json<NewAsset>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("POST /text_channels/{text_channel_ref}/assets\n{new_asset:#?}");
-    let requirement =
-        ops::assets::auth::create(&state, &text_channel_ref).await?;
-    let session = authorize_client(&state, &headers, requirement).await?;
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::assets::auth::create(&state, &text_channel_ref).await?,
+    )
+    .await?;
     let upload =
         ops::assets::create(&state, &session, &text_channel_ref, &new_asset)
             .await?;
@@ -48,8 +52,12 @@ pub async fn complete(
     Path(asset_ref): Path<AssetRef>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("POST /assets/{asset_ref}/complete");
-    let requirement = ops::assets::auth::manage(&state, &asset_ref).await?;
-    let session = authorize_client(&state, &headers, requirement).await?;
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::assets::auth::manage(&state, &asset_ref).await?,
+    )
+    .await?;
     let asset = ops::assets::complete(&state, &session, &asset_ref).await?;
     Ok(Json(asset))
 }
@@ -61,8 +69,12 @@ pub async fn delete(
     Path(asset_ref): Path<AssetRef>,
 ) -> ApiResult<impl IntoResponse> {
     debug!("DELETE /assets/{asset_ref}");
-    let requirement = ops::assets::auth::manage(&state, &asset_ref).await?;
-    let session = authorize_client(&state, &headers, requirement).await?;
+    let session = authorize(
+        &state,
+        Principal::from_client_headers(&headers, &state).await?,
+        ops::assets::auth::manage(&state, &asset_ref).await?,
+    )
+    .await?;
     ops::assets::delete(&state, &session, &asset_ref).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -37,7 +37,9 @@ impl DmChannelRow {
                 user_refs: self
                     .user_refs
                     .ok_or_else(|| {
-                        ApiError::Unknown("One-to-one user_refs is null".into())
+                        ApiError::Internal(
+                            "One-to-one user_refs is null".into(),
+                        )
                     })?
                     .0,
             },
@@ -81,7 +83,7 @@ impl TryFrom<MemberRow> for DmChannelMember {
     type Error = ApiError;
 
     fn try_from(row: MemberRow) -> ApiResult<Self> {
-        let user = row.user.ok_or(ApiError::Unknown("User is null".into()))?;
+        let user = row.user.ok_or(ApiError::Internal("User is null".into()))?;
         Ok(DmChannelMember {
             user: user.0,
             role: row.role,
@@ -170,10 +172,9 @@ pub async fn delete(
 
 /// A group's title, trimmed. Titles may be left out, but not empty.
 pub fn normalize_title(title: Option<&str>) -> ApiResult<Option<String>> {
-    match title.map(str::trim) {
-        Some("") => Err(ApiError::BadRequest("Title cannot be empty".into())),
-        title => Ok(title.map(String::from)),
-    }
+    let title = title.map(str::trim);
+    super::check_text(title, None)?;
+    Ok(title.map(String::from))
 }
 
 /// Change a group's title.

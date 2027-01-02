@@ -109,7 +109,7 @@ pub(super) fn spawn(
                 state = Guard::Write(shared.write().await);
             }
             if !state.text_channels.contains(&text_channel_id) {
-                let _ = reply.send(Err(ApiError::NotFound));
+                let _ = reply.send(Err(ApiError::ActorStopped));
                 drop(state);
                 // The channel is gone, or its owner's actor panicked and a
                 // reload can restore it. Either way, this actor refuses what
@@ -127,7 +127,7 @@ pub(super) fn spawn(
                 }
                 drop(registry);
                 while let Some(Envelope { reply, .. }) = inbox.recv().await {
-                    let _ = reply.send(Err(ApiError::NotFound));
+                    let _ = reply.send(Err(ApiError::ActorStopped));
                 }
                 break;
             }

@@ -112,7 +112,7 @@ async fn authenticate(
 ) -> Response {
     let auth = match ClientAuth::from_headers(request.headers(), &state).await {
         Ok(auth) => auth,
-        Err(error @ ApiError::AuthError(_)) => {
+        Err(error @ ApiError::Unauthenticated(_)) => {
             return challenge(&state, request.headers(), error);
         }
         Err(error) => return error.into_response(),

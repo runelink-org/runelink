@@ -1,6 +1,5 @@
-use runelink_types::{
-    host::Host, ids::RequestId, message::DuplicateMessage, ws::WsError,
-};
+use runelink_client::ws::{HostError, HostErrorKind};
+use runelink_types::{host::Host, ids::RequestId, ws::WsError};
 use thiserror::Error;
 
 use crate::error::ApiError;
@@ -17,21 +16,19 @@ pub enum FederationRequestError {
     Timeout { host: Host, request_id: RequestId },
     #[error("Request '{request_id}' waiter dropped before completion")]
     ChannelClosed { request_id: RequestId },
-    #[error("Remote federation error [{code}]: {message}")]
-    Remote {
-        code: String,
-        message: String,
-        error: Box<WsError>,
-    },
+    #[error("Remote federation error [{}]: {}", .0.code, .0.message)]
+    Remote(Box<WsError>),
 }
 
 impl FederationRequestError {
     pub fn into_api_error(self, host: &Host) -> ApiError {
+        let unreachable = |message: String| ApiError::PeerUnreachable {
+            host: host.clone(),
+            message,
+        };
         match self {
             FederationRequestError::HostUnavailable { .. } => {
-                ApiError::Internal(format!(
-                    "No active federation websocket connection for host {host}"
-                ))
+                unreachable(format!("Could not connect to {host}"))
             }
             FederationRequestError::UnsupportedCapability {
                 capability,
@@ -39,40 +36,58 @@ impl FederationRequestError {
             } => ApiError::BadRequest(format!(
                 "{host} does not support the {capability} capability"
             )),
-            FederationRequestError::Timeout { .. } => {
-                ApiError::Internal(format!(
-                    "Timed out waiting for federation websocket reply from {host}"
-                ))
-            }
+            FederationRequestError::Timeout { .. } => unreachable(format!(
+                "{host} didn't answer in time, so it may still have done this"
+            )),
             FederationRequestError::ChannelClosed { .. } => {
-                ApiError::Internal(format!(
-                    "Federation websocket reply channel closed for host {host}"
+                unreachable(format!(
+                    "The connection to {host} closed before it answered, so it may still have done this"
                 ))
             }
-            FederationRequestError::Remote {
-                code,
-                message,
-                error,
-            } => {
-                // The original message is on the peer, like the channel.
-                if code == DuplicateMessage::CODE
-                    && let Some(details) = error.details
-                    && let Ok(duplicate) =
-                        serde_json::from_value::<DuplicateMessage>(details)
-                    && duplicate.message_ref.host == *host
-                {
-                    return ApiError::DuplicateMessage(duplicate.message_ref);
-                }
-                match code.as_str() {
-                    "auth_error" => ApiError::AuthError(message),
-                    "bad_request" => ApiError::BadRequest(message),
-                    "not_found" => ApiError::NotFound,
-                    "conflict" => ApiError::Conflict(message),
-                    _ => ApiError::Internal(format!(
-                        "Remote federation websocket error from {host} [{code}]: {message}"
-                    )),
-                }
+            FederationRequestError::Remote(error) => remote_error(*error, host),
+        }
+    }
+}
+
+/// The error for a peer's error reply.
+fn remote_error(error: WsError, host: &Host) -> ApiError {
+    let HostError {
+        kind,
+        message,
+        details,
+    } = error.into();
+    match kind {
+        HostErrorKind::Forbidden => ApiError::Forbidden(message),
+        HostErrorKind::BadRequest => {
+            let field = details
+                .as_ref()
+                .and_then(|details| details.get("field")?.as_str());
+            match field {
+                Some(field) => ApiError::InvalidField {
+                    field: field.into(),
+                    message,
+                },
+                None => ApiError::BadRequest(message),
             }
         }
+        HostErrorKind::NotFound => ApiError::NotFound,
+        HostErrorKind::Conflict => ApiError::Conflict(message),
+        // The original message is on the peer, like the channel.
+        HostErrorKind::DuplicateMessage { message_ref }
+            if message_ref.host == *host =>
+        {
+            ApiError::DuplicateMessage(message_ref)
+        }
+        HostErrorKind::PeerUnreachable { host } => {
+            ApiError::PeerUnreachable { host, message }
+        }
+        HostErrorKind::Unavailable => {
+            ApiError::Unavailable(format!("{host}: {message}"))
+        }
+        // Including `unauthenticated`, which is about this host's connection
+        // rather than the user's login
+        kind => ApiError::Internal(format!(
+            "{host} failed a request: {kind:?}: {message}"
+        )),
     }
 }

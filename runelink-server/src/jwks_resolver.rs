@@ -39,13 +39,13 @@ fn parse_iss_unverified(token: &str) -> ApiResult<String> {
     // We need `iss` to locate the JWKS before we can verify the signature.
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
-        return Err(ApiError::AuthError("invalid JWT format".into()));
+        return Err(ApiError::Unauthenticated("invalid JWT format".into()));
     }
     let payload = URL_SAFE_NO_PAD.decode(parts[1]).map_err(|e| {
-        ApiError::AuthError(format!("invalid JWT payload: {e}"))
+        ApiError::Unauthenticated(format!("invalid JWT payload: {e}"))
     })?;
     let parsed: IssOnly = serde_json::from_slice(&payload).map_err(|e| {
-        ApiError::AuthError(format!("invalid JWT payload json: {e}"))
+        ApiError::Unauthenticated(format!("invalid JWT payload json: {e}"))
     })?;
     Ok(parsed.iss)
 }
@@ -55,7 +55,9 @@ async fn fetch_jwks(state: &AppState, issuer: &Host) -> ApiResult<CachedJwks> {
     // reach whoever sent the token.
     let failed = |reason: String| {
         log::warn!("Failed fetching JWKS from {issuer}: {reason}");
-        ApiError::AuthError("could not fetch the issuer's signing keys".into())
+        ApiError::Unauthenticated(
+            "could not fetch the issuer's signing keys".into(),
+        )
     };
     let url = format!(
         "{}/.well-known/jwks.json",
@@ -118,14 +120,16 @@ fn select_public_key_bytes<'a>(
             .keys_by_kid
             .get(kid)
             .map(|v| v.as_slice())
-            .ok_or_else(|| ApiError::AuthError("unknown jwk kid".into()));
+            .ok_or_else(|| {
+                ApiError::Unauthenticated("unknown jwk kid".into())
+            });
     }
 
     if cached.keys_by_kid.len() == 1 {
         return Ok(cached.keys_by_kid.values().next().unwrap().as_slice());
     }
 
-    Err(ApiError::AuthError(
+    Err(ApiError::Unauthenticated(
         "missing kid and multiple jwks keys available".into(),
     ))
 }
@@ -144,13 +148,14 @@ pub async fn decode_federation_jwt(
     token: &str,
     expected_audience: &str,
 ) -> ApiResult<Host> {
-    let header = jsonwebtoken::decode_header(token)
-        .map_err(|e| ApiError::AuthError(format!("invalid JWT header: {e}")))?;
+    let header = jsonwebtoken::decode_header(token).map_err(|e| {
+        ApiError::Unauthenticated(format!("invalid JWT header: {e}"))
+    })?;
     let iss = parse_iss_unverified(token)?;
     // Keys are only fetched from a host's exact API URL.
     let issuer =
         Host::from_api_url(&iss, state.config.secure).ok_or_else(|| {
-            ApiError::AuthError(
+            ApiError::Unauthenticated(
                 "federation issuer is not a host's API URL".into(),
             )
         })?;
@@ -159,7 +164,7 @@ pub async fn decode_federation_jwt(
     let pub_bytes = select_public_key_bytes(&cached, header.kid.as_deref())?;
 
     if pub_bytes.len() != 32 {
-        return Err(ApiError::AuthError(
+        return Err(ApiError::Unauthenticated(
             "invalid jwks ed25519 key length".into(),
         ));
     }
@@ -170,6 +175,8 @@ pub async fn decode_federation_jwt(
     validation.set_issuer(&[iss.as_str()]);
 
     jsonwebtoken::decode::<FederationClaims>(token, &decoding_key, &validation)
-        .map_err(|_| ApiError::AuthError("invalid or expired token".into()))?;
+        .map_err(|_| {
+            ApiError::Unauthenticated("invalid or expired token".into())
+        })?;
     Ok(issuer)
 }

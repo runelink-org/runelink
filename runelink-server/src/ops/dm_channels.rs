@@ -57,7 +57,7 @@ pub async fn create(
         );
     }
     let creator = session.user_ref.clone().ok_or_else(|| {
-        ApiError::AuthError("DM channels are created for a user".into())
+        ApiError::Forbidden("DM channels are created for a user".into())
     })?;
     let (content, members) = members(&state.config, creator, new_dm_channel)?;
     let now = crate::db::now();
@@ -230,20 +230,19 @@ async fn cache_on_home_hosts(
         .iter()
         .map(|(host, _)| host.clone())
         .collect::<BTreeSet<_>>();
-    let failures = results
-        .into_iter()
-        .filter_map(|(host, result)| {
-            result.err().map(|error| format!("{host}: {error}"))
-        })
-        .collect::<Vec<_>>();
-    if !failures.is_empty() {
-        let error = ApiError::Internal(format!(
-            "Members' home hosts could not add the DM channel ({})",
-            failures.join("; ")
-        ));
-        return (hosts, Err(error));
+    let mut cached = Ok(());
+    for (host, result) in results {
+        let Err(error) = result else { continue };
+        log::warn!("{host} could not add a DM channel: {error}");
+        let error = match error {
+            ApiError::PeerUnreachable { .. } => error,
+            _ => ApiError::Internal(
+                "A member's home host could not add the DM channel".into(),
+            ),
+        };
+        cached = cached.and(Err(error));
     }
-    (hosts, Ok(()))
+    (hosts, cached)
 }
 
 /// Cache memberships of local users in a DM channel on `sender`, which owns it,
@@ -268,7 +267,7 @@ fn check_cache(
 ) -> ApiResult<()> {
     for membership in memberships {
         if membership.dm_channel.host != *sender {
-            return Err(ApiError::AuthError(format!(
+            return Err(ApiError::Forbidden(format!(
                 "{sender} cannot add DM channels on another host"
             )));
         }
@@ -893,7 +892,7 @@ mod tests {
             &other_host,
             &[membership(&group, ana.clone())],
         );
-        assert!(matches!(result, Err(ApiError::AuthError(_))), "{result:?}");
+        assert!(matches!(result, Err(ApiError::Forbidden(_))), "{result:?}");
         let result = check_cache(
             &config,
             &sender,

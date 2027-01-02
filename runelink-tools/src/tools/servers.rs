@@ -1,5 +1,4 @@
-use reqwest::StatusCode;
-use runelink_client::requests;
+use runelink_client::{requests, ws::HostErrorKind};
 use runelink_types::{
     Host, NewServer, NewServerMembership, Server, ServerMembership, ServerMove,
     ServerPreview, ServerRef, ServerRole, ServerUpdate, ServerVisibility,
@@ -139,10 +138,10 @@ impl Tool for GetServer {
         .await;
         match server {
             // Which they may still be invited to
-            Err(runelink_client::Error::Status(
-                StatusCode::UNAUTHORIZED,
-                _,
-            )) => {
+            Err(error)
+                if error.is_host_error(&HostErrorKind::Forbidden)
+                    || error.is_host_error(&HostErrorKind::NotFound) =>
+            {
                 let server = requests::servers::fetch_preview(
                     &session.client,
                     &session.api_url,
